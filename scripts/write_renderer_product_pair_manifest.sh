@@ -132,7 +132,10 @@ source_aggregate_sha256="$(sha256_file "${source_ledger}")"
 
 executable_sha256="$(sha256_file "${executable_path}")"
 metallib_sha256="$(sha256_file "${metallib_path}")"
-temporary_path="${product_dir}/.${manifest_name}.$$"
+# Xcode user-script sandboxing only permits writes to declared outputs and the
+# target temp directory.  Stage the manifest under TEMP_DIR (same volume as
+# the products directory) and rename it onto the declared output path.
+temporary_path="${TEMP_DIR}/.${manifest_name}.$$"
 trap 'rm -f "${temporary_path}" "${source_ledger}"' EXIT HUP INT TERM
 
 umask 022
