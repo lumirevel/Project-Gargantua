@@ -94,6 +94,29 @@ enum RenderTraceTileSupport {
         let enc = cmd.makeComputeCommandEncoder()!
         enc.setComputePipelineState(input.tracePipeline)
         enc.setBuffer(slot.traceParamBuf, offset: 0, index: 0)
+        var observerState = input.observerState
+        enc.setBytes(&observerState, length: MemoryLayout<ObserverStateV1>.stride, index: 4)
+        var grmhdPhysicalUnits = input.grmhdPhysicalUnits
+        enc.setBytes(&grmhdPhysicalUnits, length: MemoryLayout<GRMHDPhysicalUnitsV1>.stride, index: 5)
+        var grmhdNativeGrid = input.grmhdNativeGrid
+        enc.setBytes(&grmhdNativeGrid, length: MemoryLayout<GRMHDNativeGridV1>.stride, index: 8)
+        if input.observerWorldlineEnabled {
+            guard input.directLinearEnabled,
+                  input.observerWorldlineSampleBuffers.count == 1 else {
+                fail("observer worldline trace is missing its direct-linear buffer-7 schedule")
+            }
+            var header = input.observerWorldlineHeader
+            enc.setBytes(
+                &header,
+                length: MemoryLayout<ObserverWorldlineHeaderV1>.stride,
+                index: 6
+            )
+            enc.setBuffer(input.observerWorldlineSampleBuffers[0], offset: 0, index: 7)
+            guard let timingReadback = input.observerSlowLightReadbackBuffer else {
+                fail("observer worldline trace is missing its buffer-9 timing binding")
+            }
+            enc.setBuffer(timingReadback, offset: 0, index: 9)
+        }
         if input.directLinearEnabled {
             guard let directLinearParamBuf = input.directLinearParamBuf,
                   let directLinearTraceBuf = input.directLinearTraceBuf,
@@ -104,11 +127,23 @@ enum RenderTraceTileSupport {
             enc.setBuffer(directLinearTraceBuf, offset: 0, index: 2)
             enc.setBuffer(directLinearHitCountBuf, offset: 0, index: 3)
         } else if input.useInMemoryCollisions {
+            if input.params.rayBundleSSAA != 0 {
+                guard let terminalCounters = input.directLinearHitCountBuf else {
+                    fail("ray-bundle trace is missing its terminal counter buffer")
+                }
+                enc.setBuffer(terminalCounters, offset: 0, index: 3)
+            }
             guard let collisionBuffer = input.collisionBuffer else {
                 fail("in-memory collision buffer missing for global trace path")
             }
             enc.setBuffer(collisionBuffer, offset: 0, index: 1)
         } else {
+            if input.params.rayBundleSSAA != 0 {
+                guard let terminalCounters = input.directLinearHitCountBuf else {
+                    fail("ray-bundle trace is missing its terminal counter buffer")
+                }
+                enc.setBuffer(terminalCounters, offset: 0, index: 3)
+            }
             guard let traceTileBuf = slot.traceTileBuf else {
                 fail("trace tile buffer missing for local trace path")
             }

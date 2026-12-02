@@ -56,3 +56,8 @@ The Science Architect defines physical law and validation. Implementation agents
 execute narrow tickets. Verification agents audit diffs and diagnostics. The
 Integrator accepts only validated work. Aesthetic direction happens after the
 physical and observer contracts remain intact.
+
+The end-to-end claim bundles, independent-code requirements, energy ledger,
+and current admission state are defined in
+`15_paper_grade_end_to_end_acceptance.md`. “Paper-grade” applies only to the
+exact bundles admitted there; it is never a global beauty-mode label.

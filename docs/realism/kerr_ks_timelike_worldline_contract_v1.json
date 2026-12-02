@@ -1,0 +1,245 @@
+{
+  "schema": "bh-kerr-ks-timelike-worldline-contract-v1",
+  "phase": "KS-OBS-WL-1c-ref",
+  "claimBoundary": {
+    "scientificPromotion": false,
+    "productionCutover": false,
+    "productionHorizonCrossingObserverExists": false,
+    "renderedHorizonCrossing": "NOT-PROVEN",
+    "externalWorldlineAgreement": "NOT-PROVEN",
+    "validated": [
+      "binary64 Cartesian ingoing Kerr-Schild timelike observer reference",
+      "E=1,Lz=0,Q=0 equatorial horizon crossing",
+      "parallel-transported right-handed tetrad without reorthonormalization",
+      "proper-time event bracket/root and continuation 0.1M inside",
+      "analytic separability comparison",
+      "fail-closed mutation suite"
+    ],
+    "notValidated": [
+      "Swift production ABI",
+      "default Metal schedule readback",
+      "production ray launch or photon integration",
+      "slow light",
+      "radiative transfer",
+      "source physics",
+      "camera sensor",
+      "rendered images"
+    ]
+  },
+  "conventions": {
+    "chart": "Cartesian ingoing Kerr-Schild",
+    "coordinateOrder": [
+      "T",
+      "x",
+      "y",
+      "z"
+    ],
+    "canonicalCovectorOrder": [
+      "P_T",
+      "P_x",
+      "P_y",
+      "P_z"
+    ],
+    "units": "G=c=M=1",
+    "signature": "-+++",
+    "massShell": "H=0.5*g^munu*P_mu*P_nu=-0.5",
+    "futureTest": "-u.n_slice=alpha*u^T>0",
+    "boyerLindquistEvaluationAtOrInsideHorizon": false
+  },
+  "corpus": {
+    "spins": [
+      -0.998,
+      -0.9,
+      0.0,
+      0.9,
+      0.998
+    ],
+    "initialRadiusM": 8.0,
+    "insideDepthM": 0.1,
+    "specificEnergy": 1.0,
+    "axialAngularMomentum": 0.0,
+    "carterQ": 0.0,
+    "equatorial": true,
+    "radialBranch": "inward"
+  },
+  "dynamics": {
+    "independentVariable": "proper time tau/M",
+    "canonicalHamiltonian": true,
+    "momentumProjection": false,
+    "carterMomentumReconstruction": false,
+    "tetradTransport": "parallel",
+    "reorthonormalization": false,
+    "observerAndTetradShareAcceptedSteps": true
+  },
+  "convergenceLevels": [
+    {
+      "name": "coarse",
+      "rtol": 4e-10,
+      "atol": 2e-12,
+      "maxStepM": 0.04
+    },
+    {
+      "name": "medium",
+      "rtol": 1e-10,
+      "atol": 5e-13,
+      "maxStepM": 0.02
+    },
+    {
+      "name": "fine",
+      "rtol": 2.5e-11,
+      "atol": 1.25e-13,
+      "maxStepM": 0.01
+    }
+  ],
+  "thresholds": {
+    "initialTwoHPlusOneAbs": 5e-14,
+    "maxScaledTwoHPlusOneAbs": 3e-10,
+    "maxPtDriftAbs": 5e-13,
+    "maxLzScaledDrift": 2e-10,
+    "maxEquatorialAbs": 2e-10,
+    "maxCarterQAbs": 2e-9,
+    "maxAnalyticRadialVelocityScaledAbs": 2e-9,
+    "minimumFutureSliceGamma": 1e-6,
+    "maxTetradGramAbs": 1e-9,
+    "maxUDotSpatialAbs": 1e-9,
+    "maxOrientationDriftAbs": 1e-9,
+    "minimumOrientation": 0.999999999,
+    "horizonFinalBracketWidthM": 1e-12,
+    "horizonRootRadiusAbsM": 2e-10,
+    "minimumInsideDepthM": 0.0999999998,
+    "convergenceHorizonTauAbsM": 2e-9,
+    "convergenceEndpointTauAbsM": 2e-9,
+    "convergenceEndpointStateScaledAbs": 1e-8,
+    "convergenceEndpointTetradScaledAbs": 1e-8,
+    "convergenceRoundoffFloor": 5e-13,
+    "analyticHorizonTauAbsM": 2e-9,
+    "analyticEndpointTauAbsM": 2e-9,
+    "schwarzschildEFEventScaledAbs": 2e-10,
+    "schwarzschildEFVelocityScaledAbs": 2e-10,
+    "spinReflectionTauAbsM": 2e-9,
+    "spinReflectionPhiAbs": 2e-8,
+    "externalRadiusScaledAbs": 3e-13,
+    "externalMetricScaledAbs": 8e-13,
+    "externalInverseScaledAbs": 8e-13,
+    "externalInverseDerivativeScaledAbs": 4e-12,
+    "externalRhsScaledAbs": 4e-12
+  },
+  "event": {
+    "function": "r(X(tau))-r_target",
+    "requiredInitialSigns": [
+      "F_left>0",
+      "F_right<=0"
+    ],
+    "rootMethod": "proper-time bisection with fixed-left unprojected DP5 regeneration",
+    "observerHorizonCrossingIsPhotonCapture": false
+  },
+  "analyticReference": {
+    "family": "Kerr separability E=1,Lz=Q=0",
+    "radialVelocity": "-sqrt(2*r*(r^2+a^2))/r^2",
+    "properTimeIntegrand": "r^2/sqrt(2*r*(r^2+a^2))",
+    "required": true
+  },
+  "schwarzschildIngoingEFReference": {
+    "spin": 0.0,
+    "eventMap": "v=T+r",
+    "velocityMap": "u^v=u^T+u^r=1/(1+sqrt(2/r))",
+    "checkpoints": [
+      "initial",
+      "outer horizon",
+      "inside endpoint"
+    ],
+    "required": true
+  },
+  "externalBlacklight": {
+    "modes": [
+      "off",
+      "optional",
+      "required"
+    ],
+    "nodeCount": 15,
+    "nodesPerSpin": [
+      "initial",
+      "horizon",
+      "inside"
+    ],
+    "operations": [
+      "radius",
+      "covariant metric",
+      "inverse metric",
+      "analytic inverse derivative",
+      "canonical Hamiltonian RHS"
+    ],
+    "actualPristineCodeRequiredForPassInRequiredMode": true,
+    "syntheticFallbackAllowed": false,
+    "topLevelIntegratorCompared": false,
+    "tetradTransportCompared": false
+  },
+  "failClosedMutations": [
+    "nonfinite event",
+    "nonfinite spin",
+    "superextremal spin",
+    "ring/disk branch",
+    "past-directed covector",
+    "nontimelike covector",
+    "wrong energy",
+    "wrong Lz",
+    "non-equatorial state",
+    "outgoing branch",
+    "scaled tetrad axis",
+    "left-handed tetrad",
+    "wrong V2 version",
+    "wrong V2 byte size",
+    "nonzero V2 flags",
+    "nonzero V2 reserved",
+    "step budget exhaustion",
+    "invalid event bracket"
+  ],
+  "futureProductionABI": {
+    "declaredOnly": true,
+    "implementedInSwift": false,
+    "implementedInDefaultMetal": false,
+    "nativeEndian": "little",
+    "alignmentBytes": 16,
+    "ObserverStateV2": {
+      "version": 2,
+      "byteSize": 128,
+      "flags": 0,
+      "reserved": 0,
+      "fieldOffsets": {
+        "header": 0,
+        "eventKS": 16,
+        "uKS": 32,
+        "rightKS": 48,
+        "upKS": 64,
+        "backKS": 80,
+        "scales": 96,
+        "diagnostics": 112
+      }
+    },
+    "ObserverWorldlineHeaderKSV2": {
+      "version": 2,
+      "byteSize": 64,
+      "flags": 0,
+      "reserved": 0,
+      "sampleByteSize": 160
+    },
+    "ObserverWorldlineSampleKSV2": {
+      "byteSize": 160,
+      "observerOffset": 0,
+      "timingOffset": 128,
+      "indicesOffset": 144
+    },
+    "v1MustRemainByteIdentical": true,
+    "simultaneousV1V2ScheduleAllocationAllowed": false
+  },
+  "requiredBeforeRenderedCrossingClaim": [
+    "Swift V2 packing and layout audit",
+    "default-metallib schedule readback",
+    "production KS observer launch",
+    "production KS null-ray integration",
+    "inside-observer backward-ray horizon ownership",
+    "KS slow-light contract or fast-light-only declaration",
+    "external horizon-penetrating worldline/transport comparison",
+    "ABI and performance regression evidence"
+  ]
+}

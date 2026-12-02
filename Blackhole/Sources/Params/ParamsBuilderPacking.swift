@@ -59,7 +59,14 @@ extension ParamsBuilder {
             diskTurbulenceOuter: Float(config.diskTurbulenceOuterArg),
             diskFlowStep: Float(config.diskFlowStepArg),
             diskFlowSteps: Float(config.diskFlowStepsArg),
-            diskAtlasMode: config.diskAtlasEnabled ? 1 : 0,
+            // Mode 2 is reserved for the scientifically constrained MRI
+            // shearing-box route.  Its atlas G lane is an axisymmetric,
+            // data-backed activity diagnostic and must not pass through the
+            // azimuthal high-pass filter used by the phenomenological
+            // profile-5/6 hot-skin source.
+            diskAtlasMode: config.diskAtlasEnabled
+                ? (config.realismProfileID == 7 ? 2 : 1)
+                : 0,
             diskAtlasWidth: UInt32(config.diskAtlasWidth),
             diskAtlasHeight: UInt32(config.diskAtlasHeight),
             diskAtlasWrapPhi: config.diskAtlasWrapPhi,

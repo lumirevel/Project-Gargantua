@@ -2,8 +2,8 @@
 """Validate run_pipeline look defaults across presentation boundaries.
 
 Source-model defaults may choose filmic looks for cinema, but scientific and
-RAW-like audit presentations must not inherit those presentation looks, and
-camera-raw must reject non-linear user looks.
+RAW-like audit presentations must not inherit those presentation looks. Both
+audit presentations reject non-linear user looks.
 """
 
 from __future__ import annotations
@@ -44,6 +44,19 @@ CASES = [
         ],
         "expected_returncode": 3,
         "expected_stderr": "camera-raw requires --look linear/none",
+    },
+    {
+        "name": "scientific_user_filmic_look_is_rejected",
+        "args": [
+            "--source-model",
+            "cinematic-physical-disk-v1",
+            "--presentation",
+            "scientific",
+            "--look",
+            "sensor-filmic",
+        ],
+        "expected_returncode": 3,
+        "expected_stderr": "scientific is an audit presentation and rejects non-neutral camera/presentation effects",
     },
     {
         "name": "cinema_default_keeps_source_filmic_look",
@@ -136,7 +149,8 @@ def main() -> None:
         "contract": [
             "camera-raw defaults to linear.",
             "camera-raw rejects non-linear user --look values.",
-            "non-RAW explicit user --look values are preserved by their presentation routes.",
+            "scientific rejects non-linear user --look values.",
+            "non-audit explicit user --look values are preserved by their presentation routes.",
             "cinema may keep source-model filmic defaults.",
         ],
     }

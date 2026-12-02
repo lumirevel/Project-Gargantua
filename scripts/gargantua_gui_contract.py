@@ -19,11 +19,14 @@ LAUNCHER_DIR = ROOT / "tools" / "GargantuaLauncher"
 
 REQUIRED_SOURCE_IDS = [
     "canonical-visible-disk-v1",
+    "slim-disk-visible-v1",
+    "volumetric-visible-disk-v1",
     "cinematic-physical-disk-v1",
     "physics-constrained-cinematic-disk-v1",
     "thin-disk-visible-reference",
     "static-transfer-reference-v1",
     "grmhd-surrogate-disk-v1",
+    "mri-shearing-box-disk-v1",
     "grmhd-temperature-flow-diagnostic",
     "legacy-perlin",
     "legacy-perlin-classic",
@@ -33,7 +36,9 @@ REQUIRED_SOURCE_IDS = [
 ]
 
 REQUIRED_INTENTS = ["raw-like", "rendered", "cinematic"]
+REQUIRED_SCIENCE_CERTIFICATIONS = ["off", "paper-grade-scoped"]
 VALID_STATUS = {"recommended", "production-candidate", "surrogate", "diagnostic", "legacy"}
+VALID_CERTIFICATION_ADMISSION_STATUS = {"not-requested", "blocked"}
 COMMAND_MATRIX_MODES = ["eye", "raw-like", "rendered", "cinematic"]
 
 BASE_PREFIX_ARGS = [
@@ -105,22 +110,34 @@ def has_pair(args: list[str], key: str, value: str) -> bool:
     return any(args[i] == key and i + 1 < len(args) and args[i + 1] == value for i in range(len(args)))
 
 
+def intrinsic_source_realism_profile(source: dict[str, Any]) -> str | None:
+    """Return a source-owned profile that observer intent may not replace."""
+    value = source.get("intrinsicRealismProfile")
+    return value if isinstance(value, str) and value else None
+
+
 def command_for(source: dict[str, Any], mode: str) -> list[str]:
     args = list(source["args"])
-    if source.get("requiresDiskHDF5"):
+    # MRI HDF5 is an input to the scientific preflight/builder, never a
+    # renderer command-line input. The production Swift planner admits MRI
+    # only after it has a content-addressed atlas binding.
+    if source.get("requiresDiskHDF5") and source.get("id") != "mri-shearing-box-disk-v1":
         args += ["--disk-hdf5", source.get("defaultDiskHDF5", "")]
     args += BASE_PREFIX_ARGS
+    source_profile = intrinsic_source_realism_profile(source)
+    if source_profile:
+        args += ["--realism-profile", source_profile]
     if mode == "eye":
         args += [
             "--presentation",
             "eye",
             "--camera-model",
             "eye",
-            "--realism-profile",
-            "physical",
             "--look",
             "realistic",
         ]
+        if not source_profile:
+            args += ["--realism-profile", "physical"]
     elif mode == "raw-like":
         args += RAW_LIKE_ARGS
     elif mode == "rendered":
@@ -143,8 +160,6 @@ def command_for(source: dict[str, Any], mode: str) -> list[str]:
             "full-frame",
             "--look",
             "linear",
-            "--realism-profile",
-            "observational",
             "--camera-flare",
             "0",
             "--camera-dof-strength",
@@ -162,6 +177,8 @@ def command_for(source: dict[str, Any], mode: str) -> list[str]:
             "--camera-photon-scale",
             "1",
         ]
+        if not source_profile:
+            args += ["--realism-profile", "observational"]
     elif mode == "cinematic":
         args += [
             "--presentation",
@@ -182,8 +199,6 @@ def command_for(source: dict[str, Any], mode: str) -> list[str]:
             "cinema-digital",
             "--look",
             "linear",
-            "--realism-profile",
-            "cinematic",
             "--camera-flare",
             "0",
             "--camera-dof-strength",
@@ -203,6 +218,8 @@ def command_for(source: dict[str, Any], mode: str) -> list[str]:
             "--camera-photon-scale",
             "1",
         ]
+        if not source_profile:
+            args += ["--realism-profile", "cinematic"]
     else:
         raise ValueError(mode)
     args += BASE_SUFFIX_ARGS

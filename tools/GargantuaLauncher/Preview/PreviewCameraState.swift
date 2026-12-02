@@ -1,8 +1,10 @@
 import Foundation
 import simd
 
-/// Camera pose for the interactive preview viewport, expressed in spherical
-/// coordinates around a target point (Google-Earth style orbit camera).
+/// Independent static-observer pose for the interactive preview viewport,
+/// expressed in spherical coordinates around a target point. Scrubbing this
+/// pose does not define observer velocity, proper time, aberration, or a
+/// transported tetrad; physical camera motion belongs to the worldline path.
 ///
 /// Convention matches the offline renderer's camera arguments: the accretion
 /// disk lies in the world XY plane, the disk normal / spin axis is +Z, and the
@@ -69,7 +71,7 @@ struct PreviewCameraState: Equatable {
     var elevationDegrees: Double { Double(phi) * 180.0 / .pi }
 }
 
-/// Orbit camera controller (logic layer). Reference type so that both the
+/// Static-viewpoint controller (logic layer). Reference type so that both the
 /// SwiftUI model and the Metal renderer can share one source of truth.
 ///
 /// Every mutation bumps `generation`; the renderer compares its last-seen

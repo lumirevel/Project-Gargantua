@@ -1,0 +1,8 @@
+{
+  "schema": "blackhole-scientific-promotion-default-v1",
+  "claimProfile": "analytic-thin-schwarzschild-static-v1",
+  "ledgerSHA256": "0b392832cc3c2a7307dd1c3b4b60b72d6e2344e6bc0130f99a617b81e8b38fd6",
+  "signatureSHA256": null,
+  "trackedFallback": "scientific_promotion_ledger_blocked_v1.json",
+  "status": "BLOCKED"
+}

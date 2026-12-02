@@ -1,0 +1,250 @@
+{
+  "schema": "blackhole-nt-finite-observer-gyoto-sim5-contract-v1",
+  "claimProfile": "analytic-thin-schwarzschild-static-v1",
+  "evidenceID": "NT_OBSERVER_SPECTRUM_EXTERNAL",
+  "status": "EXECUTABLE-SCOPED-FAIL-CLOSED",
+  "externalStack": {
+    "gyoto": {
+      "sourceURL": "https://github.com/gyoto/Gyoto.git",
+      "revision": "cedb8e5e77f2ae7e39cdec131e49ce9a71897f99",
+      "gitArchiveTarSHA256": "360563a80b03f68537d581e0cdec770c1adae5075864f79dba20b60716c575b0",
+      "sourceFiles": {
+        "include/GyotoKerrBL.h": "414a31b1e2924010efe2879be4dc029b4489b919c4b80c3862e7e4ca56959464",
+        "include/GyotoWorldline.h": "8815256c4c9616958da858b54a14dc5695f182c9edb6212e807d9f66f2dea7ad",
+        "lib/KerrBL.C": "346bad850efa3125bf5cc946fcc06bc53380743fc6655df97bc7c5e11897bc4e",
+        "lib/Worldline.C": "a854c57162c9cbf72534d8d9601fa332e2128be6af3a39992f33705ce6e3ff5a"
+      },
+      "preparationBuildPolicy": "the preparation run records hashes for the already-built Gyoto objects and libraries it links; a promotable run must additionally rebuild them from this pin in a content-addressed toolchain bundle",
+      "ownedObservable": "finite-observer Schwarzschild null launch, past-directed trajectory, earliest equatorial-annulus/capture-certificate/escape event, terminal class, g, and mu_emit"
+    },
+    "sim5": {
+      "sourceURL": "https://github.com/mbursa/sim5.git",
+      "revision": "0234bfbcef1e14c1f67fc22859ab1606b1bfb1b3",
+      "gitArchiveTarSHA256": "ad78cc7443f164e140f7c4e37b12aadfa1baa7d76ea755928d288e5cec7669d4",
+      "sourceFiles": {
+        "src/sim5const.h": "f34432c8cdec2a6ad421051e9419532f452bdd724b479323d0b583b6be4c0df3",
+        "src/sim5disk-nt.c": "b02f77fc3e977b975b3a25ae40087683394ddd8d231bd18b323948de6b09675c"
+      },
+      "ownedObservable": "one-face fluid-comoving Page-Thorne flux in erg cm^-2 s^-1 with the exact admitted inner radius supplied to the pinned function"
+    }
+  },
+  "metric": {
+    "name": "Schwarzschild",
+    "coordinates": "Boyer-Lindquist spherical (t,r,theta,phi)",
+    "signature": "(-,+,+,+)",
+    "geometricUnits": "G=c=M_BH=1"
+  },
+  "observer": {
+    "frame": "static",
+    "timeModel": "single-event instantaneous fast-light",
+    "distance": "finite observer radius from the exact renderer metadata; no infinity or post-hoc D^-2 conversion",
+    "screen": "renderer pinhole pixel centers with exact rectangular pixel solid angles",
+    "excludedDomains": [
+      "observer at or inside r=2M",
+      "numerically coplanar zero-thickness observer/disk geometry with abs(cos(theta_obs)) < 1e-12",
+      "axis-conditioned camera orientation",
+      "moving/worldline observer",
+      "finite aperture"
+    ]
+  },
+  "source": {
+    "geometry": "razor-thin equatorial open annulus",
+    "innerRadiusM": 6.0,
+    "outerRadiusM": "2*rcp",
+    "outerTaper": "1-smoothstep(0.80,1.00,(r-r_in)/(r_out-r_in))",
+    "temperaturePolicy": "F_tapered(r)=F_SIM5(r)*outerTaper(r); T_eff=(F_tapered/sigma_SB)^(1/4)",
+    "limbLaw": "L(mu)=0.5+0.75*mu; 2*integral_0^1 mu L(mu) dmu=1",
+    "colorCorrectionFactor": 1.0,
+    "colorCorrection": "T_col=f_col*T_eff and intensity dilution=f_col^-4",
+    "radiativeEfficiency": "1-sqrt(8/9)",
+    "returningRadiation": false,
+    "innerTorque": "zero",
+    "sourceMotion": "circular Schwarzschild orbit with the renderer's signed azimuth convention",
+    "forbidden": [
+      "normalization fit",
+      "peak normalization",
+      "post-hoc spectral correction",
+      "KERRBB outer-tail substitution",
+      "observer-dependent intrinsic heating",
+      "presentation RGB as spectrum"
+    ]
+  },
+  "radiometry": {
+    "energyGrid": "strictly increasing predeclared bin edges in keV",
+    "binObservable": "photon flux integrated over each energy bin and divided by bin width",
+    "outputUnit": "photons m^-2 s^-1 keV^-1 at the finite observer",
+    "spectralQuadrature": "Gauss-Legendre order 4, independently checked against order 8",
+    "specificIntensity": "f_col^-4 L(mu_emit) B_E(E_obs,g f_col T_eff)",
+    "pixelFlux": "specific intensity times the exact pixel solid angle",
+    "normalizationFitted": false,
+    "comparisonScope": "Gyoto and SIM5 independently validate the collision primitives and local NT flux; production and external spectra are both derived by this validator's common binary64 radiometry, so this contract does not independently validate the renderer spectral shader or the common Planck/limb/solid-angle implementation"
+  },
+  "requiredProductionLadders": {
+    "integrator": [
+      {
+        "width": 12,
+        "height": 8,
+        "hM": 0.04
+      },
+      {
+        "width": 12,
+        "height": 8,
+        "hM": 0.02
+      },
+      {
+        "width": 12,
+        "height": 8,
+        "hM": 0.01
+      }
+    ],
+    "pixelQuadrature": [
+      {
+        "width": 48,
+        "height": 32,
+        "hM": 0.01
+      },
+      {
+        "width": 96,
+        "height": 64,
+        "hM": 0.01
+      },
+      {
+        "width": 192,
+        "height": 128,
+        "hM": 0.01
+      }
+    ],
+    "sharedFineRun": false,
+    "directComparisonRun": {
+      "width": 24,
+      "height": 16,
+      "hM": 0.01,
+      "purpose": "preserve the fixed direct terminal/radius/g/mu and absolute-spectrum corpus independently of the higher spatial-quadrature ladder"
+    },
+    "highResolutionValidityGuard": {
+      "width": 384,
+      "height": 256,
+      "hM": 0.01,
+      "requiredPhysicalTerminalCount": 98304,
+      "allowedTerminals": [
+        1,
+        2,
+        3
+      ],
+      "purpose": "detect resolution-exposed source or terminal defects beyond the scored 192x128 flux-convergence grid; failure blocks the scoped result"
+    },
+    "unresolvedTerminalAllowed": false
+  },
+  "requiredExternalLadders": {
+    "gyotoIntegratorSteps": [
+      0.04,
+      0.02,
+      0.01
+    ],
+    "pixelQuadrature": [
+      {
+        "width": 48,
+        "height": 32,
+        "gyotoStepM": 0.01
+      },
+      {
+        "width": 96,
+        "height": 64,
+        "gyotoStepM": 0.01
+      },
+      {
+        "width": 192,
+        "height": 128,
+        "gyotoStepM": 0.01
+      }
+    ],
+    "parallelExecutionPolicy": "independent Gyoto processes receive contiguous raster batches and their stdout is concatenated in submission order; parallelism changes wall time only, never directions, steps, or scoring order",
+    "sim5RadiusEvaluation": "every Gyoto disk-hit radius; no radial interpolation table",
+    "unresolvedTerminalAllowed": false
+  },
+  "frozenCorpus": {
+    "massKg": 1.98847e31,
+    "mdotEdd": 0.1,
+    "radiativeEfficiency": "1-sqrt(8/9)",
+    "observerEventBLM": [
+      0.0,
+      100.0,
+      0.7853981633974483,
+      -1.5707963267948966
+    ],
+    "cameraPositionRs": [
+      0.0,
+      -35.35533905932738,
+      35.35533905932738
+    ],
+    "fovDegrees": 90.0,
+    "rollDegrees": 0.0,
+    "rendererMaxSteps": 12000,
+    "rendererKerrTolerance": 1e-5,
+    "gyotoEscapeRadiusM": 100.01,
+    "gyotoCaptureCertificateRadiusM": 2.1,
+    "gyotoCaptureCertificateBasis": "an inward Schwarzschild null ray arriving from r>3M that crosses r=2.1M is captured because the null effective potential decreases monotonically for r<3M; this is not a horizon event or horizon-crossing test",
+    "gyotoCoplanarCosineMinimum": 1e-12,
+    "gyotoPastTimeLimitM": -400.0,
+    "terminalCaptureProbe": {
+      "width": 1,
+      "height": 1,
+      "hM": 0.01,
+      "expectedRendererAndGyotoTerminal": 2
+    },
+    "energyEdgesKeV": "65 logarithmic edges from 0.1 through 10.0, defining 64 bins",
+    "pixelCenterDirection": "normalize(x+0.5-width/2,y+0.5-height/2,-width/(2*tan(fov/2)))",
+    "collisionRadiusMapping": "r_over_M=2*emit_r_norm, independently cross-checked against v_disk.y/observerRgMeters"
+  },
+  "productionProductIdentity": {
+    "required": true,
+    "inputs": [
+      "executable-adjacent Blackhole",
+      "default.metallib",
+      "renderer_product_pair_v1.json"
+    ],
+    "predeclaredSHA256Required": [
+      "executable",
+      "default.metallib",
+      "renderer_product_pair_v1.json"
+    ],
+    "metalMathMode": "safe-precise",
+    "sourceBinding": "renderer_product_pair_inputs.xcfilelist byte-exact aggregate must match both manifest and runtime build contract before and after execution",
+    "packedABIValidationRequired": true,
+    "inheritedMetallibOverrideAllowed": false
+  },
+  "hardThresholds": {
+    "terminalMismatchCount": 0,
+    "hitMaskMismatchCount": 0,
+    "hitRadiusMaxAbsM": 0.003,
+    "gFactorMaxRelative": 0.0005,
+    "muEmitMaxAbs": 0.0005,
+    "significantBinFloorOfPeak": 1e-8,
+    "fineSpectrumMaxRelative": 0.005,
+    "fineIntegratedPhotonFluxRelative": 0.002,
+    "fineIntegratedEnergyFluxRelative": 0.002,
+    "productionIntegratorFineChangeRelative": 0.001,
+    "externalIntegratorFineChangeRelative": 0.001,
+    "productionPixelFineChangeRelative": 0.002,
+    "externalPixelFineChangeRelative": 0.002,
+    "spectralOrder4To8Relative": 1e-7
+  },
+  "requiredMutationControls": [
+    "PERTURBED_SPECTRUM_REJECTED",
+    "FITTED_NORMALIZATION_REJECTED",
+    "UNNORMALIZED_LIMB_LAW_REJECTED",
+    "OUTER_TAPER_REMOVAL_REJECTED",
+    "TERMINAL_CLASS_MUTATION_REJECTED",
+    "GYOTO_EMITTER_ORBIT_SIGN_MUTATION_REJECTED",
+    "GYOTO_FRACTIONAL_INTEGER_FIELDS_REJECTED"
+  ],
+  "promotionPolicy": {
+    "preparationOrSelfTestCanPromote": false,
+    "missingProductionLadderCanPromote": false,
+    "missingExternalExecutionCanPromote": false,
+    "currentEvidenceValidatorAdoptsThisContract": false,
+    "nt1PromotionPassed": false,
+    "scientificPromotionPassed": false,
+    "note": "A future positive result also requires the signed evidence workflow to adopt this validator version and re-execute a content-addressed bundle. This contract alone authorizes no render."
+  }
+}

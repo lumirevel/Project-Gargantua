@@ -224,6 +224,13 @@ enum RenderComposeFullGPUPhase {
         let composeLinearTileBuf: MTLBuffer? = preferTiledLinear
             ? device.makeBuffer(length: tiledLinearBytes, options: .storageModePrivate)
             : nil
+        // The fixed MRI eye pipeline intentionally has no collision-buffer ABI
+        // fallback. Its host contract requires a full linear intermediate; if
+        // allocation cannot satisfy that contract, stop instead of binding the
+        // specialized linear kernel as a plausible-looking collision compose.
+        if runtime.mriPreviewEyeCompose && composeLinearFullBuf == nil {
+            fail("dedicated MRI PreviewRelease eye compose requires the full linear HDR intermediate; restart with the generic compose contract")
+        }
         if tileFirstCompose {
             print("info: gpu-full-compose using tiled compose path because this render mode prefers tile-based HDR compose")
         } else if !preferSingleReadback {
@@ -465,12 +472,16 @@ enum RenderComposeFullGPUPhase {
         print("compose cloud normalization q10=\(globalCloudQ10) q90=\(globalCloudQ90)")
         print("exposure=\(composeExposure) (auto=\(autoExposureEnabled), mode=gpu-full-compose)")
 
-        if let eye = RenderEyePhotometric.resolve(
+        let resolvedEye = RenderEyePhotometric.resolve(
             config: config,
             cameraModelID: composeCameraModelID,
             p50: exposureDebugP50.map(Double.init),
             p995: exposureDebugPHigh.map(Double.init)
-        ) {
+        )
+        if runtime.mriPreviewEyeCompose && resolvedEye == nil {
+            fail("dedicated MRI PreviewRelease eye compose requires a resolved physiological eye state; restart with the generic compose contract")
+        }
+        if let eye = resolvedEye {
             composeExposure = Float(eye.ndLinear)
             composeParamsTemplate.exposure = composeExposure
             composeParamsTemplate.eyeParams = eye.eyeParams
@@ -606,8 +617,60 @@ enum RenderComposeFullGPUPhase {
             }
         }
 
-        try RenderOutputs.writeImage(path: config.imageOutPath, width: outWidth, height: outHeight, rgb: rgb)
-        print("Saved image at: \(config.imageOutPath)")
+        if let auditPath = ProcessInfo.processInfo.environment[
+            "BH_MRI_TRANSPORT_AUDIT_LINEAR_OUT"
+        ], !auditPath.isEmpty {
+            guard NSString(string: auditPath).isAbsolutePath else {
+                fail("BH_MRI_TRANSPORT_AUDIT_LINEAR_OUT must be an absolute path")
+            }
+            guard config.realismProfileID == 7,
+                  runtime.mriAtlasSourceRefreshPipeline != nil,
+                  !input.directLinearEnabled,
+                  autoExposureEnabled,
+                  let composeLinearFullBuf else {
+                fail(
+                    "MRI transport raw-linear audit requires the admitted " +
+                    "profile-7 full-frame collision-to-HDR path"
+                )
+            }
+            guard let staging = device.makeBuffer(
+                length: fullLinearBytes, options: .storageModeShared
+            ), let command = queue.makeCommandBuffer(),
+              let blit = command.makeBlitCommandEncoder() else {
+                fail("failed to allocate MRI transport raw-linear audit readback")
+            }
+            blit.copy(
+                from: composeLinearFullBuf,
+                sourceOffset: 0,
+                to: staging,
+                destinationOffset: 0,
+                size: fullLinearBytes
+            )
+            blit.endEncoding()
+            command.commit()
+            command.waitUntilCompleted()
+            guard command.status == .completed else {
+                throw command.error ?? NSError(
+                    domain: "Blackhole", code: 158,
+                    userInfo: [NSLocalizedDescriptionKey:
+                        "MRI transport raw-linear audit blit failed"]
+                )
+            }
+            try Resources.ensureParentDirectory(auditPath)
+            try writeRawBuffer(
+                to: URL(fileURLWithPath: auditPath),
+                sourceBase: UnsafeRawPointer(staging.contents()),
+                byteCount: fullLinearBytes
+            )
+        }
+
+        try RenderOutputs.writeImage(
+            path: config.executionImageOutPath,
+            width: outWidth,
+            height: outHeight,
+            rgb: rgb
+        )
+        print("Saved image at: \(config.executionImageOutPath)")
         try RenderOutputs.writeExposureDiagnostics(
             config: config,
             width: outWidth,

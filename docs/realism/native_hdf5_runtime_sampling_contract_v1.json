@@ -1,0 +1,185 @@
+{
+  "schema": "nativeHDF5RuntimeSamplingContractV1",
+  "version": 1,
+  "status": "validation-contract",
+  "scientificPromotion": false,
+  "claimBoundary": {
+    "nativeSourceCellCenterPrimitiveRecoveryWithinDeclaredTolerance": true,
+    "targetTextureNodePrimitiveFirstClosureWithinDeclaredTolerance": true,
+    "runtimePrimitiveFirstOrderingProven": true,
+    "runtimeNumericAgreementWithinDeclaredBinary32Tolerance": true,
+    "runtimeMathematicalExactness": false,
+    "runtimeClaimsRequirePerProductActualMetalAttestation": true,
+    "derivedBetaBTextureSamplingIsNativePrimitiveInterpolation": false,
+    "fullImageExternalGRRTEquality": false,
+    "absoluteFluxClaimAllowed": false
+  },
+  "coordinates": {
+    "metricSignature": "(-,+,+,+)",
+    "geometricUnits": "G=c=M_BH=1; native radius r_M is in GM/c^2",
+    "sourceChart": "FMKS over spherical ingoing Kerr-Schild",
+    "targetChart": "Boyer-Lindquist azimuth with shared r and theta",
+    "nativeCellCenters": {
+      "x1": "startx1+(i+1/2)dx1",
+      "x2": "startx2+(j+1/2)dx2",
+      "x3": "startx3+(k+1/2)dx3"
+    },
+    "query": {
+      "x1": "ln(r_M)",
+      "x2": "unique monotonic inverse of theta_FMKS(x1,x2)=theta_query over native cell-center support",
+      "x3FromKS": "phi_KS modulo 2pi",
+      "x3FromBL": "phi_BL+G_a(r_M) modulo 2pi",
+      "G": "a/(r_plus-r_minus) ln((r-r_plus)/(r-r_minus)), equivalently -a/sqrt(1-a^2) atanh(sqrt(1-a^2)/(r-1)); G(infinity)=0"
+    },
+    "periodicAxis": "x3 only; x1 and x2 reject extrapolation beyond cell-center support"
+  },
+  "primitiveOrder": [
+    "RHO",
+    "UU",
+    "U1",
+    "U2",
+    "U3",
+    "B1",
+    "B2",
+    "B3"
+  ],
+  "closure": {
+    "order": "one common native trilinear interpolation of all eight primitives, followed by metric/Jacobian reconstruction and all derived closures at the query point",
+    "velocityInput": "HARM utilde^i in the native FMKS coordinate basis",
+    "magneticInput": "HARM constrained-transport B^i=*F^{it} in the native FMKS coordinate basis",
+    "fourVelocity": "Gamma=sqrt(1+gamma_ij utilde^i utilde^j); u^t=Gamma/alpha; u^i=utilde^i-Gamma alpha g^{0i}",
+    "magneticFourVector": "b^t=B^i u_i; b^i=(B^i+b^t u^i)/u^t",
+    "electronClosure": "EHT R-beta v1: beta=p_gas/p_mag, p_gas=(gamma_fluid-1)UU, p_mag=b_mu b^mu/2, R=(R_low+R_high(beta/beta_c)^2)/(1+(beta/beta_c)^2), Theta_e=(m_p/m_e)(gamma_e-1)(gamma_i-1)UU/[RHO((gamma_i-1)+(gamma_e-1)R)]",
+    "floorsOrClamps": false,
+    "invalidPolicy": "fail-closed"
+  },
+  "currentRepresentation": {
+    "scientificFormat": "grmhd_native_harm_dual_float4_v1",
+    "storage": "two little-endian float32 native C-order products: (RHO,UU,U1,U2) and (U3,B1,B2,B3); Metal width=x3,height=x2,depth=x1",
+    "runtimeSampling": "eight nearest texel reads followed by one explicit binary32 trilinear weight set shared by all eight primitives; x3 repeats and x1/x2 reject outside cell-center support",
+    "runtimeClosure": "metric/Jacobian, HARM u^mu/b^mu, rotation-free local vectors, and EHT R-beta Theta_e are reconstructed only after interpolation",
+    "legacyFormat1": "grmhd_dual_float4_v1 still samples derived beta/b and must keep runtimePrimitiveFirstOrderingProven=false; no path may claim mathematical exactness",
+    "activationRule": "format2 remains fail-closed until its exact source/volume/grid/builder/contract hashes and a per-product actual Apple-GPU PASS-SCOPED report with all required mutations are bound into the sidecar"
+  },
+  "admission": {
+    "formatFamily": [
+      "KHARMA",
+      "IHARM"
+    ],
+    "chart": "FMKS",
+    "base": "SPHERICAL_KS",
+    "uniformSingleLevel": true,
+    "ghostZones": 0,
+    "periodicSpan": "n3*dx3=2pi",
+    "requiredMetadata": [
+      "spin",
+      "startx1",
+      "startx2",
+      "startx3",
+      "dx1",
+      "dx2",
+      "dx3",
+      "hslope",
+      "mks_smooth",
+      "poly_alpha",
+      "poly_xt",
+      "gamma_fluid"
+      ,"source HDF5 SHA-256 and byte count"
+      ,"prims dataset path, float32 dtype, shape, and primitive names"
+      ,"builder and this contract SHA-256"
+      ,"per-product actual-Metal report SHA-256"
+      ,"explicit native memory order, shape, Metal extent, and no-transform storage policy"
+      ,"safe-precise renderer product-pair source count and aggregate SHA-256"
+    ],
+    "publicIllinoisFixture": {
+      "source": "Illinois Simulation Data Products v3 GRMHD",
+      "flow": "SANE",
+      "spin": 0.5,
+      "dump": "torus.out0.05000.h5",
+      "sha256": "80c258fbdae757409179b5dfcdb216ad33b9fc6d50866f441b36f08e950dc7ba"
+    },
+    "fallback": "If and only if no pinned source or matching cache exists, create a deterministic analytic FMKS HDF5 fixture under the requested /private/tmp output directory and label publicSnapshotUsed=false. A present-but-mismatched pinned source is an error, not a fallback."
+  },
+  "tolerances": {
+    "thetaInverseMaxAbs": 8e-13,
+    "coordinateRoundTripMaxAbs": 2e-12,
+    "nativeCellPrimitiveScaledMaxAbs": 5e-12,
+    "uNormMaxAbs": 2e-9,
+    "uDotBMaxAbs": 2e-8,
+    "bSquaredChartMaxAbs": 5e-8,
+    "actualMetalBetaMaxAbs": 3e-6,
+    "actualMetalBMaxAbs": 1e-5,
+    "actualMetalScalarRelativeMax": 3e-5,
+    "actualMetalBSquaredRelativeMax": 1e-4,
+    "actualMetalPrimitiveScaledMaxAbsByChannel": {
+      "RHO": 5e-6,
+      "UU": 5e-6,
+      "U1": 5e-6,
+      "U2": 5e-6,
+      "U3": 5e-6,
+      "B1": 5e-6,
+      "B2": 5e-6,
+      "B3": 5e-6
+    },
+    "actualMetalFourVectorScaledMaxAbs": 3e-5,
+    "actualMetalNativeTransportMaxAbs": 5e-5,
+    "actualMetalNativeCoordinateMaxAbs": 2e-6,
+    "actualMetalInvariantResidualMax": 3e-4,
+    "targetNodeBetaMaxAbs": 2e-6,
+    "targetNodeBMaxAbs": 2e-6,
+    "targetNodeScalarRelativeMax": 3e-6,
+    "mutationMinimumNormalizedL2": 1e-8
+  },
+  "requiredGates": [
+    "pinned_or_explicitly_synthetic_hdf5_provenance",
+    "fmks_theta_inverse",
+    "bl_ks_signed_azimuth_equivalence",
+    "periodic_phi_and_half_cell_origin",
+    "all_eight_primitives_share_one_trilinear_query",
+    "native_source_cell_center_recovery",
+    "postinterpolation_harm_four_vector_invariants",
+    "postinterpolation_eht_rbeta_thetae",
+    "actual_or_emulated_target_node_encoding",
+    "current_builder_producer_provenance",
+    "offnode_derived_texture_difference_quantified",
+    "fine_current_builder_producer_provenance",
+    "fine_target_node_encoding",
+    "two_resolution_noncommutativity_and_resolution_dependence",
+    "node_exact_and_sampled_exact_claims_separated",
+    "mutation_detection",
+    "sha256_artifact_manifest",
+    "scientific_promotion_remains_false"
+  ],
+  "requiredRuntimeMetalGates": [
+    "source_hdf5_sha_dataset_dtype_shape_binding",
+    "x1_slab_temporary_hash_verified_atomic_builder",
+    "per_product_actual_apple_gpu_readback",
+    "explicit_float_trilinear_not_hardware_linear_filter",
+    "direct_readback_of_all_eight_interpolated_primitives",
+    "format2_grid_payload_sha_bound_to_actual_metal_report",
+    "postclosure_uKS_bKS_readback_matches_binary64_oracle",
+    "radial_tangential_polar_near_b_transport_readback_matches_binary64_oracle",
+    "attested_source_aggregate_matches_loaded_safe_precise_renderer_product_pair"
+  ],
+  "requiredMutations": [
+    "omit_native_x3_half_cell_origin",
+    "reverse_signed_ks_bl_azimuth_shift",
+    "replace_fmks_theta_inverse_with_theta_over_pi",
+    "close_vectors_before_native_primitive_interpolation",
+    "close_thetae_before_native_primitive_interpolation"
+  ],
+  "requiredMetalMutations": [
+    "theta_over_pi",
+    "reverse_phi_shift",
+    "omit_x3_half_cell",
+    "axis_transpose",
+    "channel_swap"
+  ],
+  "promotionBlockers": [
+    "Only the strict scalar format2 path samples native HDF5 primitives; legacy format1 remains a derived-field surrogate.",
+    "The production format2 path covers the native FMKS cell-center support outside the event horizon, but horizon-interior source cells are not an observable radiative domain.",
+    "The contract covers one frozen fast-light snapshot and no source-time interpolation.",
+    "No common full image, optical-depth map, source map, spectrum, or flux equality with IPOLE and Blacklight is established here.",
+    "Polarization, Faraday terms, nonzero incident boundary radiance, slow light, and absolute observer flux remain outside scope."
+  ]
+}

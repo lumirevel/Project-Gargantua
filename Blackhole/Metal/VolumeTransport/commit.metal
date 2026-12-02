@@ -14,6 +14,85 @@ struct PreparedVolumeHit {
     float polFrac;
 };
 
+// Invert the unpolarized Planck law for the observed single-frequency
+// specific intensity carried by RT-COV-1b.  Both I_nu and the constants below
+// are Gaussian cgs, so the result is an observer-frame brightness temperature
+// in kelvin.  This is a diagnostic encoding of I_nu, not the electron
+// temperature of the emitting plasma.
+static inline bool rt_covariant_planck_brightness_temperature_cgs_v1(
+    float intensityNuCgs,
+    float nuObsHz,
+    thread float& temperatureK)
+{
+    temperatureK = 0.0;
+    if (!(intensityNuCgs > 0.0) || !isfinite(intensityNuCgs) ||
+        !(nuObsHz > 0.0) || !isfinite(nuObsHz)) {
+        return false;
+    }
+
+    const float planckErgS = 6.62607015e-27;
+    const float boltzmannErgPerK = 1.380649e-16;
+    const float speedLightCmPerS = 2.99792458e10;
+    float nuOverC = nuObsHz / speedLightCmPerS;
+    float planckNumerator =
+        (2.0 * planckErgS * nuObsHz) * nuOverC * nuOverC;
+    if (!(planckNumerator > 0.0) || !isfinite(planckNumerator)) {
+        return false;
+    }
+
+    // occupation = exp(h nu / k T_b) - 1.  Direct log(1+x) rounds to zero
+    // in the radio/Rayleigh-Jeans limit, while the division can overflow for
+    // an extremely faint but still positive I_nu.  Treat both limits without
+    // changing the physical input or silently clamping it.
+    float occupation = planckNumerator / intensityNuCgs;
+    float planckExponent = 0.0;
+    if (occupation > 0.0 && isfinite(occupation)) {
+        if (occupation < 1.0e-3) {
+            float x2 = occupation * occupation;
+            planckExponent = occupation *
+                (1.0 - 0.5 * occupation + x2 / 3.0
+                 - x2 * occupation / 4.0 + x2 * x2 / 5.0);
+        } else if (occupation < 1.0e20) {
+            planckExponent = precise::log(1.0 + occupation);
+        } else {
+            float logOccupation = precise::log(planckNumerator)
+                                - precise::log(intensityNuCgs);
+            if (!(logOccupation > 0.0) || !isfinite(logOccupation)) {
+                return false;
+            }
+            float inverseOccupation = precise::exp(-logOccupation);
+            float correction = inverseOccupation > 0.0
+                ? precise::log(1.0 + inverseOccupation)
+                : 0.0;
+            planckExponent = logOccupation + correction;
+        }
+    } else if (occupation > 0.0) {
+        float logOccupation = precise::log(planckNumerator)
+                            - precise::log(intensityNuCgs);
+        if (!(logOccupation > 0.0) || !isfinite(logOccupation)) {
+            return false;
+        }
+        float inverseOccupation = precise::exp(-logOccupation);
+        float correction = inverseOccupation > 0.0
+            ? precise::log(1.0 + inverseOccupation)
+            : 0.0;
+        planckExponent = logOccupation + correction;
+    } else {
+        return false;
+    }
+
+    if (!(planckExponent > 0.0) || !isfinite(planckExponent)) {
+        return false;
+    }
+    float value = (planckErgS * nuObsHz) /
+                  (boltzmannErgPerK * planckExponent);
+    if (!(value > 0.0) || !isfinite(value)) {
+        return false;
+    }
+    temperatureK = value;
+    return true;
+}
+
 static inline PreparedVolumeHit trace_prepare_volume_hit(thread const VolumeAccum& volumeA,
                                                          bool volumeMode,
                                                          float diskInner,
@@ -41,9 +120,17 @@ static inline PreparedVolumeHit trace_prepare_volume_hit(thread const VolumeAccu
                                    P.diskVolumeMode != 0u &&
                                    volumeA.visibleSpectrumMode == 1u &&
                                    volumeA.I > 0.0);
+    bool rtCovariantLedgerDebug =
+        FC_COVARIANT_GRMHD_RT != 0u &&
+        (P.diskGrmhdDebugView == 66u ||
+         P.diskGrmhdDebugView == 67u ||
+         P.diskGrmhdDebugView == 68u ||
+         P.diskGrmhdDebugView == 69u) &&
+        volumeA.pathRs > 0.0;
     if (!(volumeMode &&
           (grmhdVisibleSurfaceHit ||
            precisionVisibleVolume ||
+           rtCovariantLedgerDebug ||
            ((FC_PHYSICS_MODE == 3u) && volumeA.I > 0.0) ||
            ((FC_PHYSICS_MODE != 3u) && volumeA.w > legacyVolumeHitThreshold)))) {
         return out;
@@ -80,18 +167,45 @@ static inline PreparedVolumeHit trace_prepare_volume_hit(thread const VolumeAccu
         scalarI = max(scalarI, iVisWeighted);
     }
 
-    float brightnessT = pow(max(volumeA.temp4 * invW, 1e-20), 0.25);
-    if (grmhdVisibleSurfaceHit) {
-        brightnessT = max(pow(max(volumeA.temp4, 1e-20), 0.25), 1.0);
-    } else if (FC_PHYSICS_MODE == 3u && (!haveWeightedMoments || !(volumeA.temp4 > 0.0))) {
-        float nu = max(P.diskNuObsHz, 1e6);
-        brightnessT = max((scalarI * P.c * P.c) / max(2.0 * P.k * nu * nu, 1e-30), 1.0);
-        if (expressiveVisible) {
-            float rhoRef = max(volumeA.maxRho, 1e-20);
-            float b2Ref = max(volumeA.maxB2, 1e-20);
-            float teProxy = 4800.0 * pow(rhoRef, 0.16) * pow(b2Ref, 0.08);
-            brightnessT = max(brightnessT, clamp(teProxy, 2500.0, 24000.0));
+    float brightnessT = 0.0;
+    if (FC_COVARIANT_GRMHD_RT != 0u) {
+        // FC6 transports observer-frame Gaussian-cgs I_nu directly.  Never
+        // consume the legacy dI*T_e^4 accumulator here: relativistic electron
+        // temperatures overflow that binary32 moment even while I_nu is valid.
+        if (rtCovariantLedgerDebug) {
+            // The exclusion and invariant-separated dense-node maps are
+            // ledgers, not radiance. They may legitimately exist on a sampled
+            // ray with I_nu=0. Do not invent radiance merely to make the
+            // diagnostic committable.
+            brightnessT = 1.0;
+        } else if (!rt_covariant_planck_brightness_temperature_cgs_v1(
+                       scalarI, P.diskNuObsHz, brightnessT)) {
+            return out;
         }
+    } else {
+        float relativeFourthMoment = max(volumeA.temp4Scaled * invW, 1e-20);
+        brightnessT = volumeA.tempScaleK * pow(relativeFourthMoment, 0.25);
+        if (grmhdVisibleSurfaceHit) {
+            brightnessT = max(volumeA.tempScaleK *
+                                  pow(max(volumeA.temp4Scaled, 1e-20), 0.25),
+                              1.0);
+        } else if (FC_PHYSICS_MODE == 3u &&
+                   (!haveWeightedMoments || !(volumeA.temp4Scaled > 0.0) ||
+                    !(volumeA.tempScaleK > 0.0))) {
+            float nu = max(P.diskNuObsHz, 1e6);
+            brightnessT = max((scalarI * P.c * P.c) /
+                              max(2.0 * P.k * nu * nu, 1e-30), 1.0);
+            if (expressiveVisible) {
+                float rhoRef = max(volumeA.maxRho, 1e-20);
+                float b2Ref = max(volumeA.maxB2, 1e-20);
+                float teProxy = 4800.0 * pow(rhoRef, 0.16) * pow(b2Ref, 0.08);
+                brightnessT = max(brightnessT,
+                                  clamp(teProxy, 2500.0, 24000.0));
+            }
+        }
+    }
+    if (!(brightnessT > 0.0) || !isfinite(brightnessT)) {
+        return out;
     }
 
     float gMean = haveWeightedMoments ? (volumeA.g * invW) : 1.0;
@@ -131,6 +245,11 @@ static inline void trace_store_volume_hit(thread const VolumeAccum& volumeA,
                                           thread CollisionInfo& info)
 {
     info.hit = 1;
+    // A volumetric radiative contribution is orthogonal to the geodesic's
+    // terminal boundary. The caller commits only after physical capture or
+    // escape and preserves that status; integration failures never reach this
+    // function. RayTerminalStatusDiskHit remains reserved for an actual
+    // refined surface-emission event.
     info.T   = prepared.brightnessT;
     info.v_disk = float4(clamp(prepared.gMean, 1e-4, 1e4),
                          prepared.rEmit,
@@ -266,13 +385,51 @@ static inline void trace_store_volume_hit(thread const VolumeAccum& volumeA,
             } else {
                 raw = max(dot(max(volumeA.IVisNu, float3(0.0)), float3(0.13344, 0.85742, 0.00914)), 0.0);
             }
+        } else if (P.diskGrmhdDebugView == 68u) {
+            raw = float(volumeA.invariantSeparatedDenseSamples);
+        } else if (P.diskGrmhdDebugView == 69u) {
+            raw = max(volumeA.maxInvariantSeparatedCorrection, 0.0);
+        } else if (P.diskGrmhdDebugView == 66u) {
+            // Fraction of valid sampled comoving path excluded only because
+            // the Dexter fit lies outside Theta_e>3 or nu_emit/nu_c>1.
+            raw = clamp(volumeA.coefficientDomainExcludedPathRs /
+                        max(volumeA.pathRs, 1.0e-30), 0.0, 1.0);
+        } else if (P.diskGrmhdDebugView == 67u) {
+            // Disjoint source cut applied first: sigma=b_mu b^mu/rho>1.
+            raw = clamp(volumeA.magnetizationExcludedPathRs /
+                        max(volumeA.pathRs, 1.0e-30), 0.0, 1.0);
         } else if (P.diskGrmhdDebugView == 47u) {
             raw = max(volumeA.maxFlowResidual, 0.0);
         }
         info.noise = raw;
-        info.emit_r_norm = raw;
-        info.emit_phi = max(volumeA.maxRho, 0.0);
-        info.emit_z_norm = max(volumeA.maxB2, 0.0);
+        if (P.diskGrmhdDebugView == 68u ||
+            P.diskGrmhdDebugView == 69u) {
+            // Exact per-ray ledger for invariant-separated Kerr dense nodes:
+            // noise is the selected scalar view, emit_r is the node count,
+            // emit_phi is the largest relative momentum correction, and
+            // emit_z is the valid accumulated sampled path in Rs.
+            info.emit_r_norm =
+                float(volumeA.invariantSeparatedDenseSamples);
+            info.emit_phi =
+                max(volumeA.maxInvariantSeparatedCorrection, 0.0);
+            info.emit_z_norm = max(volumeA.pathRs, 0.0);
+        } else if (P.diskGrmhdDebugView == 66u) {
+            // CollisionInfo remains 64 bytes.  For this explicit debug view the
+            // established generic debug payload carries a reproducible ledger:
+            // noise=fraction, emit_r=count, emit_phi=excluded path [Rs],
+            // emit_z=all valid sampled path [Rs].
+            info.emit_r_norm = float(volumeA.coefficientDomainExcludedSamples);
+            info.emit_phi = max(volumeA.coefficientDomainExcludedPathRs, 0.0);
+            info.emit_z_norm = max(volumeA.pathRs, 0.0);
+        } else if (P.diskGrmhdDebugView == 67u) {
+            info.emit_r_norm = float(volumeA.magnetizationExcludedSamples);
+            info.emit_phi = max(volumeA.magnetizationExcludedPathRs, 0.0);
+            info.emit_z_norm = max(volumeA.pathRs, 0.0);
+        } else {
+            info.emit_r_norm = raw;
+            info.emit_phi = max(volumeA.maxRho, 0.0);
+            info.emit_z_norm = max(volumeA.maxB2, 0.0);
+        }
     } else if (grmhd_raw_debug_enabled(P)) {
         info.noise = max(volumeA.maxI, 0.0);
         info.emit_r_norm = max(volumeA.maxRho, 0.0);
@@ -294,9 +451,11 @@ static inline void trace_store_volume_hit(thread const VolumeAccum& volumeA,
             info.emit_z_norm = max(volumeA.IVisNu.z, 0.0);
         }
         if (P.rayBundleJacobian != 0u) {
-            info.ct = prepared.pos.x;
-            info._pad0 = prepared.pos.y;
-            info.direct_world.w = prepared.pos.z;
+            // rEmit is already stored in v_disk.y. Preserve the source point
+            // needed by the volumetric bundle Jacobian as (z, phi), freeing the
+            // former padding slot for terminalStatus without losing geometry.
+            info.ct = prepared.pos.z;
+            info.direct_world.w = atan2(prepared.pos.y, prepared.pos.x);
         }
     } else {
         info.noise = clamp(prepared.noiseMean, 0.0, 1.0);

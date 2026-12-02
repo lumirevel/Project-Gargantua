@@ -31,19 +31,25 @@ raw       = 0.60*f.channel + ...            // channels = 60% of the field
 A winding of ~2.6 per e-fold is a very **open** spiral (the arm wraps only
 ~0.4 turns per factor-e in radius), and with m=2 weighted highest and the
 channels forming 60% of the perturbation, the surface is dominated by an open
-grand-design two-arm spiral. That is not what a differentially-rotating MRI
-photosphere produces: MRI trailing spirals have **small pitch angles** (a few
-to ~15°), i.e. they are **tightly wound**, and the structure is turbulent
-(broad wavenumber content) rather than a couple of dominant low-m arms.
+grand-design two-arm spiral. Local and global MRI calculations commonly show
+broad, sheared turbulent structure rather than a procedural basis dominated by
+one open low-m arm, but they do not imply a universal pitch angle or the
+absence of coherent global modes. The concrete defect here was therefore the
+unjustified dominance introduced by this renderer's basis, not a proof that a
+physical disk can never contain low-m structure.
 
 A related, milder issue in the spectral field (`comp_thin_spectral_heating_
 field`, realismProfile 5/6): pure Kolmogorov `k^-1/3` per-mode amplitude over a
 log-uniform `kr = 0.85..170` range piles the most amplitude onto the
-disk-scale `kr~1, m=2` mode. A shearing disk has **no inverse cascade**, so
-there should be essentially no surface-brightness power at scales larger than
-the largest eddies (~ a few H).
+disk-scale `kr~1, m=2` mode. That dominance is an artifact of this small
+procedural basis, not a measured global-disk spectrum. Local MRI calculations
+often place the representative turbulent eddy scale near a few scale heights,
+but global stratified calculations may also contain coherent dynamo and
+large-scale magnetic structure. The surrogate therefore suppresses the
+unvalidated grand-design mode; it does not assert that real disks have no
+large-scale power or no inverse transfer in every regime.
 
-## Fix (both physically motivated, structure only)
+## Fix (declared surrogate choice, structure only)
 
 `comp_thin_mri_shearing_field` (observational/cinematic, realismProfile 2/3/4):
 - Tie the channel winding to the local shear coherence
@@ -63,6 +69,10 @@ the largest eddies (~ a few H).
   grand-design spiral it produces) is removed while the driving-scale-and-
   smaller filaments remain.
 
+This cutoff is a phenomenological prior for this renderer-owned skin model.
+It must be disabled or replaced when a global MHD/GRMHD dataset supplies its
+own resolved low-order spectrum and phase.
+
 No physics core, no radiance, no exposure, no camera path is touched — this is
 the emissivity **structure spectrum** of the phenomenological thin-disk skin
 (explicitly a constrained model, resolution-honest via the existing
@@ -81,8 +91,8 @@ footprint/photospheric filters).
 
 ## Note (routing, out of scope)
 
-The deeper conflation — the Camera observer replacing a *source's* physical
-structure profile with `observational` — remains. This change makes the
-observational structure itself physically defensible, which resolves the
-appearance issue for every Camera-viewed source; decoupling source structure
-from the observer profile is a separate, larger refactor.
+The historical conflation — the Camera observer replacing a *source's*
+structure profile with `observational` — has since been removed from the
+production scientific paths. This document records why the procedural field
+was changed, but the field remains a labeled phenomenological surrogate rather
+than a prediction of MRI morphology.

@@ -51,6 +51,8 @@ struct RenderFrameResources {
     let directLinearTraceBuf: MTLBuffer?
     let directLinearHitCountBuf: MTLBuffer?
     let directLinearParamBuf: MTLBuffer?
+    let observerWorldlineSampleBufs: [MTLBuffer]
+    let observerSlowLightReadbackBuf: MTLBuffer?
     let composeBaseBufForLinear: MTLBuffer?
     let traceSlots: [InFlightTraceSlot]
     let traceStride: Int
@@ -102,14 +104,22 @@ extension Resources {
         if useDirectLinear, directLinearTraceBuf == nil {
             fail("failed to allocate direct HDR trace buffer (\(policy.linearOutSize) bytes)")
         }
-        let directLinearHitCountBuf: MTLBuffer? = directLinearEnabled
-            ? device.makeBuffer(length: MemoryLayout<UInt32>.stride, options: .storageModeShared)
+        // The existing 9-lane counter is also required by collision ray-bundle
+        // kernels: their aggregate CollisionInfo cannot retain all center,
+        // differential, and SSAA terminal states. Classic one-ray collision
+        // paths are accounted exactly by host payload scans instead.
+        let needsGPUTraceCounters = directLinearEnabled || config.rayBundleActive
+        let directLinearHitCountBuf: MTLBuffer? = needsGPUTraceCounters
+            ? device.makeBuffer(
+                length: ObserverWorldlineCounterLayout.count * MemoryLayout<UInt32>.stride,
+                options: .storageModeShared
+            )
             : nil
-        if directLinearEnabled, directLinearHitCountBuf == nil {
-            fail("failed to allocate direct linear hit-count buffer")
+        if needsGPUTraceCounters, directLinearHitCountBuf == nil {
+            fail("failed to allocate traced-ray terminal counter buffer")
         }
         if let directLinearHitCountBuf {
-            memset(directLinearHitCountBuf.contents(), 0, MemoryLayout<UInt32>.stride)
+            memset(directLinearHitCountBuf.contents(), 0, directLinearHitCountBuf.length)
         }
 
         let collisionLite32Enabled = policy.collisionLite32Enabled(
@@ -127,8 +137,10 @@ extension Resources {
         }
         let collisionBase = collisionBuffer?.contents()
 
-        let outputURL = URL(fileURLWithPath: config.outPath)
-        let linearOutputURL = URL(fileURLWithPath: config.linear32OutPath)
+        let outputURL = URL(fileURLWithPath: config.executionOutPath)
+        let linearOutputURL = URL(
+            fileURLWithPath: config.executionLinear32OutPath
+        )
 
         var composeParamsBase = params
         let composeBaseBufForLinear: MTLBuffer? = useLinear32Intermediate
@@ -206,6 +218,39 @@ extension Resources {
         let maxTraceTilePixels = effectiveTile * effectiveTile
         let traceTileTotal = max(1, ((width + effectiveTile - 1) / effectiveTile) * ((height + effectiveTile - 1) / effectiveTile))
 
+        var observerWorldlineSampleBufs: [MTLBuffer] = []
+        var observerSlowLightReadbackBuf: MTLBuffer?
+        if config.observerWorldlineEnabled {
+            let stride = MemoryLayout<ObserverWorldlineSampleV1>.stride
+            let (bytes, overflow) = config.observerWorldlineSamplesV1.count
+                .multipliedReportingOverflow(by: stride)
+            guard !overflow, bytes > 0,
+                  bytes == config.observerWorldlineScheduleBytes,
+                  bytes <= 256 * 1024 * 1024 else {
+                fail("observer worldline trace buffer violates the 256 MiB schedule bound")
+            }
+            let buffer = config.observerWorldlineSamplesV1.withUnsafeBufferPointer { raw -> MTLBuffer? in
+                guard let base = raw.baseAddress else { return nil }
+                return device.makeBuffer(bytes: base, length: bytes, options: .storageModeShared)
+            }
+            guard let buffer else {
+                fail("failed to allocate observer worldline schedule (\(bytes) bytes)")
+            }
+            observerWorldlineSampleBufs = [buffer]
+            let readbackBytes = max(
+                config.observerSlowLightReadbackBytes,
+                MemoryLayout<ObserverSlowLightRayRecordV1>.stride
+            )
+            observerSlowLightReadbackBuf = device.makeBuffer(
+                length: readbackBytes, options: .storageModePrivate
+            )
+            guard observerSlowLightReadbackBuf != nil else {
+                fail("failed to allocate observer slow-light timing buffer (\(readbackBytes) bytes)")
+            }
+        } else {
+            observerSlowLightReadbackBuf = nil
+        }
+
         let slotTraceParamBytes = MemoryLayout<PackedParams>.stride
         let slotTraceTileBytes = maxTraceTilePixels * traceStride
         let slotLinearParamBytes = useLinear32Intermediate ? MemoryLayout<ComposeParams>.stride : 0
@@ -279,6 +324,8 @@ extension Resources {
             directLinearTraceBuf: directLinearTraceBuf,
             directLinearHitCountBuf: directLinearHitCountBuf,
             directLinearParamBuf: directLinearParamBuf,
+            observerWorldlineSampleBufs: observerWorldlineSampleBufs,
+            observerSlowLightReadbackBuf: observerSlowLightReadbackBuf,
             composeBaseBufForLinear: composeBaseBufForLinear,
             traceSlots: traceSlots,
             traceStride: traceStride,
@@ -294,7 +341,7 @@ func writePPM(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
     let url = URL(fileURLWithPath: path)
     var data = Data(header.utf8)
     data.append(contentsOf: rgb)
-    try data.write(to: url)
+    try data.write(to: url, options: .atomic)
 }
 
 @discardableResult
@@ -318,9 +365,25 @@ func updateBuffer<T>(_ buffer: MTLBuffer, with value: inout T) {
     }
 }
 
-func writeRawBuffer(to url: URL, sourceBase: UnsafeRawPointer, byteCount: Int) throws {
-    _ = FileManager.default.createFile(atPath: url.path, contents: nil)
-    let handle = try FileHandle(forWritingTo: url)
+func writeRawBuffer(
+    to url: URL,
+    sourceBase: UnsafeRawPointer,
+    byteCount: Int,
+    scientificTransaction: ScientificOutputTransaction? = nil
+) throws {
+    let handle: FileHandle
+    if let scientificTransaction {
+        handle = try scientificTransaction.openPrimaryArtifactExclusive(
+            executionPath: url.path,
+            expectedBytes: UInt64(byteCount)
+        )
+    } else {
+        _ = FileManager.default.createFile(
+            atPath: url.path,
+            contents: nil
+        )
+        handle = try FileHandle(forWritingTo: url)
+    }
     defer { try? handle.close() }
     try handle.truncate(atOffset: UInt64(byteCount))
     try handle.seek(toOffset: 0)
@@ -332,6 +395,7 @@ func writeRawBuffer(to url: URL, sourceBase: UnsafeRawPointer, byteCount: Int) t
         try handle.write(contentsOf: Data(bytes: ptr, count: count))
         offset += count
     }
+    try handle.synchronize()
 }
 
 func makeFloat4Texture2D(device: MTLDevice,
@@ -436,7 +500,7 @@ func loadDiskAtlas(path: String, widthOverride: Int, heightOverride: Int) throws
     return (atlasData, width, height, rNormMin, rNormMax, rNormWarp)
 }
 
-func loadDiskVolume(path: String, metaPath: String, rOverride: Int, phiOverride: Int, zOverride: Int) throws -> (data: Data, r: Int, phi: Int, z: Int, rNormMin: Double?, rNormMax: Double?, zNormMax: Double?, rNormWarp: Double?) {
+func loadDiskVolume(path: String, metaPath: String, rOverride: Int, phiOverride: Int, zOverride: Int) throws -> (data: Data, r: Int, phi: Int, z: Int, rNormMin: Double?, rNormMax: Double?, zNormMax: Double?, rNormWarp: Double?, format: String?) {
     let volumeURL = URL(fileURLWithPath: path)
     let volumeData = try Data(contentsOf: volumeURL, options: [.mappedIfSafe])
 
@@ -447,6 +511,7 @@ func loadDiskVolume(path: String, metaPath: String, rOverride: Int, phiOverride:
     var rNormMax: Double? = nil
     var zNormMax: Double? = nil
     var rNormWarp: Double? = nil
+    var format: String? = nil
 
     let metaURL = URL(fileURLWithPath: metaPath.isEmpty ? (path + ".json") : metaPath)
     if FileManager.default.fileExists(atPath: metaURL.path) {
@@ -465,6 +530,7 @@ func loadDiskVolume(path: String, metaPath: String, rOverride: Int, phiOverride:
         rNormMax = meta.rNormMax
         zNormMax = meta.zNormMax
         rNormWarp = meta.rNormWarp
+        format = meta.format
     }
 
     if r <= 0 || phi <= 0 || z <= 0 {
@@ -484,5 +550,5 @@ func loadDiskVolume(path: String, metaPath: String, rOverride: Int, phiOverride:
         )
     }
 
-    return (volumeData, r, phi, z, rNormMin, rNormMax, zNormMax, rNormWarp)
+    return (volumeData, r, phi, z, rNormMin, rNormMax, zNormMax, rNormWarp, format)
 }

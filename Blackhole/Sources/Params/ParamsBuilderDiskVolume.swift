@@ -58,6 +58,22 @@ enum ParamsBuilderDiskVolume {
             zOverride: diskVolumeZOverrideArg
         )
 
+        let diskVolumeFormatArg: UInt32
+        switch diskVolumeResource.metaFormat {
+        case "grmhd_native_harm_dual_float4_v1":
+            guard volumeMode.diskVolumeGRMHDEnabled else {
+                fail("native HARM dual-float4 volumes are only valid in GRMHD mode")
+            }
+            diskVolumeFormatArg = 2
+        case "grmhd_dual_float4_v1", nil:
+            diskVolumeFormatArg = volumeMode.diskVolumeFormatArg
+        default:
+            if volumeMode.diskVolumeGRMHDEnabled {
+                fail("unsupported GRMHD volume metadata format \(diskVolumeResource.metaFormat ?? "<missing>")")
+            }
+            diskVolumeFormatArg = volumeMode.diskVolumeFormatArg
+        }
+
         let diskVolumeRMin = max(0.0, diskVolumeResource.metaRMin ?? 1.0)
         let diskVolumeRMax = max(diskVolumeRMin + 1e-6, diskVolumeResource.metaRMax ?? max(rcp, diskVolumeRMin + 0.1))
         let diskVolumeZMax = max(1e-4, diskVolumeResource.metaZMax ?? 0.35)
@@ -66,13 +82,13 @@ enum ParamsBuilderDiskVolume {
             diskPhysicsModeID: diskPhysicsModeID,
             visibleModeEnabled: visibleModeEnabled,
             photosphereRhoThreshold: photosphereRhoThresholdArg,
-            diskVolumeFormatArg: volumeMode.diskVolumeFormatArg,
+            diskVolumeFormatArg: diskVolumeFormatArg,
             diskVolume0Data: diskVolumeResource.volume0Data
         )
 
         return DiskVolumeAssembly(
             diskVolumeTauScaleArg: volumeMode.diskVolumeTauScaleArg,
-            diskVolumeFormatArg: volumeMode.diskVolumeFormatArg,
+            diskVolumeFormatArg: diskVolumeFormatArg,
             diskVolumeLegacyEnabled: volumeMode.diskVolumeLegacyEnabled,
             diskVolumeGRMHDEnabled: volumeMode.diskVolumeGRMHDEnabled,
             diskVolumeThickEnabled: volumeMode.diskVolumeThickEnabled,

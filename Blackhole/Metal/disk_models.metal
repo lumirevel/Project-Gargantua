@@ -20,7 +20,7 @@ static inline float disk_inner_radius_m(constant Params& P) {
     float rI = disk_kerr_isco_M(clamp(P.spin, -0.999, 0.999)) * massLen;
     float rH = disk_horizon_radius_m(P);
     // Keep ISCO physically valid even when r_isco < rs at high prograde spin.
-    return max(rI, rH * (1.0 + 16.0 * P.eps));
+    return max(rI, rH * (1.0 + 32.0 * P.eps));
 }
 
 static inline float disk_horizon_radius_m(constant Params& P) {
@@ -37,14 +37,14 @@ static inline float disk_emit_min_radius_m(constant Params& P) {
         float plungeFloor = clamp(P.diskPlungeFloor, 0.0, 1.0);
         if (!(plungeFloor > 1e-6)) return rIn;
         float rH = disk_horizon_radius_m(P);
-        float rPlungeMin = max(rH * (1.0 + 6.0 * P.eps), 0.90 * P.rs);
+        float rPlungeMin = max(rH * (1.0 + 32.0 * P.eps), 0.90 * P.rs);
         float w = clamp(plungeFloor * 1.8, 0.0, 1.0);
         return mix(rIn, rPlungeMin, w);
     }
     if (FC_PHYSICS_MODE != 1u) return rIn;
     float rH = disk_horizon_radius_m(P);
     // Thick mode can emit inside ISCO, but avoid pushing too close to horizon by default.
-    return max(rH * (1.0 + 6.0 * P.eps), 0.80 * P.rs);
+    return max(rH * (1.0 + 32.0 * P.eps), 0.80 * P.rs);
 }
 
 static inline float disk_half_thickness_m(float rEmitM, constant Params& P) {
@@ -201,32 +201,224 @@ static inline float disk_mri_heating_factor(float dxy, float phi, float z, const
 
 // --- End physical atmosphere helpers -------------------------------------------
 
-static inline float disk_nt_flux_shape(float rM, float rMsM, float a) {
-    if (!(rM > rMsM)) return 0.0;
-    float aSafe = clamp(a, -0.999, 0.999);
-    float x = sqrt(max(rM, 1e-12));
-    float x0 = sqrt(max(rMsM, 1e-12));
-    float psi = acos(clamp(aSafe, -0.999999, 0.999999)) / 3.0;
-    float x1 =  2.0 * cos(psi - M_PI / 3.0);
-    float x2 =  2.0 * cos(psi + M_PI / 3.0);
-    float x3 = -2.0 * cos(psi);
-    float f0 = x - x0 - 1.5 * aSafe * log(max(x / max(x0, 1e-12), 1e-12));
+// Two-float arithmetic used only by the cancellation-conditioned NT inner
+// edge.  Apple GPU Metal does not expose portable float64, but fma lets us
+// retain the rounding residual of a binary32 product or sum.  The stored result
+// remains binary32; this is not a hidden precision/ABI change.
+struct DiskNTFloat2 {
+    float hi;
+    float lo;
+};
+
+static inline DiskNTFloat2 disk_nt_float2(float hi, float lo) {
+    DiskNTFloat2 value;
+    value.hi = hi;
+    value.lo = lo;
+    return value;
+}
+
+static inline DiskNTFloat2 disk_nt_two_sum(float a, float b) {
+#pragma clang fp reassociate(off)
+    float hi = a + b;
+    float bb = hi - a;
+    float lo = (a - (hi - bb)) + (b - bb);
+    return disk_nt_float2(hi, lo);
+}
+
+static inline DiskNTFloat2 disk_nt_two_product(float a, float b) {
+    float hi = a * b;
+    return disk_nt_float2(hi, precise::fma(a, b, -hi));
+}
+
+static inline DiskNTFloat2 disk_nt_ds_normalize(DiskNTFloat2 value) {
+    return disk_nt_two_sum(value.hi, value.lo);
+}
+
+static inline DiskNTFloat2 disk_nt_ds_add(DiskNTFloat2 a, DiskNTFloat2 b) {
+    DiskNTFloat2 leading = disk_nt_two_sum(a.hi, b.hi);
+    DiskNTFloat2 trailing = disk_nt_two_sum(leading.hi, a.lo + b.lo);
+    return disk_nt_ds_normalize(
+        disk_nt_float2(trailing.hi, leading.lo + trailing.lo)
+    );
+}
+
+static inline DiskNTFloat2 disk_nt_ds_mul(DiskNTFloat2 a, DiskNTFloat2 b) {
+    float hi = a.hi * b.hi;
+    float lo = precise::fma(a.hi, b.hi, -hi);
+    lo = precise::fma(a.hi, b.lo, lo);
+    lo = precise::fma(a.lo, b.hi, lo);
+    lo = precise::fma(a.lo, b.lo, lo);
+    return disk_nt_ds_normalize(disk_nt_float2(hi, lo));
+}
+
+static inline DiskNTFloat2 disk_nt_ds_scale(DiskNTFloat2 a, float b) {
+    return disk_nt_ds_mul(a, disk_nt_float2(b, 0.0));
+}
+
+static inline float disk_nt_ds_value(DiskNTFloat2 value) {
+    return value.hi + value.lo;
+}
+
+static inline DiskNTFloat2 disk_nt_sqrt_ds(float value) {
+    float hi = precise::sqrt(max(value, 1e-12));
+    float residual = precise::fma(-hi, hi, value);
+    return disk_nt_ds_normalize(
+        disk_nt_float2(hi, residual / max(2.0 * hi, 1e-12))
+    );
+}
+
+static inline float disk_nt_poly4(float c0, float c1, float c2,
+                                  float c3, float c4, float x) {
+    return precise::fma(
+        precise::fma(precise::fma(precise::fma(c4, x, c3), x, c2), x, c1),
+        x, c0
+    );
+}
+
+// Stable log(1+z) for the positive arguments used by the NT solution.  Metal's
+// portable shader surface does not guarantee log1p, so small z uses the atanh
+// series with y=z/(2+z); larger z is safe with log(1+z).
+static inline float disk_nt_log1p_positive(float z) {
+    z = max(z, 0.0);
+    if (z >= 0.125) return precise::log(1.0 + z);
+    float y = z / (2.0 + z);
+    float y2 = y * y;
+    float p = 1.0 / 11.0;
+    p = precise::fma(p, y2, 1.0 / 9.0);
+    p = precise::fma(p, y2, 1.0 / 7.0);
+    p = precise::fma(p, y2, 1.0 / 5.0);
+    p = precise::fma(p, y2, 1.0 / 3.0);
+    p = precise::fma(p, y2, 1.0);
+    return 2.0 * y * p;
+}
+
+// q'(x) has the cancellation-free rational form
+//
+//   (x^4 - 6x^2 + 8ax - 3a^2) / (x^4 - 3x^2 + 2ax).
+//
+// Integrating this form near x0 avoids subtracting four O(delta-x) logarithms
+// to obtain an O(delta-x^2) zero-torque result.  Polynomial coefficients are
+// formed around a two-float sqrt(r_ms); an 8-point Gauss--Legendre rule then
+// integrates the smooth rational function on [x0,x].
+static inline float disk_nt_q_inner(float rM, float rMsM, float a,
+                                    bool exactIscoBoundary) {
+    DiskNTFloat2 X = disk_nt_sqrt_ds(rMsM);
+    DiskNTFloat2 XR = disk_nt_sqrt_ds(rM);
+    DiskNTFloat2 A = disk_nt_float2(a, 0.0);
+    DiskNTFloat2 x2 = disk_nt_ds_mul(X, X);
+    DiskNTFloat2 x3 = disk_nt_ds_mul(x2, X);
+    DiskNTFloat2 x4 = disk_nt_ds_mul(x2, x2);
+    DiskNTFloat2 ax = disk_nt_ds_mul(A, X);
+    DiskNTFloat2 a2 = disk_nt_ds_mul(A, A);
+
+    DiskNTFloat2 n0ds = disk_nt_ds_add(
+        disk_nt_ds_add(disk_nt_ds_add(x4, disk_nt_ds_scale(x2, -6.0)),
+                       disk_nt_ds_scale(ax, 8.0)),
+        disk_nt_ds_scale(a2, -3.0)
+    );
+    DiskNTFloat2 d0ds = disk_nt_ds_add(
+        disk_nt_ds_add(x4, disk_nt_ds_scale(x2, -3.0)),
+        disk_nt_ds_scale(ax, 2.0)
+    );
+    DiskNTFloat2 n1ds = disk_nt_ds_add(
+        disk_nt_ds_add(disk_nt_ds_scale(x3, 4.0), disk_nt_ds_scale(X, -12.0)),
+        disk_nt_ds_scale(A, 8.0)
+    );
+    DiskNTFloat2 n2ds = disk_nt_ds_add(disk_nt_ds_scale(x2, 6.0),
+                                       disk_nt_float2(-6.0, 0.0));
+    DiskNTFloat2 d1ds = disk_nt_ds_add(
+        disk_nt_ds_add(disk_nt_ds_scale(x3, 4.0), disk_nt_ds_scale(X, -6.0)),
+        disk_nt_ds_scale(A, 2.0)
+    );
+    DiskNTFloat2 d2ds = disk_nt_ds_add(disk_nt_ds_scale(x2, 6.0),
+                                       disk_nt_float2(-3.0, 0.0));
+
+    float n0 = exactIscoBoundary ? 0.0 : disk_nt_ds_value(n0ds);
+    float n1 = disk_nt_ds_value(n1ds);
+    float n2 = disk_nt_ds_value(n2ds);
+    float n3 = disk_nt_ds_value(disk_nt_ds_scale(X, 4.0));
+    float d0 = disk_nt_ds_value(d0ds);
+    float d1 = disk_nt_ds_value(d1ds);
+    float d2 = disk_nt_ds_value(d2ds);
+    float d3 = n3;
+
+    float radialDelta = rM - rMsM; // exact by Sterbenz for this near branch
+    float dx = radialDelta / max(disk_nt_ds_value(disk_nt_ds_add(XR, X)), 1e-12);
+    float halfDx = 0.5 * dx;
+    constexpr float nodes[4] = {
+        0.1834346424956498, 0.5255324099163290,
+        0.7966664774136267, 0.9602898564975363
+    };
+    constexpr float weights[4] = {
+        0.3626837833783620, 0.3137066458778873,
+        0.2223810344533745, 0.1012285362903763
+    };
+    DiskNTFloat2 integral = disk_nt_float2(0.0, 0.0);
+    for (uint i = 0u; i < 4u; ++i) {
+        float offset = halfDx * nodes[i];
+        float s0 = halfDx - offset;
+        float s1 = halfDx + offset;
+        float r0 = disk_nt_poly4(n0, n1, n2, n3, 1.0, s0)
+                 / disk_nt_poly4(d0, d1, d2, d3, 1.0, s0);
+        float r1 = disk_nt_poly4(n0, n1, n2, n3, 1.0, s1)
+                 / disk_nt_poly4(d0, d1, d2, d3, 1.0, s1);
+        integral = disk_nt_ds_add(integral, disk_nt_two_product(weights[i], r0));
+        integral = disk_nt_ds_add(integral, disk_nt_two_product(weights[i], r1));
+    }
+    return disk_nt_ds_value(disk_nt_ds_scale(integral, halfDx));
+}
+
+static inline float disk_nt_q_outer(float rM, float rMsM, float a,
+                                    DiskNTFloat2 X, DiskNTFloat2 XR) {
+    float x0 = disk_nt_ds_value(X);
+    float dx = (rM - rMsM)
+             / max(disk_nt_ds_value(disk_nt_ds_add(XR, X)), 1e-12);
+    float psi = precise::acos(clamp(a, -0.999999, 0.999999)) / 3.0;
+    float x1 =  2.0 * precise::cos(psi - M_PI / 3.0);
+    float x2 =  2.0 * precise::cos(psi + M_PI / 3.0);
+    float x3 = -2.0 * precise::cos(psi);
     float d1 = x1 * (x1 - x2) * (x1 - x3);
     float d2 = x2 * (x2 - x1) * (x2 - x3);
     float d3 = x3 * (x3 - x1) * (x3 - x2);
     d1 = (abs(d1) > 1e-12) ? d1 : copysign(1e-12, d1);
     d2 = (abs(d2) > 1e-12) ? d2 : copysign(1e-12, d2);
     d3 = (abs(d3) > 1e-12) ? d3 : copysign(1e-12, d3);
-    float t1 = 3.0 * pow(x1 - aSafe, 2.0) / d1;
-    float t2 = 3.0 * pow(x2 - aSafe, 2.0) / d2;
-    float t3 = 3.0 * pow(x3 - aSafe, 2.0) / d3;
-    float e1 = (abs(x0 - x1) > 1e-12) ? (x0 - x1) : copysign(1e-12, x0 - x1);
-    float e2 = (abs(x0 - x2) > 1e-12) ? (x0 - x2) : copysign(1e-12, x0 - x2);
-    float e3 = (abs(x0 - x3) > 1e-12) ? (x0 - x3) : copysign(1e-12, x0 - x3);
-    float l1 = log(max((x - x1) / e1, 1e-12));
-    float l2 = log(max((x - x2) / e2, 1e-12));
-    float l3 = log(max((x - x3) / e3, 1e-12));
-    float q = f0 - t1 * l1 - t2 * l2 - t3 * l3;
+    float t1 = 3.0 * (x1 - a) * (x1 - a) / d1;
+    float t2 = 3.0 * (x2 - a) * (x2 - a) / d2;
+    float t3 = 3.0 * (x3 - a) * (x3 - a) / d3;
+    float e1 = max(x0 - x1, 1e-12);
+    float e2 = max(x0 - x2, 1e-12);
+    float e3 = max(x0 - x3, 1e-12);
+
+    DiskNTFloat2 q = disk_nt_float2(dx, 0.0);
+    q = disk_nt_ds_add(q, disk_nt_two_product(
+        -1.5 * a, disk_nt_log1p_positive(dx / max(x0, 1e-12))
+    ));
+    q = disk_nt_ds_add(q, disk_nt_two_product(-t1, disk_nt_log1p_positive(dx / e1)));
+    q = disk_nt_ds_add(q, disk_nt_two_product(-t2, disk_nt_log1p_positive(dx / e2)));
+    q = disk_nt_ds_add(q, disk_nt_two_product(-t3, disk_nt_log1p_positive(dx / e3)));
+    return disk_nt_ds_value(q);
+}
+
+static inline float disk_nt_flux_shape(float rM, float rMsM, float a) {
+    if (!(rM > rMsM)) return 0.0;
+    float aSafe = clamp(a, -0.999, 0.999);
+    DiskNTFloat2 X = disk_nt_sqrt_ds(max(rMsM, 1e-12));
+    DiskNTFloat2 XR = disk_nt_sqrt_ds(max(rM, 1e-12));
+    float x0 = disk_nt_ds_value(X);
+    float x = disk_nt_ds_value(XR);
+    float dx = (rM - rMsM) / max(x + x0, 1e-12);
+
+    // The production disk passes disk_kerr_isco_M(a) exactly.  Treat that
+    // intended physical boundary as the exact ISCO (q'=0).  A deliberately
+    // shifted edge such as SIM5's r_ms+1e-3 M stays outside this tolerance and
+    // retains its small, nonzero linear term.
+    float intendedIsco = disk_kerr_isco_M(aSafe);
+    bool exactIscoBoundary = abs(rMsM - intendedIsco)
+                           <= 8e-7 * max(intendedIsco, 1.0);
+    float q = (dx <= 0.20 * x0)
+            ? disk_nt_q_inner(rM, rMsM, aSafe, exactIscoBoundary)
+            : disk_nt_q_outer(rM, rMsM, aSafe, X, XR);
     float den = max(4.0 * M_PI * rM * x * x * (x * x * x - 3.0 * x + 2.0 * aSafe), 1e-12);
     float fpt = 1.5 * q / den;
     return (isfinite(fpt) && (fpt > 0.0)) ? fpt : 0.0;
@@ -239,19 +431,22 @@ static inline float disk_nt_flux_correction(float rM, float rMsM, float a) {
     float fnt = (3.0 / (8.0 * M_PI)) * pow(max(rM, 1e-9), -3.0) * max(1.0 - sqrt(rMsM / rM), 0.0);
     if (!(fnt > 0.0)) return 0.0;
     float corr = fpt / fnt;
-    if (!isfinite(corr)) return 0.0;
-    return clamp(corr, 0.0, 8.0);
+    // A failed or out-of-contract relativistic correction must never turn into
+    // an apparently valid Newtonian source pixel.  The admitted NT domain is
+    // validated independently; values outside it fail dark so they remain
+    // detectable instead of being silently clamped into the science result.
+    return (isfinite(corr) && corr > 0.0 && corr <= 8.0) ? corr : 0.0;
 }
 
 // Returning-radiation (disk self-irradiation) temperature enhancement E(r).
-// The profile is computed once per config on the CPU from first-principles Kerr
-// null geodesics (ReturningRadiation.swift) and packed as a 16-sample log-r
+// The profile is computed once per config by the experimental Carter-separated
+// Kerr transfer in ReturningRadiation.swift, default off, and packed as a 16-sample log-r
 // lookup; T_tot = T * E with E = (1 + s*F_ret/F_NT)^(1/4), so the returned flux
 // flows through emission, redshift, and color temperature like any other
 // heating. Applied INSIDE each disk temperature producer (thin/legacy/thick/
 // visible) so every consumer inherits it exactly once. Disabled (the strict
-// scientific default) or below the disk inner edge (plunge: returned flux there
-// was classified captured) => exactly 1.
+// scientific default) or below the razor-thin receiving surface's inner edge
+// (no local landing/deposition is represented there) => exactly 1.
 static inline float disk_returning_rad_enhancement(float rEmitM, constant Params& P) {
     if (P.returnRadEnabled == 0u) return 1.0;
     float rIn = max(P.returnRadRInM, 1e-6);
@@ -264,6 +459,23 @@ static inline float disk_returning_rad_enhancement(float rEmitM, constant Params
     float e0 = luts[i >> 2][i & 3u];
     float e1 = luts[(i + 1u) >> 2][(i + 1u) & 3u];
     return mix(e0, e1, f);
+}
+
+// The geometric source is explicitly truncated at P.re.  Keep this taper in
+// the source/trace layer so every observer and every spectral export receives
+// the same local bolometric flux; Compose must never invent a second radial
+// heating/cooling law from presentation state.
+static inline float disk_thin_outer_flux_taper(float rNorm, constant Params& P) {
+    float rs = max(P.rs, 1e-6);
+    float rInNorm = max(disk_inner_radius_m(P) / rs, 1.0001);
+    float rOutNorm = max(P.re / rs, rInNorm + 1e-4);
+    float u = clamp((rNorm - rInNorm) / max(rOutNorm - rInNorm, 1e-4), 0.0, 1.0);
+    float t = clamp((u - 0.80) / 0.20, 0.0, 1.0);
+    float oneMinusT = 1.0 - t;
+    // Exactly 1 - t^2(3 - 2t), evaluated without subtracting a value that
+    // rounds to one.  The direct `1 - smoothstep` form loses positive outer-
+    // edge flux in binary32 before the geometric source reaches P.re.
+    return oneMinusT * oneMinusT * (1.0 + 2.0 * t);
 }
 
 static inline float thin_teff(float r_norm, constant Params& P) {
@@ -286,11 +498,18 @@ static inline float thin_teff(float r_norm, constant Params& P) {
     float rMsM = rInNorm * rsSafe / massLen;
     float a = (FC_METRIC == 0) ? 0.0 : clamp(P.spin, -0.999, 0.999);
     float rel = disk_nt_flux_correction(rM, rMsM, a);
-    if (rel > 0.0) flux *= rel;
+    // No Newtonian fallback: a non-positive correction means this sample is
+    // outside the numerically admitted Page--Thorne domain.
+    if (!(rel > 0.0)) return 0.0;
+    flux *= rel;
+    flux *= disk_thin_outer_flux_taper(rr, P);
 
     float t4 = flux / sigmaSB;
     if (!(t4 > 0.0) || !isfinite(t4)) return 0.0;
-    return max(pow(t4, 0.25), 1.0) * disk_returning_rad_enhancement(rr * rsSafe, P);
+    float teff = pow(t4, 0.25);
+    return (isfinite(teff) && teff > 0.0)
+        ? teff * disk_returning_rad_enhancement(rr * rsSafe, P)
+        : 0.0;
 }
 
 static inline float thin_tcol(float r_norm, constant Params& P) {
@@ -389,8 +608,10 @@ static inline float disk_teff_thick(float rEmitM, float rInnerM, constant Params
     }
 
     // Thick mode: finite but smooth plunging emissivity continuation inside ISCO.
-    // (No returning-radiation enhancement here: flux returning inside the ISCO
-    // was classified captured by the CPU transfer, and the LUT guard agrees.)
+    // (No returning-radiation enhancement here: the CPU transfer has no
+    // receiving surface inside the configured inner edge, and the LUT guard
+    // therefore represents no local deposition in this phenomenological
+    // plunging continuation.)
     float rH = disk_horizon_radius_m(P) * (1.0 + 2.0 * P.eps);
     float rrH = max(rH / rsSafe, 0.2);
     float rrAnchor = rrIn * 1.03;
@@ -493,8 +714,8 @@ static inline float disk_visible_teff_base(float rEmitM, constant Params& P) {
     float mdot = max(P.visibleMdot, 0.0);
     if (!(rNorm > rInNorm) || !(mdot > 0.0)) return 0.0;
     // The ray tracer is scale-free in r/rs. For physical visible color, convert
-    // that dimensionless radius to the Schwarzschild radius implied by the
-    // user-supplied visibleBhMass, not the fixed geometry scale used internally.
+    // that dimensionless radius with the same authoritative M_BH used by the
+    // geometry and observer time scale.
     float rsPhysical = max(2.0 * P.G * m / max(P.c * P.c, 1e-30), 1e-12);
     float rPhysical = rNorm * rsPhysical;
     float rInPhysical = rInNorm * rsPhysical;
@@ -524,6 +745,20 @@ static inline float disk_visible_teff_base(float rEmitM, constant Params& P) {
 // --disk-returning-rad is set.)
 static inline float disk_visible_teff(float rEmitM, constant Params& P) {
     return disk_visible_teff_base(rEmitM, P) * disk_returning_rad_enhancement(rEmitM, P);
+}
+
+// Authoritative effective temperature stored by a clean thin-surface
+// collision. Physical Page--Thorne mode is already outer-tapered inside
+// thin_teff; the explicitly parametric visible/slim surrogate backbones need
+// the same finite-source taper here. Color correction is intentionally absent.
+static inline float disk_thin_surface_teff(float rEmitM, constant Params& P) {
+    float rs = max(P.rs, 1e-6);
+    float rNorm = rEmitM / rs;
+    if (P.visibleTeffModel == 3u || P.visibleTeffModel == 4u) {
+        float taper = disk_thin_outer_flux_taper(rNorm, P);
+        return disk_visible_teff(rEmitM, P) * pow(max(taper, 0.0), 0.25);
+    }
+    return thin_teff(rNorm, P);
 }
 
 static inline bool disk_schwarzschild_circular_constants(float rM,
@@ -614,19 +849,21 @@ static inline bool disk_kerr_plunge_kinematics(float rM,
     return true;
 }
 
-// Invariant g-factor evaluation for Schwarzschild using direct 4-vector contraction:
-// g = (u_obs · k) / (u_emit · k), with k_t conserved and static observer at camera radius.
-static inline float disk_schwarzschild_direct_gfactor(float rEmit,
-                                                      float rObs,
-                                                      float4 rayDeriv,
-                                                      float betaRCoord,
-                                                      float betaPhiCoord,
-                                                      constant Params& P)
+// Invariant g-factor evaluation for Schwarzschild using direct 4-vector
+// contraction: g=(u_obs.k)/(u_emit.k). The geodesic state is the
+// past-directed q=-k, so every covariant photon component below is formed
+// from the physical future-directed k=-q before either contraction.
+static inline bool disk_schwarzschild_direct_gfactor(float rEmit,
+                                                     float rObs,
+                                                     float4 backwardQDeriv,
+                                                     float betaRCoord,
+                                                     float betaPhiCoord,
+                                                     float observerEnergyScale,
+                                                     constant Params& P,
+                                                     thread float& gOut)
 {
     float rE = max(rEmit, 1.0001 * P.rs);
-    float rO = max(rObs, 1.0001 * P.rs);
     float wE = clamp(1.0 - P.rs / rE, 1e-8, 1.0);
-    float wO = clamp(1.0 - P.rs / rO, 1e-8, 1.0);
 
     float br = clamp(betaRCoord, -0.9999, 0.9999);
     float bp = clamp(betaPhiCoord, -0.9999, 0.9999);
@@ -643,27 +880,34 @@ static inline float disk_schwarzschild_direct_gfactor(float rEmit,
     float u_r = gamma * (br * P.c) * sqrt(wE);
     float u_phi = gamma * (bp * P.c) / max(rE, 1e-9);
 
-    float k_t = -wE * P.c * P.c * rayDeriv.x;
-    float k_r = rayDeriv.y / wE;
-    float k_phi = rE * rE * rayDeriv.w;
+    float k_t = wE * P.c * P.c * backwardQDeriv.x;
+    float k_r = -backwardQDeriv.y / wE;
+    float k_phi = -rE * rE * backwardQDeriv.w;
 
-    float eObs = -k_t / sqrt(wO);
+    // The ray initializer rescales q to unit static-observer frequency. Keep
+    // the requested observer's invariant numerator through that affine scale.
+    // Default static Schwarzschild has observerEnergyScale == 1 exactly.
+    float eObs = observerEnergyScale * P.c * P.c;
     float eEmit = -(u_t * k_t + u_r * k_r + u_phi * k_phi);
     if (!(eObs > 1e-20) || !(eEmit > 1e-20) || !isfinite(eObs) || !isfinite(eEmit)) {
-        return 1.0;
+        return false;
     }
-    return clamp(eObs / eEmit, 1e-4, 1e4);
+    gOut = eObs / eEmit;
+    return isfinite(gOut) && gOut > 0.0;
 }
 
-// Invariant Kerr redshift factor for an equatorial emitter. In these units the
-// distant observer contribution is normalized to k_t=-1, so
-// g = 1 / (u^t * (1 - Omega * Lz - v^r * p_r)).
+// Invariant Kerr redshift factor for an equatorial emitter and the finite-radius
+// observer used by kerr_init_backward_hamiltonian. The Hamiltonian state and
+// KerrRayConstants share one affine normalization. Production uses the
+// observer-frequency gauge and consumes q_t/q_phi independently; only the
+// frozen Phase-1 compatibility probe supplies q_t=1 and q_phi=-Lz/E.
 static inline bool disk_kerr_flow_gfactor(float rM,
                                           float a,
                                           float omega,
                                           float drdt,
-                                          float LzConst,
-                                          float prRay,
+                                          KerrRayConstants rayConstants,
+                                          float backwardQPrOverE,
+                                          constant Params& P,
                                           thread float& gOut)
 {
     KerrCovMetric cov = kerr_cov_metric(max(rM, 1.0001), 0.5 * M_PI, a);
@@ -674,17 +918,21 @@ static inline bool disk_kerr_flow_gfactor(float rM,
     if (!(uDen > 1e-12) || !isfinite(uDen)) return false;
 
     float uTime = 1.0 / sqrt(max(uDen, 1e-12));
-    float eEmit = uTime * (1.0 - omega * LzConst - drdt * prRay);
-    if (!(eEmit > 1e-8) || !isfinite(eEmit)) {
-        // Preserve the legacy safety fallback: if the radial momentum term
-        // drives the local photon energy invalid, keep the same emitter u^t
-        // but drop the radial contribution before declaring the sample bad.
-        eEmit = uTime * max(1.0 - omega * LzConst, 1e-8);
-    }
+    float eEmit = uTime * (
+        rayConstants.qT + omega * rayConstants.qPhi +
+        drdt * backwardQPrOverE
+    );
     if (!(eEmit > 1e-8) || !isfinite(eEmit)) return false;
 
-    gOut = clamp(1.0 / eEmit, 1e-4, 1e4);
-    return isfinite(gOut);
+    // Per-ray numerator from q^(a)=(-1,n_LOS) and the actual packed observer
+    // tetrad. It includes radial/polar custom boosts and signed circular
+    // observers; reducing it to the old ZAMO-only (E-omega L)/alpha identity
+    // would discard those physical terms.
+    float eObs = rayConstants.qObs;
+    if (!(eObs > 1e-8) || !isfinite(eObs)) return false;
+
+    gOut = eObs / eEmit;
+    return isfinite(gOut) && gOut > 0.0;
 }
 
 static inline bool inside_disk_volume(float3 pos, constant Params& P) {
@@ -740,6 +988,22 @@ static inline bool segment_enter_disk(float3 p0,
                                       constant Params& P,
                                       thread float& tEnter)
 {
+    // The analytic thin source is a zero-thickness equatorial photosphere.
+    // P.he remains available to volume/cloud surrogates, but must not move the
+    // scientific emitting event off theta=pi/2 or turn a circular equatorial
+    // emitter into an unphysical constant-z orbit.
+    if (FC_PHYSICS_MODE == 0u) {
+        if (p0.z * p1.z > 0.0 || abs(p0.z - p1.z) <= 1.0e-20) return false;
+        float tZ = clamp(p0.z / (p0.z - p1.z), 0.0, 1.0);
+        float3 crossPos = mix(p0, p1, tZ);
+        float dxy = length(crossPos.xy);
+        if (dxy > disk_emit_min_radius_m(P) && dxy < P.re) {
+            tEnter = tZ;
+            return true;
+        }
+        return false;
+    }
+
     bool in0 = inside_disk_volume(p0, P);
     bool in1 = inside_disk_volume(p1, P);
 
@@ -1240,7 +1504,6 @@ static inline float4 disk_sample_atlas(float r,
 
 static inline float4 disk_sample_atlas_source_filtered(float r,
                                                        float phi,
-                                                       float pathRs,
                                                        constant Params& P,
                                                        texture2d<float, access::sample> diskAtlasTex)
 {
@@ -1256,15 +1519,14 @@ static inline float4 disk_sample_atlas_source_filtered(float r,
     float texelPhi = 6.283185307179586 / max(float(P.diskAtlasWidth), 1.0);
     float hOverR = clamp((P.he / rs) / max(rRs, 1.0), 0.002, 0.080);
 
-    // Source-space footprint for unresolved photospheric heating. This is not a
-    // screen-space blur: offsets live in disk (r,phi). Higher-order rays near the
-    // critical curve are intentionally filtered a little more because one pixel
-    // maps to a long, thin source footprint there.
-    float highOrder = smoothstep(48.0, 128.0, pathRs);
+    // Fixed source-space footprint for unresolved photospheric heating.  The
+    // footprint is an intrinsic disk-coordinate scale set only by the atlas
+    // resolution and H/r.  Image-order/path-length dependent averaging belongs
+    // to ray differentials or pixel integration; feeding ct into this function
+    // would make the same comoving disk cell have a different temperature for
+    // different observers.
     float sigmaRrs = max(1.25 * texelR, 0.42 * hOverR * rRs);
-    sigmaRrs = max(sigmaRrs, mix(0.0, 0.120, highOrder));
     float sigmaPhi = max(1.25 * texelPhi, 0.42 * hOverR);
-    sigmaPhi = max(sigmaPhi, mix(0.0, 0.034, highOrder));
 
     float dr = sigmaRrs * rs;
     float dp = sigmaPhi;
@@ -1298,16 +1560,31 @@ static inline float4 disk_sample_atlas_source_filtered(float r,
     float hotExcess = posColumn + 0.75 * posTemp + 0.55 * shearLike;
     float hotActivity = smoothstep(0.006, 0.058, hotExcess);
 
-    // A high-order lensed pixel subtends a long source footprint. Unresolved
-    // small-scale heating should average away there; only the smooth analytic
-    // photosphere is allowed to remain. This affects atlas perturbation channels
-    // only, not the disk body or geodesics.
-    float neutralBlend = 0.72 * highOrder;
-    sum.x = mix(sum.x, 1.0, neutralBlend);
-    sum.y = hotActivity * (1.0 - 0.82 * highOrder);
-    sum.z = mix(sum.z, 0.0, neutralBlend);
-    sum.w = mix(sum.w, 1.0, neutralBlend);
+    sum.y = hotActivity;
     return sum;
+}
+
+// Authoritative profile-7 thin-surface atlas source.  Both the geodesic trace
+// and the fixed-transport playback refresh kernel call this exact helper so
+// temperature/activity filtering, clamps, and texture addressing cannot drift
+// between a full retrace and a cached-source update.
+static inline float2 disk_mri_atlas_surface_source(float r,
+                                                   float phi,
+                                                   constant Params& P,
+                                                   texture2d<float, access::sample> diskAtlasTex)
+{
+    float4 filtered = disk_sample_atlas_source_filtered(
+        r, phi, P, diskAtlasTex
+    );
+    // Profile 7 stores a measured local-box activity moment as a deliberately
+    // axisymmetric scalar.  Subtracting an azimuthal mean therefore erases the
+    // signal exactly.  Preserve only that raw G lane for the dedicated MRI
+    // mode; profiles 5/6 retain their source-space positive-excess filter.
+    float activity = P.diskAtlasMode == 2u
+        ? disk_sample_atlas(r, phi, P, diskAtlasTex).y
+        : filtered.y;
+    return float2(clamp(filtered.x, 0.65, 1.80),
+                  clamp(activity, 0.0, 1.0));
 }
 
 static inline float4 disk_sample_volume_grid(float rNorm,

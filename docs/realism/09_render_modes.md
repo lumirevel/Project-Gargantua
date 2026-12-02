@@ -25,6 +25,25 @@ underlying physical scene.
 - `legacy` must be labeled and should not become the recommended science path
   without a new source contract.
 
+## Presentation Is Not Certification
+
+`--presentation scientific` selects the linear audit presentation only. It
+does not certify the source, geodesics, transfer, product, or renderer.
+`--science-certification paper-grade` is a separate fail-closed authority
+boundary. The tracked v1 authority pointer is currently `BLOCKED`, so a
+paper-grade request must stop before build/render/output creation.
+
+The only future v1 admission is the exact signed
+`analytic-thin-schwarzschild-static-v1` resolved configuration and product
+pair. It is scoped to the implemented finite NT annulus, including the outer
+20% smoothstep flux taper and flux-normalized `0.5 + 0.75 mu` limb law. It is
+never whole-renderer, Kerr, GRMHD, MRI, returning-radiation, slow-light,
+worldline, camera, or cinematic promotion.
+
+`--print-science-admission-candidate` is a non-rendering runtime inspection
+route. Its digest is labeled `CANDIDATE-UNADMITTED`; it grants no claim and
+cannot replace the signed ledger/signature check.
+
 ## Required Comparison Sheet
 
 Any change that affects output appearance should include a matrix like:
@@ -54,9 +73,17 @@ Current implementation note:
   quantization. These are dedicated sensor RAW buffers, not proprietary camera
   RAW containers or named-camera profiles.
 - If a source model has a filmic default look, `camera-raw` and `scientific`
-  must still default to `linear` unless the user explicitly passes `--look`.
-  This prevents source-model presentation defaults from contaminating the audit
-  route.
+  must still resolve to `linear`. This prevents source-model presentation
+  defaults from contaminating the audit route.
+- `scientific` and the compose/display portion of `camera-raw` reject an
+  explicitly cinematic/sensor look, camera model/profile, custom profile, PSF,
+  display-domain noise, flare, depth of field, diffraction, or photon-noise
+  model. `scientific --look structure` remains available as an explicitly
+  labeled diagnostic scaling, as permitted by the scientific-mode contract.
+  Incompatible options are a hard error rather than a silent override, so an
+  audit cannot be mislabeled while rendering camera-processed pixels.
+  Dedicated `--sensor-*` options remain valid for the separate camera-RAW
+  sensor sidecar.
 - `camera-rendered` is accepted by the CLI as a first-class presentation name
   and routes to rendered camera interpretation. It remains separate from
   `cinema`, which is the L6 cinematic grade.
@@ -65,4 +92,5 @@ Policy validation:
 
 ```bash
 python3 scripts/validate_run_pipeline_look_policy.py
+python3 scripts/validate_scientific_camera_effect_rejection.py
 ```

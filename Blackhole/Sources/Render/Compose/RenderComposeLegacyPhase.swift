@@ -118,8 +118,15 @@ enum RenderComposeLegacyPhase {
             let camY = Double(params.camPos.y)
             let camZ = Double(params.camPos.z)
             let rObs = max(sqrt(camX * camX + camY * camY + camZ * camZ), rs * 1.0001)
-            let sampleHandle = try FileHandle(forReadingFrom: url)
+            let sampleHandle = try stableComposeReadHandle(
+                retainedHandle: input.collisionInputHandle,
+                fallbackURL: url
+            )
             defer { try? sampleHandle.close() }
+            // F_DUPFD_CLOEXEC preserves the admitted inode but shares the
+            // writer's open-file offset. Restore the former path-reopen
+            // semantics before this sequential scan.
+            try sampleHandle.seek(toOffset: 0)
             let scanRecords = max(1, composeChunkArg)
             let scanBytes = scanRecords * stride
             var globalStart = 0
@@ -129,7 +136,7 @@ enum RenderComposeLegacyPhase {
                 let recCount = data.count / stride
                 var chunkT: [Double] = []
                 var chunkV: [SIMD3<Double>] = []
-                var chunkD: [SIMD3<Double>] = []
+                var chunkD: [SIMD4<Double>] = []
                 var chunkN: [Double] = []
                 var chunkI: [Double] = []
                 var chunkEmitR: [Double] = []
@@ -160,7 +167,7 @@ enum RenderComposeLegacyPhase {
                         withUnsafeMutableBytes(of: &emitZ) { dst in dst.copyMemory(from: UnsafeRawBufferPointer(start: basePtr.advanced(by: base + emitZOffset), count: MemoryLayout<Float>.size)) }
                         chunkT.append(max(Double(t), 1.0))
                         chunkV.append(SIMD3<Double>(Double(v4.x), Double(v4.y), Double(v4.z)))
-                        chunkD.append(SIMD3<Double>(Double(d4.x), Double(d4.y), Double(d4.z)))
+                        chunkD.append(SIMD4<Double>(Double(d4.x), Double(d4.y), Double(d4.z), Double(d4.w)))
                         chunkN.append(Double(n))
                         chunkI.append(max(Double(v4.w), 0.0))
                         chunkEmitR.append(Double(emitR))
@@ -296,8 +303,13 @@ enum RenderComposeLegacyPhase {
                                     var rgbLin = SIMD3<Double>(xyzRow0.x * X + xyzRow0.y * Y + xyzRow0.z * Z, xyzRow1.x * X + xyzRow1.y * Y + xyzRow1.z * Z, xyzRow2.x * X + xyzRow2.y * Y + xyzRow2.z * Z)
                                     rgbLin.x = max(rgbLin.x, 0.0); rgbLin.y = max(rgbLin.y, 0.0); rgbLin.z = max(rgbLin.z, 0.0)
                                     let d = chunkD[i]
-                                    let mu = abs(d.z) / max(sqrt(d.x * d.x + d.y * d.y + d.z * d.z), 1e-30)
-                                    let limb = 0.4 + 0.6 * min(max(mu, 0.0), 1.0)
+                                    let mu = (diskPhysicsModeID == 0 && d.w <= -1.0 && d.w >= -2.0001)
+                                        ? min(max(-d.w - 1.0, 0.0), 1.0)
+                                        : abs(d.z) / max(sqrt(d.x * d.x + d.y * d.y + d.z * d.z), 1e-30)
+                                    let m = min(max(mu, 0.0), 1.0)
+                                    let limb = (diskPhysicsModeID == 2)
+                                        ? ((3.0 / 7.0) * (1.0 + 2.0 * m))
+                                        : (0.5 + 0.75 * m)
                                     rgb = rgbLin * limb
                                 }
                             } else {
@@ -357,8 +369,13 @@ enum RenderComposeLegacyPhase {
                         }
                         var rgb = SIMD3<Double>(xyzRow0.x * X + xyzRow0.y * Y + xyzRow0.z * Z, xyzRow1.x * X + xyzRow1.y * Y + xyzRow1.z * Z, xyzRow2.x * X + xyzRow2.y * Y + xyzRow2.z * Z)
                         rgb.x = max(rgb.x, 0.0); rgb.y = max(rgb.y, 0.0); rgb.z = max(rgb.z, 0.0)
-                        let mu = abs(d.z) / max(sqrt(d.x * d.x + d.y * d.y + d.z * d.z), 1e-30)
-                        let limb: Double = (diskPhysicsModeID == 2) ? ((3.0 / 7.0) * (1.0 + 2.0 * min(max(mu, 0.0), 1.0))) : (0.4 + 0.6 * min(max(mu, 0.0), 1.0))
+                        let mu = (diskPhysicsModeID == 0 && d.w <= -1.0 && d.w >= -2.0001)
+                            ? min(max(-d.w - 1.0, 0.0), 1.0)
+                            : abs(d.z) / max(sqrt(d.x * d.x + d.y * d.y + d.z * d.z), 1e-30)
+                        let m = min(max(mu, 0.0), 1.0)
+                        let limb: Double = (diskPhysicsModeID == 2)
+                            ? ((3.0 / 7.0) * (1.0 + 2.0 * m))
+                            : (0.5 + 0.75 * m)
                         rgb *= limb
                         if spectralEncodingID == 1 && diskPhysicsModeID == 1 {
                             let rEmit = max(v.y, rs * 1.0001)
@@ -462,7 +479,10 @@ enum RenderComposeLegacyPhase {
             let cloudHistBuf = device.makeBuffer(length: cloudBins * MemoryLayout<UInt32>.stride, options: .storageModeShared)!
             let lumHistBuf = device.makeBuffer(length: lumBins * MemoryLayout<UInt32>.stride, options: .storageModeShared)!
             let histParamBuf = device.makeBuffer(length: MemoryLayout<ComposeParams>.stride, options: [])!
-            let corrHandle = try FileHandle(forReadingFrom: url)
+            let corrHandle = try stableComposeReadHandle(
+                retainedHandle: input.collisionInputHandle,
+                fallbackURL: url
+            )
             defer { try? corrHandle.close() }
 
             var pty = 0
@@ -586,7 +606,10 @@ enum RenderComposeLegacyPhase {
 
         composeParamsTemplate.exposure = composeExposure
         var rgb = [UInt8](repeating: 0, count: outWidth * outHeight * 3)
-        let readHandle = try FileHandle(forReadingFrom: url)
+        let readHandle = try stableComposeReadHandle(
+            retainedHandle: input.collisionInputHandle,
+            fallbackURL: url
+        )
         defer { try? readHandle.close() }
         var composed = 0
         var cty = 0
@@ -654,8 +677,13 @@ enum RenderComposeLegacyPhase {
             cty += tileH
         }
 
-        try RenderOutputs.writeImage(path: config.imageOutPath, width: outWidth, height: outHeight, rgb: rgb)
-        print("Saved image at: \(config.imageOutPath)")
+        try RenderOutputs.writeImage(
+            path: config.executionImageOutPath,
+            width: outWidth,
+            height: outHeight,
+            rgb: rgb
+        )
+        print("Saved image at: \(config.executionImageOutPath)")
         try RenderOutputs.writeExposureDiagnostics(
             config: config,
             width: outWidth,

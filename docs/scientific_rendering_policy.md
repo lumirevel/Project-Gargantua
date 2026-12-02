@@ -15,7 +15,7 @@ The target accretion flow is not a single mathematical 2D ribbon. It should be t
 
 The practical public hierarchy is:
 
-1. `canonical-visible-disk-v1`: recommended visible source model. It combines a clean thin-disk photospheric body, positive disk-coordinate stochastic heating skin, and weak corona before scientific/eye/cinema presentation.
+1. `canonical-visible-disk-v1`: physics-informed visible production candidate. It combines a thin-disk photospheric backbone with phenomenological hot-skin/corona branches whose visible-band weights are not yet a bolometric energy ledger. Use `thin-disk-visible-reference` for the clean scientific source reference.
 2. `thin-disk-visible-reference`: clean analytic thin-disk reference with no procedural/GRMHD texture.
 3. `grmhd-hot-flow-diagnostic`: GRMHD-native optically thin structure diagnostic.
 4. `grmhd-temperature-flow-diagnostic`: GRMHD/HDF5-driven 3D visible thermal volume RT diagnostic when suitable evolved data exists.

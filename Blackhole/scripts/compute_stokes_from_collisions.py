@@ -18,7 +18,7 @@ COLLISION_DTYPE_V6 = np.dtype(
         ("hit", "<u4"),
         ("ct", "<f4"),
         ("T", "<f4"),
-        ("_pad0", "V4"),
+        ("terminal_status", "<u4"),
         ("v_disk", "<f4", (3,)),
         ("_pad1", "V4"),
         ("direct_world", "<f4", (3,)),

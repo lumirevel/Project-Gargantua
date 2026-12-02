@@ -1,0 +1,12 @@
+{
+  "schema": "blackhole-scientific-promotion-ledger-v1",
+  "status": "BLOCKED",
+  "claimProfile": "analytic-thin-schwarzschild-static-v1",
+  "scientificPromotionPassed": false,
+  "fullRendererPromotion": false,
+  "wholeRendererPromotionAllowed": false,
+  "allowedResolvedConfigSHA256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "scopedAllowedClaim": "BLOCKED: PROMOTE-0 requires a fresh source-bound Release executable/metallib/manifest; KS-GEO-4A requires production Cartesian Kerr-Schild cutover for nonzero spin; RT-GRMHD-2A requires common-snapshot GRRT terminal and radiance agreement; NT-SPEC-1 requires independent comparator parity for the implemented finite-windowed NT source (outer-20%-smoothstep flux taper plus fixed flux-normalized linear limb law) and proof that the NT correction fallback/clamp and 1 K temperature floor never silently affect admitted radiance; NT-LEDGER-1 requires a bolometric source ledger and excludes profiles 5/6; RR-KS-2 requires raw-state drift, event, and transfer certification; SLOWLIGHT-SRC-1 requires time-indexed physical source interpolation; OBS-KS-2 requires general horizon-safe Kerr observer transport; CAM-ABS-2 requires finite-aperture and measured-sensor calibration. This preparation ledger authorizes no render claim.",
+  "product": null,
+  "evidence": []
+}

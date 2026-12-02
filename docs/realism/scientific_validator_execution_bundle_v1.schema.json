@@ -1,0 +1,817 @@
+{
+  "$id": "https://blackhole.local/schemas/scientific_validator_execution_bundle_v1.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "argvSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "allowExtraArguments": {
+          "const": false
+        },
+        "evidenceID": {
+          "const": "NONPROMOTION_EXECUTION_FIXTURE"
+        },
+        "id": {
+          "const": "nonpromotion-execution-fixture-argv-v1"
+        },
+        "schema": {
+          "const": "blackhole-scientific-validator-argv-schema-v1"
+        },
+        "tokens": {
+          "const": [
+            {
+              "kind": "validator"
+            },
+            {
+              "kind": "literal",
+              "value": "--evidence-id"
+            },
+            {
+              "kind": "literal",
+              "value": "NONPROMOTION_EXECUTION_FIXTURE"
+            },
+            {
+              "kind": "literal",
+              "value": "--dependency"
+            },
+            {
+              "kind": "dependency",
+              "name": "fixture_dependency"
+            },
+            {
+              "kind": "literal",
+              "value": "--immutable-input"
+            },
+            {
+              "kind": "immutable-input",
+              "name": "fixture_input"
+            },
+            {
+              "kind": "literal",
+              "value": "--science-evidence-report-out"
+            },
+            {
+              "kind": "report"
+            }
+          ]
+        }
+      },
+      "required": [
+        "schema",
+        "id",
+        "evidenceID",
+        "allowExtraArguments",
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "bundleFormatVersion": {
+      "const": 1
+    },
+    "claimProfile": {
+      "const": "nonpromotion-validator-execution-fixture-v1"
+    },
+    "dependencies": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "$ref": "#/$defs/artifact"
+          },
+          "kind": {
+            "const": "python-source"
+          },
+          "mountPath": {
+            "const": "fixture_dependency.py"
+          },
+          "name": {
+            "const": "fixture_dependency"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "mountPath",
+          "artifact"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1,
+      "minItems": 1,
+      "type": "array"
+    },
+    "environment": {
+      "additionalProperties": false,
+      "properties": {
+        "clearCallerEnvironment": {
+          "const": true
+        },
+        "filesystemWritePolicy": {
+          "const": "fresh-workspace-output-only"
+        },
+        "networkPolicy": {
+          "const": "deny"
+        },
+        "schema": {
+          "const": "blackhole-scientific-validator-sealed-environment-v1"
+        },
+        "variables": {
+          "additionalProperties": false,
+          "properties": {
+            "DEVELOPER_DIR": {
+              "const": ""
+            },
+            "HOME": {
+              "const": "${WORKDIR}/home"
+            },
+            "LANG": {
+              "const": "C"
+            },
+            "LC_ALL": {
+              "const": "C"
+            },
+            "PATH": {
+              "const": "/nonexistent"
+            },
+            "PYTHONDONTWRITEBYTECODE": {
+              "const": "1"
+            },
+            "PYTHONHASHSEED": {
+              "const": "0"
+            },
+            "PYTHONNOUSERSITE": {
+              "const": "1"
+            },
+            "PYTHONPATH": {
+              "const": ""
+            },
+            "SDKROOT": {
+              "const": ""
+            },
+            "TMPDIR": {
+              "const": "${WORKDIR}/tmp"
+            },
+            "TZ": {
+              "const": "UTC"
+            }
+          },
+          "required": [
+            "PATH",
+            "PYTHONPATH",
+            "HOME",
+            "TMPDIR",
+            "DEVELOPER_DIR",
+            "SDKROOT",
+            "LANG",
+            "LC_ALL",
+            "TZ",
+            "PYTHONHASHSEED",
+            "PYTHONDONTWRITEBYTECODE",
+            "PYTHONNOUSERSITE"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "schema",
+        "clearCallerEnvironment",
+        "networkPolicy",
+        "filesystemWritePolicy",
+        "variables"
+      ],
+      "type": "object"
+    },
+    "evidenceID": {
+      "const": "NONPROMOTION_EXECUTION_FIXTURE"
+    },
+    "execution": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedExitCode": {
+          "const": 0
+        },
+        "freshWorkingDirectory": {
+          "const": true
+        },
+        "reportMustNotExist": {
+          "const": true
+        },
+        "timeoutSeconds": {
+          "const": 10
+        },
+        "workingDirectoryMode": {
+          "const": "0700"
+        }
+      },
+      "required": [
+        "freshWorkingDirectory",
+        "workingDirectoryMode",
+        "reportMustNotExist",
+        "timeoutSeconds",
+        "expectedExitCode"
+      ],
+      "type": "object"
+    },
+    "immutableInputs": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "$ref": "#/$defs/artifact"
+          },
+          "kind": {
+            "const": "json"
+          },
+          "mountPath": {
+            "const": "inputs/fixture_input.json"
+          },
+          "name": {
+            "const": "fixture_input"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "mountPath",
+          "artifact"
+        ],
+        "type": "object"
+      },
+      "maxItems": 1,
+      "minItems": 1,
+      "type": "array"
+    },
+    "purpose": {
+      "const": "validator-execution-nonpromotion-fixture"
+    },
+    "report": {
+      "additionalProperties": false,
+      "properties": {
+        "maxBytes": {
+          "const": 65536
+        },
+        "mountPath": {
+          "const": "outputs/report.json"
+        },
+        "semanticConstants": {
+          "additionalProperties": false,
+          "properties": {
+            "evidenceID": {
+              "const": "NONPROMOTION_EXECUTION_FIXTURE"
+            },
+            "schema": {
+              "const": "blackhole-validator-bundle-nonpromotion-report-v1"
+            },
+            "scientificPromotionGranted": {
+              "const": false
+            },
+            "status": {
+              "const": "PASS-NONPROMOTION-FIXTURE"
+            },
+            "wholeRendererPromotionAllowed": {
+              "const": false
+            }
+          },
+          "required": [
+            "schema",
+            "evidenceID",
+            "status",
+            "scientificPromotionGranted",
+            "wholeRendererPromotionAllowed"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "mountPath",
+        "maxBytes",
+        "semanticConstants"
+      ],
+      "type": "object"
+    },
+    "schema": {
+      "const": "blackhole-scientific-validator-execution-bundle-v1"
+    },
+    "scientificPromotionGranted": {
+      "const": false
+    },
+    "toolchain": {
+      "additionalProperties": false,
+      "properties": {
+        "bootstrap": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/artifact"
+            },
+            "mountPath": {
+              "const": "_sealed_bootstrap.py"
+            }
+          },
+          "required": [
+            "mountPath",
+            "artifact"
+          ],
+          "type": "object"
+        },
+        "executionKind": {
+          "const": "python3-isolated-sandbox-exec-v1"
+        },
+        "python": {
+          "$ref": "#/$defs/executable"
+        },
+        "pythonNativeRuntime": {
+          "$ref": "#/$defs/executable"
+        },
+        "pythonRuntimeExecutable": {
+          "$ref": "#/$defs/executable"
+        },
+        "pythonFlags": {
+          "const": [
+            "-I",
+            "-S",
+            "-B"
+          ]
+        },
+        "pythonProbe": {
+          "$ref": "#/$defs/pythonProbe"
+        },
+        "pythonStandardLibrary": {
+          "$ref": "#/$defs/treeIdentity"
+        },
+        "sandboxProfile": {
+          "additionalProperties": false,
+          "properties": {
+            "artifact": {
+              "$ref": "#/$defs/artifact"
+            },
+            "homeParameter": {
+              "const": "HOME_DIR"
+            },
+            "mountPath": {
+              "const": "_sealed_sandbox.sb"
+            },
+            "outputsParameter": {
+              "const": "OUTPUTS"
+            },
+            "temporaryParameter": {
+              "const": "TMP"
+            },
+            "workspaceParameter": {
+              "const": "WORKDIR"
+            }
+          },
+          "required": [
+            "mountPath",
+            "artifact",
+            "workspaceParameter",
+            "outputsParameter",
+            "temporaryParameter",
+            "homeParameter"
+          ],
+          "type": "object"
+        },
+        "sandboxExec": {
+          "$ref": "#/$defs/executable"
+        },
+        "systemLoaderReadRoots": {
+          "items": {
+            "$ref": "#/$defs/directoryIdentity"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        }
+      },
+      "required": [
+        "executionKind",
+        "python",
+        "pythonProbe",
+        "pythonStandardLibrary",
+        "pythonRuntimeExecutable",
+        "pythonNativeRuntime",
+        "systemLoaderReadRoots",
+        "sandboxExec",
+        "pythonFlags",
+        "bootstrap",
+        "sandboxProfile"
+      ],
+      "type": "object"
+    },
+    "validator": {
+      "additionalProperties": false,
+      "properties": {
+        "artifact": {
+          "$ref": "#/$defs/artifact"
+        },
+        "mountPath": {
+          "const": "validator.py"
+        },
+        "name": {
+          "const": "nonpromotion_bundle_validator.py"
+        },
+        "version": {
+          "const": "nonpromotion-bundle-validator-v1"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "mountPath",
+        "artifact"
+      ],
+      "type": "object"
+    },
+    "wholeRendererPromotionAllowed": {
+      "const": false
+    }
+  },
+  "required": [
+    "schema",
+    "bundleFormatVersion",
+    "purpose",
+    "evidenceID",
+    "claimProfile",
+    "scientificPromotionGranted",
+    "wholeRendererPromotionAllowed",
+    "validator",
+    "dependencies",
+    "immutableInputs",
+    "toolchain",
+    "argvSchema",
+    "environment",
+    "execution",
+    "report"
+  ],
+  "title": "Blackhole sealed scientific-validator execution bundle v1",
+  "type": "object",
+  "$defs": {
+    "artifact": {
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "pattern": "^objects/[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "size": {
+          "maximum": 67108864,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "size"
+      ],
+      "type": "object"
+    },
+    "executable": {
+      "additionalProperties": false,
+      "properties": {
+        "ctimeNS": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "device": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "groupID": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inode": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "linkCount": {
+          "const": 1
+        },
+        "mode": {
+          "pattern": "^0[0-7]{3}$",
+          "type": "string"
+        },
+        "mtimeNS": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ownerUID": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "pattern": "^/",
+          "type": "string"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "size": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "sha256",
+        "size",
+        "ownerUID",
+        "groupID",
+        "mode",
+        "device",
+        "inode",
+        "mtimeNS",
+        "ctimeNS",
+        "linkCount"
+      ],
+      "type": "object"
+    },
+    "pythonProbe": {
+      "additionalProperties": false,
+      "properties": {
+        "basePrefix": {
+          "type": "string"
+        },
+        "cacheTag": {
+          "type": "string"
+        },
+        "executable": {
+          "pattern": "^/",
+          "type": "string"
+        },
+        "hexVersion": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "implementation": {
+          "const": "cpython"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "stdlibRoot": {
+          "pattern": "^/",
+          "type": "string"
+        },
+        "unameMachine": {
+          "type": "string"
+        },
+        "unameRelease": {
+          "type": "string"
+        },
+        "unameSystem": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "versionInfo": {
+          "items": {},
+          "maxItems": 5,
+          "minItems": 5,
+          "type": "array"
+        }
+      },
+      "required": [
+        "basePrefix",
+        "cacheTag",
+        "executable",
+        "hexVersion",
+        "implementation",
+        "platform",
+        "prefix",
+        "stdlibRoot",
+        "unameMachine",
+        "unameRelease",
+        "unameSystem",
+        "version",
+        "versionInfo"
+      ],
+      "type": "object"
+    },
+    "sha256": {
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "treeIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "aggregateSHA256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "directoryCount": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "exclusions": {
+          "const": [
+            "__pycache__",
+            "*.pyc",
+            "*.pyo"
+          ]
+        },
+        "fileCount": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "path": {
+          "pattern": "^/",
+          "type": "string"
+        },
+        "rootDevice": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "rootInode": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "resolvedSymlinkTargets": {
+          "items": {
+            "$ref": "#/$defs/resolvedSymlinkTarget"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "symlinkCount": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "totalBytes": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "path",
+        "aggregateSHA256",
+        "fileCount",
+        "directoryCount",
+        "symlinkCount",
+        "totalBytes",
+        "rootDevice",
+        "rootInode",
+        "exclusions",
+        "resolvedSymlinkTargets"
+      ],
+      "type": "object"
+    },
+    "directoryIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "ctimeNS": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "device": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "groupID": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inode": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mode": {
+          "pattern": "^0[0-7]{3}$",
+          "type": "string"
+        },
+        "mtimeNS": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ownerUID": {
+          "const": 0
+        },
+        "path": {
+          "pattern": "^/",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "ownerUID",
+        "groupID",
+        "mode",
+        "device",
+        "inode",
+        "mtimeNS",
+        "ctimeNS"
+      ],
+      "type": "object"
+    },
+    "resolvedSymlinkTarget": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ctimeNS": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "device": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "inode": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "file"
+            },
+            "linkCount": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mode": {
+              "pattern": "^0[0-7]{3}$",
+              "type": "string"
+            },
+            "mtimeNS": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "path": {
+              "pattern": "^/",
+              "type": "string"
+            },
+            "sha256": {
+              "$ref": "#/$defs/sha256"
+            },
+            "size": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "path",
+            "kind",
+            "mode",
+            "sha256",
+            "size",
+            "device",
+            "inode",
+            "mtimeNS",
+            "ctimeNS",
+            "linkCount"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ctimeNS": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "device": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "inode": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "directory"
+            },
+            "mode": {
+              "pattern": "^0[0-7]{3}$",
+              "type": "string"
+            },
+            "mtimeNS": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "path": {
+              "pattern": "^/",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "kind",
+            "mode",
+            "device",
+            "inode",
+            "mtimeNS",
+            "ctimeNS"
+          ],
+          "type": "object"
+        }
+      ]
+    }
+  }
+}

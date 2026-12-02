@@ -445,7 +445,10 @@ static inline float comp_synthetic_noise(float3 v_disk, constant Params& P) {
 
 static inline float comp_cloud_raw(const CollisionInfo rec, constant Params& P, constant ComposeParams& C) {
     float n = rec.noise;
-    if (abs(n) < 1e-6 && C.spectralEncoding == 0u) {
+    // FC0 surface tracing owns rec.noise at the refined emission event. A zero
+    // is a valid source value; rebuilding it from v_disk would couple local
+    // structure to the record g/observer transfer lanes.
+    if (FC_PHYSICS_MODE != 0u && abs(n) < 1e-6 && C.spectralEncoding == 0u) {
         n = comp_synthetic_noise(rec.v_disk.xyz, P);
     }
     n = clamp(n, -1.0, 1.0);
@@ -488,6 +491,10 @@ static inline float comp_limb_factor(float mu, constant Params& P) {
         // Scattering-dominated atmosphere (Chandrasekhar H-function linearized form).
         return (3.0 / 7.0) * (1.0 + 2.0 * m);
     }
-    return 0.4 + 0.6 * m;
+    // Flux-normalized linear limb darkening.  Since T_eff is defined by the
+    // one-face bolometric flux F=sigma*T_eff^4, the angular law must satisfy
+    // 2*integral_0^1 mu*L(mu)dmu=1.  The former 0.4+0.6*mu shape had the same
+    // relative angular form but integrated to 0.8, silently losing 20%.
+    return 0.5 + 0.75 * m;
 }
 #endif

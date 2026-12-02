@@ -509,18 +509,13 @@ enum ParamsBuilderVisual {
             cameraCalibration = CameraCalibrationFactory.loadJSON(path: cameraProfileJSONPath, fallback: cameraCalibration)
         }
 
-        let realismProfileName = stringArg("--realism-profile", default: {
-            switch presentationModeID {
-            case 1: return "physical"
-            case 2: return "observational"
-            case 3: return "cinematic"
-            case 4: return "physical"
-            case 5: return "observational"
-            default: break
-            }
-            if composeLookID == 6 { return "physical" }
-            return "off"
-        }()).lowercased()
+        // Intrinsic source physics is owned by --realism-profile (or by the
+        // source manifest that emits it). Presentation/camera choices must
+        // never synthesize a source profile.
+        let realismProfileName = stringArg(
+            "--realism-profile",
+            default: "off"
+        ).lowercased()
         let realismProfileID: UInt32
         switch realismProfileName {
         case "off", "none", "legacy":
@@ -537,8 +532,10 @@ enum ParamsBuilderVisual {
             realismProfileID = 5
         case "physics-constrained-cinematic-disk-v1", "physics-constrained-cinematic-disk", "plausible-cinematic-disk-v1", "plausible-cinematic-disk", "pcd-v1":
             realismProfileID = 6
+        case "mri-shearing-box-data-v1", "mri-shearing-box-data", "mri-data-only":
+            realismProfileID = 7
         default:
-            fail("invalid --realism-profile \(realismProfileName). use one of: off, physical, observational, cinematic, physical-flow, canonical-visible-disk-v1, physics-constrained-cinematic-disk-v1")
+            fail("invalid --realism-profile \(realismProfileName). use one of: off, physical, observational, cinematic, physical-flow, canonical-visible-disk-v1, physics-constrained-cinematic-disk-v1, mri-shearing-box-data-v1")
         }
 
         let cameraPsfSigmaDefault: Double = {
@@ -821,6 +818,9 @@ enum ParamsBuilderVisual {
                 && (photographicCalibrationName != "legacy")
                 && sensorDataAvailable
         case "on", "true", "1", "yes":
+            if presentationModeID == 1 || presentationModeID == 4 {
+                fail("\(presentationModeName) forbids --camera-photon-noise; use --camera-photon-noise off on audit outputs (dedicated --sensor-* controls remain available for camera RAW sidecars)")
+            }
             if !sensorDataAvailable {
                 fail("--camera-photon-noise on requires a camera profile with fullWellElectrons, pixelPitchMicrons, and peakQuantumEfficiency")
             }
@@ -895,6 +895,35 @@ enum ParamsBuilderVisual {
             lensDofStrengthArg = 0.0
             FileHandle.standardError.write(Data("note: photographic mode renders all depths sharp (scene is far beyond any hyperfocal distance); pass --camera-dof-strength to add depth of field as a cinematic choice\n".utf8))
         }
+
+        // Audit presentations are intentionally device/presentation neutral.
+        // Reject incompatible values instead of silently producing a plausible
+        // but contaminated image. Dedicated camera-RAW sidecars still own their
+        // explicit --sensor-* response/noise controls; this gate applies to the
+        // renderer's display/compose camera effects only.
+        if presentationModeID == 1 || presentationModeID == 4 {
+            var incompatible: [String] = []
+            let lookIsAuditCompatible = composeLookID == 4 || (presentationModeID == 1 && composeLookID == 7)
+            if !lookIsAuditCompatible {
+                incompatible.append(presentationModeID == 1
+                    ? "--look (must be linear/none or the labeled structure diagnostic)"
+                    : "--look (must be linear/none)")
+            }
+            if abs(composeDitherArg) > 1e-6 { incompatible.append("--dither (must be 0)") }
+            if cameraModelID != 0 { incompatible.append("--camera-model (must be legacy/none)") }
+            if cameraProfileID != 0 { incompatible.append("--camera-profile (must be ideal/none)") }
+            if !cameraProfileJSONPath.isEmpty { incompatible.append("--camera-profile-json") }
+            if cameraPsfSigmaArg > 1e-6 { incompatible.append("--camera-psf-sigma") }
+            if cameraReadNoiseArg > 1e-6 { incompatible.append("--camera-read-noise") }
+            if cameraShotNoiseArg > 1e-6 { incompatible.append("--camera-shot-noise") }
+            if cameraFlareStrengthArg > 1e-6 { incompatible.append("--camera-flare") }
+            if lensDofStrengthArg > 1e-6 { incompatible.append("--camera-dof-strength") }
+            if cameraDiffractionStrengthArg > 1e-6 { incompatible.append("--camera-diffraction") }
+            if cameraPhotonNoiseEnabled { incompatible.append("--camera-photon-noise") }
+            if !incompatible.isEmpty {
+                fail("\(presentationModeName) is an audit presentation and rejects non-neutral camera/presentation effects: \(incompatible.joined(separator: ", "))")
+            }
+        }
         let dofByte = UInt32(max(0, min(255, Int(round(Double(lensDofStrengthArg) / 4.0 * 255.0)))))
         let rotationTurns = apertureRotationTurns - floor(apertureRotationTurns)
         let rotationByte = UInt32(max(0, min(255, Int(round(Double(rotationTurns) * 255.0)))))
@@ -924,6 +953,12 @@ enum ParamsBuilderVisual {
             realismDebugID = 43
         case "same-tetrad-g", "same-tetrad-redshift", "local-g", "local-redshift", "static-local-g":
             realismDebugID = 44
+        case "ray-terminal", "ray-terminal-status", "terminal-status", "ray-exit":
+            realismDebugID = 73
+        case "ray-terminal-diagnostics", "terminal-diagnostics", "ray-convergence":
+            realismDebugID = 74
+        case "schwarzschild-invariants", "schwarzschild-hamiltonian", "geodesic-invariants", "null-invariants":
+            realismDebugID = 75
         case "emissivity", "emissivity-pre-transfer", "source-emissivity", "radial", "nt":
             realismDebugID = 32
         case "beaming", "asymmetry", "approach":
@@ -959,7 +994,7 @@ enum ParamsBuilderVisual {
         case "final-rgb", "final":
             realismDebugID = 38
         default:
-            fail("invalid --realism-debug \(realismDebugName). use one of: off, g, raw-g, same-tetrad-g, beaming, emissivity-pre-transfer, body, skin, corona, branch-ratio, raw-radiance, final-rgb, temperature, density, opacity, optical-depth, transfer-saturation, activity, spiral, clump, hot-crescent")
+            fail("invalid --realism-debug \(realismDebugName). use one of: off, g, raw-g, same-tetrad-g, ray-terminal, ray-terminal-diagnostics, schwarzschild-invariants, beaming, emissivity-pre-transfer, body, skin, corona, branch-ratio, raw-radiance, final-rgb, temperature, density, opacity, optical-depth, transfer-saturation, activity, spiral, clump, hot-crescent")
         }
         if realismDebugID != 0 && composeLookID != 6 && presentationModeID != 1 {
             FileHandle.standardError.write(Data("warn: --realism-debug is intended for --look realistic; enabling the debug map anyway\n".utf8))

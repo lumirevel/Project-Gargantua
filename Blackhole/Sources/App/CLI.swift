@@ -8,6 +8,89 @@ func setCLIArguments(_ args: [String]) {
 }
 
 enum CLI {
+    static func printUsage() {
+        print("""
+        Usage: Blackhole [render options]
+
+        Recommended public interface:
+          ./Blackhole/run_pipeline.sh --help
+          ./Blackhole/run_pipeline.sh --help source-models
+          ./Blackhole/run_pipeline.sh --help camera
+
+        Direct renderer diagnostics:
+          --print-build-contract   # host-only JSON; validates packed ABI, no Metal/render
+          --validate-packed-abi
+          --print-packed-layout
+          --regression-run
+
+        Common direct-render options:
+          --width <pixels> --height <pixels>
+          --metric <schwarzschild|kerr> --spin <dimensionless chi>
+          --geodesic-integrator <legacy|cartesian-ks-candidate>
+          --presentation-mode <scientific|eye|camera-raw|camera-rendered|cinema>
+          --output <path>
+
+        Default-off Cartesian-KS primary-ray candidate:
+          --geodesic-integrator cartesian-ks-candidate
+          --metric kerr --kerr-tol 1e-6
+          --observer-frame static
+          --presentation-mode scientific --realism-profile physical
+          --realism-debug ray-terminal-diagnostics --background off
+          --debug
+        This source-free diagnostic traces one pinhole ray per pixel in the
+        past-horizon-regular outgoing Kerr-Schild chart. It reports only
+        horizon/escape terminals and conservation telemetry; it does not yet
+        validate a disk source, radiative transfer, or scientific promotion.
+
+        Scoped production observer worldline (physical thin surface):
+          --observer-worldline <static|circular-prograde|circular-retrograde|freefall|accelerated>
+          --observer-shutter <global|rolling>
+          --observer-start-proper-seconds <proper seconds>
+          --observer-shutter-proper-seconds <proper seconds>
+          --observer-row-delay-proper-seconds <proper seconds>
+          --observer-shutter-samples <1...16>
+          --observer-worldline-omega <1/M>
+          --observer-transport-step-m <Delta-tau/M>
+          --observer-source-timing <fast-light|slow-light>
+
+        The three *-proper-seconds values are SI seconds and are converted with
+        t_g=GM/c^3. Slow light is admitted only for the stationary Page-Thorne
+        thin surface; a validator-only spatially uniform clock is available as
+        --observer-slow-light-periodic-fixture. The bounded, validation-only
+        per-ray event export is --observer-slow-light-readback <path>.
+        Worldline v1 rejects --serve.
+
+        Validation-only Cartesian ingoing Kerr--Schild observer:
+          --ks-observer-worldline-readback <absolute-or-relative-json-path>
+        This fixed 5-spin x 3-checkpoint corpus runs a one-shot default-metallib
+        ABI/invariant readback and exits before trace or compose. It is not a
+        production observer, ray-launch, image, or scientific-promotion flag.
+
+        Strict scalar GRMHD transfer selection:
+          --grmhd-covariant-transfer <auto|off|on>
+        Auto enables only for nonzero-spin Kerr, calibrated source-faithful
+        exact HARM primitive vectors, unity GRMHD density/B/emission/absorption/
+        velocity/transport scales, unpolarized single-frequency transfer, zero
+        photosphere threshold, no ray bundle, and a zero-incident-radiance
+        boundary (--background off). The verified volume must contain finite,
+        positive, unclamped Theta_e. RT-COV-1b is explicitly a hot-electron-
+        domain benchmark: after local interpolation, sigma=b_mu b^mu/rho>1 is
+        source-excluded, then Dexter coefficients are evaluated only for
+        Theta_e>3 and nu_emit/nu_c>1. Other finite samples contribute exact
+        j_nu=alpha_nu=0 and are reported separately from invalid states via
+        --disk-grmhd-debug coefficient-domain-excluded or
+        --disk-grmhd-debug magnetization-excluded. Their CollisionInfo debug
+        payload is fixed as noise=path fraction, emit_r_norm=excluded sample
+        count, emit_phi=excluded path [Rs], emit_z_norm=total valid path [Rs].
+        The analytic ne=0, B=0, or sin(theta_B)=0 boundary is a successful
+        exact zero: the Dexter fit is not evaluated and no exclusion is counted.
+
+        Direct low-level options are intentionally documented by
+        run_pipeline.sh --help advanced so physics and interpreter controls
+        remain visibly separated.
+        """)
+    }
+
     static func parse(arguments: [String]) -> LogicalParams {
         setCLIArguments(arguments)
         var dumpPath = ""

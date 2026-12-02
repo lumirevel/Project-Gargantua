@@ -181,6 +181,14 @@ def main() -> None:
     meta = {
         "version": version,
         "kind": kind,
+        # Display RGB has already integrated away wavelength.  Neither the ideal
+        # CFA mapping nor the percentile-calibrated reference ADC path may be
+        # presented as an absolute photon-counting instrument model.
+        "absoluteFluxClaimAllowed": False,
+        "absoluteFluxBlocker": (
+            "input is linear display RGB rather than observer-frame spectral radiance; "
+            "use spectral_hdf5_to_camera_raw.py with calibrated QE and optics curves"
+        ),
         "format": args.format,
         "cfaPattern": "RGGB",
         "width": args.width,

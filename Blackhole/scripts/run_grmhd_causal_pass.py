@@ -22,7 +22,7 @@ COLLISION_DTYPE = np.dtype([
     ("hit", "<u4"),
     ("ct", "<f4"),
     ("T", "<f4"),
-    ("_pad0", "<f4"),
+    ("terminal_status", "<u4"),
     ("v_disk", "<f4", (4,)),
     ("direct_world", "<f4", (4,)),
     ("noise", "<f4"),

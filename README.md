@@ -1,5 +1,64 @@
 # Blackhole Renderer
 
+## Scientific Claim Boundary
+
+This worktree is a physics-informed relativistic renderer under active
+promotion toward a conference-grade simulator. The production Metal path now
+passes internal finite-observer Schwarzschild/Kerr `a=0`, exact-pole,
+two-sided `a -> 0`, explicit past-directed `q=-k` launch, terminal-class,
+mass-scaling, invalid-redshift rejection, RAW isolation, and HDF5-loading
+gates. A separate versioned single-event observer buffer now supports static,
+ZAMO, signed circular-equatorial, and custom local-boost frames in the actual
+Metal ray/redshift path; its production pixel grid passes the binary64 tetrad
+and contraction oracle. A scoped production worldline path now uploads
+binary64-built parallel/Fermi-Walker schedules, retraces every primary ray at
+global or rolling-shutter proper-time events, exports raw observer-frame
+radiance, and fails closed on incomplete terminal ledgers. It is deliberately
+limited to a frozen, fast-light physical thin-surface source. Scoped external
+checks now pass for finite-ZAMO photon constants and Page-Thorne local flux
+versus pinned SIM5. Pinned Gyoto's public `Worldline` API also passes a scoped
+proper-time trajectory and parallel-transport comparison for a complete
+Schwarzschild `r=24M` orbit and stable signed-Kerr circular orbits, including
+the identical 72-event production schedule; this is one external
+transported-worldline family, not broad observer promotion. Known HARM/KHARMA
+primitive vectors also pass pinned pyharm/iharm/KHARMA preprocessing
+identities. The MRI preview rejects camera-selected source overrides and
+disk-wide Fourier reconstruction.
+
+It does **not** yet claim a complete scientific accretion-flow simulation or
+broad observer-worldline promotion: independent transported-worldline
+reference families are only `1/2`, and slow light, horizon-regular production
+freefall, per-step production invariant histories, bolometric annular energy
+ledgers, calibrated electron/physical units, covariant GRMHD Metal transfer,
+and independent endpoint/image/spectrum equality remain explicit blockers.
+
+Run the auditable status report with:
+
+```bash
+python3 scripts/validate_phase_completion_audit.py
+```
+
+The expected result is `incomplete` until those promotion blockers pass. See
+`docs/realism/14_external_benchmark_promotion_matrix.md` for the exact external
+reference-code matrix and `docs/realism/observer_worldline_contract_v1.md` for
+the camera/observer contract.
+
+The separate `--science-certification paper-grade` authority gate is currently
+closed. Its tracked ledger is `BLOCKED`; it exits before build, render, or
+output creation. `--presentation scientific` remains an uncertified linear
+audit mode and must not be described as paper-grade certification. The v1
+validator, typed evidence schemas, and adversarial admission suite are:
+
+```bash
+python3 scripts/validate_scientific_promotion_ledger.py --default
+python3 scripts/validate_paper_grade_admission.py
+```
+
+The signing command is intentionally disabled before it opens the real
+authority key. Positive signing remains blocked until every one of the eleven
+validators has a reproducible, content-addressed execution/input contract and
+standard typed report output.
+
 ## Current Layout
 
 Swift host:
@@ -84,11 +143,11 @@ Presentation modes separate physical transport/source modeling from observer mod
 - `--presentation-mode cinema` enables camera/sensor/lens presentation defaults.
 - `--scientific-master-out master.linear32f32` keeps an HDR32 scientific-master intermediate and defaults presentation to `scientific`.
 
-The `realistic` preset keeps the existing geodesic/lensing path scientific while changing only presentation defaults:
+The `realistic` preset leaves the geodesic/lensing implementation unchanged while changing presentation defaults; its image quality is not independent validation of that path:
 - `--realism-profile physical` is the strict thin-disk baseline: NT-like color-temperature/emissivity, spectral emission, g-factor, and no phenomenological atmosphere/corona/microstructure layer.
 - `--realism-profile observational` enables a phenomenological thin-disk surface layer for visual exploration. Its opacity is tied to a Shakura-Sunyaev-inspired radial proxy, but it is not a solved GRMHD or full radiative-transfer model.
 - `--realism-profile cinematic` is the stronger look-development profile, not the strict science baseline.
-- `--camera-profile scientific` applies the default lens/sensor response after ray tracing and HDR composition.
+- `--camera-profile scientific` applies a lens/sensor response only in a camera-rendered route; the `scientific` and `camera-raw` audit presentations reject non-ideal camera profiles.
 - `--camera-profile cinema-digital` or `full-frame` shifts realism toward camera/lens/sensor behavior rather than modifying geodesic tracing.
 - `--camera-profile-json path/to/profile.json` overrides the built-in camera response with explicit calibration parameters.
 - `docs/camera_profile.example.json` is a starting point for a hand-fit camera response profile; `docs/camera_profiles/` contains sensor-physics-oriented examples.
@@ -367,15 +426,19 @@ Atlas channels (`float4`):
 - `z`: radial velocity ratio
 - `w`: azimuthal velocity scale
 
-Physical disk controls:
+Disk/source controls (the modes below have different scientific status):
+
+`--presentation scientific` only selects the linear audit presentation. It
+does not make a phenomenological source model a scientific reference.
+
 - `--disk-mdot-edd <value>`: accretion rate in Eddington units (default `0.1`)
 - `--disk-radiative-efficiency <value>`: thin-disk radiative efficiency `eta` (default `0.1`)
 - `--disk-mode {thin|thick|precision|grmhd|auto}`:
-  - `thin`: ISCO에서 엄밀 절단
-  - `thick`: 플라즈마 + plunging 연속 방출 (ISCO 내부는 ISCO 보존량 기반 자유낙하 속도장 사용)
-  - `precision`: Novikov-Thorne(Page-Thorne) 보정 + zero-torque ISCO + 1-회 returning-radiation 재가열 근사 + 체적(다중 샘플) 구름 복사전달 + 산란 지배 limb law + `diskH` 기반 연속 두께(얇음↔두꺼움) 기본값
-  - `grmhd`: `vol0(log_rho,log_thetae,v_r,v_phi)` + `vol1(v_z,B_r,B_phi,B_z)` 볼륨을 사용한 스칼라 GRRT 누적 적분(`I_nu`) 경로
-  - `auto`: `precision` 별칭. `diskH`를 보고 `plunge-floor`/`thick-scale` 기본값을 연속적으로 자동 설정
+  - `thin`: analytic thin-surface reference profile with an ISCO cutoff; it is not an evolved accretion-flow solution
+  - `thick`: **puffed-thin phenomenological** geometry with prescribed plunging-region emission/kinematics; it does not solve vertical equilibrium, radial momentum, or advective energy transport
+  - `precision`: analysis-oriented composite surrogate using a Page-Thorne baseline plus optional phenomenological clouds; returning radiation remains experimental/default-off and is not independently promoted
+  - `grmhd`: diagnostic scalar transfer over `vol0(log_rho,log_thetae,v_r,v_phi)` + `vol1(v_z,B_r,B_phi,B_z)`; code-unit/default closure paths are not calibrated absolute GRRT
+  - `auto`: `precision` alias with `diskH`-adaptive puffed-thin phenomenological defaults
 - `--disk-physics-mode`: 레거시 별칭(호환용), `--disk-mode` 사용 권장
 - `--disk-vol0`, `--disk-vol1`, `--disk-meta`: grmhd 볼륨 파일 경로
 - `--disk-nu-obs-hz`: grmhd 관측 주파수(기본 `230e9`)
@@ -383,7 +446,7 @@ Physical disk controls:
 - `--disk-plunge-floor <value>`: ISCO 내부 최소 방출 강도 (thick 기본 `0.02`, precision/auto는 `diskH` 기반 자동 기본값)
 - `--disk-thick-scale <value>`: 반두께 배율 (thick 기본 `1.3`, precision/auto는 `diskH` 기반 자동 기본값)
 - `--disk-color-factor <value>`: precision 모드 스펙트럴 hardening factor `f_col` (default `1.7`)
-- `--disk-returning-rad <0..1>`: precision 모드 내부 고리 returning-radiation 근사 강도 (default `0.35`)
+- `--disk-returning-rad <0..1>`: experimental Kerr returning-radiation LUT 강도. 모든 과학/precision 기본값은 `0`; invariant 및 benchmark 검증 전에는 명시적 opt-in만 허용
 - `--disk-precision-texture <0..1>`: precision 모드 미세 난류 텍스처 강도 (default `0.58`)
 - `--disk-precision-clouds {on|off}`: precision 모드 구름 점유/차폐 전달식 사용 여부 (default `on`)
 - `--disk-cloud-coverage <0..1>`: 구름 덮임 비율 (default `0.88`)
@@ -400,23 +463,24 @@ Physical disk controls:
 - `--bg-star-strength <0..4>`: 별 밝기
 - `--bg-nebula-strength <0..2>`: 은하대(nebula) 강도
 
-Thin (strict) example:
+Analytic thin-surface reference-profile example:
 ```bash
 ./run_pipeline.sh --metric kerr --spin 0.92 --disk-mode thin --disk-mdot-edd 0.1 --disk-radiative-efficiency 0.1 --output blackhole_thin.png
 ```
 
-Thick (plasma + plunging) example:
+Puffed-thin phenomenological (prescribed plunge emission) example:
 ```bash
 ./run_pipeline.sh --metric kerr --spin 0.92 --disk-mode thick --disk-plunge-floor 0.02 --disk-thick-scale 1.3 --disk-mdot-edd 0.1 --disk-radiative-efficiency 0.1 --output blackhole_thick.png
 ```
 
-Precision (analysis-oriented) example:
+Precision composite-surrogate (analysis-oriented) example:
 ```bash
-./run_pipeline.sh --metric kerr --spin 0.92 --disk-mode precision --disk-color-factor 1.7 --disk-returning-rad 0.35 --disk-precision-texture 0.58 --disk-precision-clouds on --disk-cloud-coverage 0.88 --disk-cloud-optical-depth 2.0 --disk-cloud-porosity 0.18 --disk-cloud-shadow-strength 0.90 --disk-mdot-edd 0.1 --disk-radiative-efficiency 0.1 --collisions debug --output blackhole_precision.png
+./run_pipeline.sh --metric kerr --spin 0.92 --disk-mode precision --disk-color-factor 1.7 --disk-returning-rad 0.0 --disk-precision-texture 0.58 --disk-precision-clouds on --disk-cloud-coverage 0.88 --disk-cloud-optical-depth 2.0 --disk-cloud-porosity 0.18 --disk-cloud-shadow-strength 0.90 --disk-mdot-edd 0.1 --disk-radiative-efficiency 0.1 --collisions debug --output blackhole_precision.png
 ```
-`precision` 모드는 물리식 정합을 위해 `gpu-only` compose 경로를 사용합니다.
+`precision` 모드는 구현 경로를 하나로 유지하기 위해 `gpu-only` compose를
+사용합니다. 이 모드 이름 자체는 수치 정밀도나 과학적 승격을 보증하지 않습니다.
 
-Auto-unified (diskH 기반 thin↔thick 연속 전환) example:
+Auto-unified (`diskH` 기반 thin↔puffed-thin phenomenological 전환) example:
 ```bash
 ./run_pipeline.sh --pipeline gpu-only --disk-mode auto --diskH 0.08 --output blackhole_auto_precision.png
 ```

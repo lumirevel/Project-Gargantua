@@ -35,6 +35,7 @@ struct RenderResourcePolicy {
         linearStride = MemoryLayout<SIMD4<Float>>.stride
         useInMemoryCollisions = config.composeGPU && config.gpuFullCompose
         collisionLite32Safe =
+            !config.scientificAdmission.requested &&
             !config.rayBundleActive &&
             config.diskPhysicsModeID == 0 &&
             !config.visibleModeEnabled &&
@@ -42,7 +43,9 @@ struct RenderResourcePolicy {
             config.diskGrmhdDebugID == 0
         let directLinearModelSafe =
             (config.diskPhysicsModeID == 0 && (config.diskModelResolved == "flow" || config.diskModelResolved == "atlas")) ||
-            (config.diskPhysicsModeID == 3 && params.diskVolumeFormat == 1 && params.diskVolumeMode != 0)
+            (config.diskPhysicsModeID == 3 &&
+             (params.diskVolumeFormat == 1 || params.diskVolumeFormat == 2) &&
+             params.diskVolumeMode != 0)
         let thinVisibleReferenceDebugSafe =
             (config.diskPhysicsModeID == 0 &&
              config.visibleTeffModelID == 3 &&
@@ -74,9 +77,12 @@ struct RenderResourcePolicy {
         linearOutSize = count * linearStride
         outSize = count * stride
         fullComposeOutBytes = outWidth * outHeight * MemoryLayout<UInt32>.stride
-        approxTextureBytes = config.uploadedDiskAssetBytes > 0
+        let diskAssetBytes = config.uploadedDiskAssetBytes > 0
             ? config.uploadedDiskAssetBytes
             : (config.diskAtlasData.count + config.diskVolume0Data.count + config.diskVolume1Data.count)
+        approxTextureBytes = diskAssetBytes
+            + max(config.observerWorldlineScheduleBytes, 0)
+            + max(config.observerSlowLightReadbackBytes, 0)
         directLinearThresholdBytes = 256 * 1024 * 1024
         let grmhdScalarDirectDefault =
             (config.diskPhysicsModeID == 3 && !config.visibleModeEnabled && config.diskGrmhdDebugID == 0)

@@ -27,6 +27,7 @@ struct GargantuaLauncherView: View {
                                 SourceSummaryPanel(model: model)
                                 SourceDataPanel(model: model)
                                 ObserverPanel(model: model)
+                                ScienceCertificationPanel(model: model)
                                 if model.observerMode == .eye {
                                     EyeInterpreterPanel(model: model)
                                 }
@@ -106,7 +107,7 @@ struct GargantuaLauncherView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(source.title)
                     .font(.headline)
-                Text("\(source.status) - \(source.layer)")
+                Text("Catalog \(source.status) · not certified - \(source.layer)")
                     .font(.caption)
                     .foregroundStyle(source.status == "legacy" ? Color.orange : Color.secondary)
             }
@@ -128,8 +129,15 @@ private struct WorkflowHeader: View {
                 WorkflowStep(title: "Observer", detail: model.observerMode.title, isActive: true)
                 WorkflowStep(
                     title: "Interpreter",
-                    detail: model.isCameraMode ? model.selectedIntent.title : "Human vision",
+                    detail: model.isCameraMode
+                        ? (model.selectedIntent?.title ?? "Invalid camera output")
+                        : "Human vision",
                     isActive: true
+                )
+                WorkflowStep(
+                    title: "Certification",
+                    detail: model.selectedScienceCertification.title,
+                    isActive: model.scienceCertificationID != "off"
                 )
                 WorkflowStep(title: "Render", detail: "\(model.outputSize.width)x\(model.outputSize.height)", isActive: model.isRunning)
             }
@@ -196,7 +204,7 @@ private struct SourceSummaryPanel: View {
                 HStack {
                     Label(model.selectedSource.layer, systemImage: "scope")
                     Spacer()
-                    Text(model.selectedSource.status)
+                    Text("Catalog \(model.selectedSource.status) · not certification")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(model.selectedSource.status == "legacy" ? Color.orange : Color.secondary)
                 }
@@ -213,13 +221,79 @@ private struct SourceDataPanel: View {
     var body: some View {
         if model.selectedSourceRequiresDiskHDF5 {
             GroupBox("Source Data") {
-                HStack(spacing: 10) {
-                    TextField("GRMHD HDF5 snapshot", text: $model.diskHDF5Path)
-                        .textFieldStyle(.roundedBorder)
-                    Button {
-                        model.chooseDiskHDF5()
-                    } label: {
-                        Label("Choose", systemImage: "folder")
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        TextField(
+                            model.selectedSourceID == "mri-shearing-box-disk-v1"
+                                ? "MRI shearing-box HDF5/Athena++ snapshot"
+                                : "GRMHD HDF5 snapshot",
+                            text: $model.diskHDF5Path
+                        )
+                            .textFieldStyle(.roundedBorder)
+                        Button {
+                            model.chooseDiskHDF5()
+                        } label: {
+                            Label("Choose", systemImage: "folder")
+                        }
+                    }
+                    Text(model.sourceDataStatus)
+                        .font(.caption)
+                        .foregroundStyle(model.sourceDataReady ? Color.green : Color.orange)
+                    if model.selectedSourceID == "mri-shearing-box-disk-v1"
+                        && (!model.sourceDataReady || !model.hasMRIAtlasStack) {
+                        HStack(spacing: 8) {
+                            Button(model.sourceDataReady
+                                ? "Prepare External Temporal Stack"
+                                : "Prepare Athena++ Preview Dataset") {
+                                model.prepareMRIPreviewData()
+                            }
+                            .disabled(model.isPreparingMRIData)
+                            if model.isPreparingMRIData {
+                                ProgressView().controlSize(.small)
+                            }
+                            Text(model.sourceDataReady
+                                ? "Auto-discovers compatible sibling snapshots and caches a hash-bound stack without modifying the selected HDF5. Only certified radiative-photosphere T_eff frames can animate raw radiance."
+                                : "Auto-starts if missing. Bootstrap has no radiative Teff. MRI Play updates measured axisymmetric diagnostic moments, not global morphology; the analytic NT body is unchanged; scientificPromotion=false.")
+                                .font(.caption2)
+                                .foregroundStyle(Color.secondary)
+                        }
+                    }
+                    if model.hasMRIAtlasStack {
+                        Text(model.mriPlaybackModeLabel)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(model.mriPlaybackRendersTemporalRadiance ? Color.green : Color.orange)
+                        Text(model.mriPlaybackRendersTemporalRadiance
+                            ? "Certified external HDF5 T_eff drives temporal radiance; no global MRI morphology is inferred or synthesized."
+                            : "Play is working when the diagnostic changes while the image stays fixed: axisymmetric-local-moments-v1 contains time-varying one-point statistics, but no spatial phase or radiative T_eff.")
+                            .font(.caption2)
+                            .foregroundStyle(Color.secondary)
+                        HStack(spacing: 8) {
+                            Button(model.isMRIAnimating
+                                ? "Pause"
+                                : (model.mriPlaybackRendersTemporalRadiance ? "Play Radiative T_eff" : "Play Diagnostic Statistics")) {
+                                model.toggleMRIAnimation()
+                            }
+                            .disabled(!model.sourceDataReady || model.isPreparingMRIData)
+                            Slider(
+                                value: Binding(
+                                    get: { model.mriTimePhase },
+                                    set: { model.setMRITimePhase($0) }
+                                ),
+                                in: 0...1
+                            )
+                            Text(String(format: "phase %.3f", model.mriTimePhase))
+                                .font(.caption.monospacedDigit())
+                        }
+                        HStack(spacing: 8) {
+                            ProgressView(value: min(max(model.mriActivityLevel, 0), 1))
+                                .frame(maxWidth: 120)
+                            Text(String(
+                                format: "normalized max(-BₓBᵧ, 0) %.4f · orbit %.3f",
+                                model.mriActivityLevel,
+                                model.mriOrbit
+                            ))
+                            .font(.caption.monospacedDigit())
+                        }
                     }
                 }
                 .padding(4)
@@ -250,7 +324,8 @@ private struct ObserverPanel: View {
                         }
                     }
                     .pickerStyle(.menu)
-                    Text(model.selectedIntent.summary)
+                    Text(model.selectedIntent?.summary
+                        ?? "Unknown camera output intent. Rendering is fail-closed; no camera-rendered fallback is allowed.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 } else {
@@ -258,6 +333,49 @@ private struct ObserverPanel: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
+            }
+            .padding(4)
+        }
+    }
+}
+
+private struct ScienceCertificationPanel: View {
+    @ObservedObject var model: LauncherModel
+
+    var body: some View {
+        GroupBox("Science Certification (independent)") {
+            VStack(alignment: .leading, spacing: 8) {
+                Picker("Evidence request", selection: $model.scienceCertificationID) {
+                    ForEach(model.scienceCertifications) { certification in
+                        Text(certification.title).tag(certification.id)
+                    }
+                }
+                .pickerStyle(.menu)
+
+                let certification = model.selectedScienceCertification
+                HStack(spacing: 6) {
+                    Text("Scientific-promotion ledger:")
+                    Text(certification.ledgerStatus)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(
+                            certification.admissionStatus == "blocked"
+                                ? Color.red
+                                : Color.secondary
+                        )
+                }
+                .font(.caption)
+
+                Text(certification.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let blocker = certification.blocker {
+                    Text(blocker)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Text("Source catalog labels such as recommended or production-candidate never confer scientific certification. Camera output is a separate presentation choice.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
             .padding(4)
         }
@@ -626,7 +744,7 @@ private struct ExecutionPanel: View {
                         Label(model.isRunning ? "Rendering" : "Render", systemImage: "play.fill")
                     }
                     .keyboardShortcut(.return, modifiers: .command)
-                    .disabled(model.isRunning)
+                    .disabled(model.isRunning || !model.renderAdmissionReady)
                     Button {
                         model.stopRender()
                     } label: {
@@ -693,7 +811,7 @@ private struct InteractivePreviewPanel: View {
 
             VStack {
                 Spacer()
-                Text(model.isPreviewInteracting ? "Release to render this view" : "Drag to orbit · Scroll or pinch to zoom")
+                Text(model.isPreviewInteracting ? "Release to render this static view" : "Drag to change the static viewpoint · Scroll or pinch to zoom")
                     .font(.caption2)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
@@ -746,13 +864,13 @@ private struct PreviewControlsPanel: View {
                         Label("Render preview", systemImage: "bolt.fill")
                     }
                     .controlSize(.small)
-                    .disabled(model.isPreviewRendering)
+                    .disabled(model.isPreviewRendering || !model.sourceDataReady)
                 }
 
                 Divider()
                 cameraControls
 
-                Text("The preview runs the SAME renderer as Final Render — identical physics, disk model and colour science — only at lower resolution. Each camera move renders a quick pass, then a sharper one.")
+                Text("The preview runs the SAME renderer as Final Render — identical physics, disk model and colour science — only at lower resolution. Viewpoint changes are independent static observer poses, not a moving-observer worldline; each change renders a quick pass, then a sharper one.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -763,7 +881,7 @@ private struct PreviewControlsPanel: View {
     private var cameraControls: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Orbit camera")
+                Text("Static viewpoint scrub")
                     .font(.caption.weight(.semibold))
                 Spacer()
                 Button {

@@ -1,0 +1,152 @@
+{
+  "schema": "blackhole-obs-nt-moving-1-preparation-contract-v1",
+  "ticket": "OBS-NT-MOVING-1-PREP",
+  "status": "preparation-only-fail-promotion",
+  "claimProfile": "analytic-nt-schwarzschild-instantaneous-moving-observer-v1",
+  "units": {
+    "geometric": "G=c=M=1",
+    "metricSignature": "(-,+,+,+)",
+    "coordinateChart": "Schwarzschild Boyer-Lindquist",
+    "coordinateOrder": [
+      "t",
+      "r",
+      "theta",
+      "phi"
+    ],
+    "rayConvention": "future photon k; backward integrator tangent q=-k"
+  },
+  "observationEvent": {
+    "rM": 100.0,
+    "thetaRad": "pi/4",
+    "phiRad": "-pi/2",
+    "referenceObserver": "static Schwarzschild observer",
+    "movingObserver": "event-local Lorentz boost of the static tetrad",
+    "boostAxis": "image-right=+e_phi",
+    "betaCorpus": [
+      -0.3,
+      0.0,
+      0.3
+    ],
+    "instantaneous": true,
+    "finiteAperture": false,
+    "shutterIntegrated": false
+  },
+  "matchedPhotonObservable": {
+    "definition": "same future-directed coordinate photon k at the same event",
+    "doppler": "D=omega_moving/omega_static=(-k.u_moving)/(-k.u_static)=gamma*(1-beta.ell)",
+    "aberration": "ell_moving=[ell+(((gamma-1)*(beta.ell)/beta^2)-gamma)*beta]/D",
+    "solidAngle": "for aberration mapping static-frame photon directions to moving-frame directions, dOmega_moving/dOmega_static=D^-2",
+    "energySpecificIntensityInvariant": "I_E/E^3 is invariant",
+    "photonSpecificIntensityInvariant": "N_E/E^2 is invariant, where N_E=I_E/E",
+    "energySpecificIntensity": "I_E,moving(E_moving)=D^3*I_E,static(E_moving/D)",
+    "photonSpecificIntensity": "N_E,moving(E_moving)=D^2*N_E,static(E_moving/D)",
+    "bolometricEnergyIntensity": "I_moving=D^4*I_static",
+    "sourceDenominatorInvariant": "for the same photon and emitter event, g_moving/g_static=D",
+    "purpose": "isolates observer measurement from source physics",
+    "notAnImagePixelComparison": true
+  },
+  "matchedPixelObservable": {
+    "definition": "same local pixel-center n_LOS in each observer rest tetrad; n_LOS points from observer into scene, future photon k^(a)=(1,-n_LOS), backward tangent q=-k",
+    "physicalMeaning": "different coordinate photons and generally different disk hits",
+    "sameScreenPixelIsNotSamePhysicalPhoton": true,
+    "comparisonRule": "compare each moving-frame screen ray to the Gyoto ray launched from the aberration-consistent supplied event and tetrad; never pair it with the static ray at the same pixel index as if k were unchanged",
+    "requiredExternalOutputs": [
+      "terminal class",
+      "hit radius M",
+      "unclamped g=(-k.u_obs)/(-k.u_emit)",
+      "mu_emit",
+      "initial and terminal null residual",
+      "E and Lz drift"
+    ],
+    "requiredSpectrum": "absolute photon flux per m^2 s keV from exact moving-frame pixel solid angles",
+    "normalizationFitted": false,
+    "purpose": "full finite moving-observer ray and spectrum comparison"
+  },
+  "source": {
+    "model": "zero-thickness zero-torque Page-Thorne disk",
+    "innerRadiusM": 6.0,
+    "outerRadiusM": 80.0,
+    "massSolar": 10.0,
+    "mdotEddington": 0.1,
+    "colorCorrectionFactor": 1.0,
+    "limbLaw": "L(mu)=0.5+0.75*mu",
+    "outerTaper": "1-smoothstep(0.80,1.00,(r-r_in)/(r_out-r_in))",
+    "observerInputsForbidden": [
+      "observer beta",
+      "observer tetrad",
+      "screen direction",
+      "g factor",
+      "ray path length",
+      "camera profile",
+      "shutter sample"
+    ]
+  },
+  "externalResponsibility": {
+    "gyoto": {
+      "repository": "https://github.com/gyoto/Gyoto.git",
+      "commit": "cedb8e5e77f2ae7e39cdec131e49ce9a71897f99",
+      "gitArchiveTarSHA256": "360563a80b03f68537d581e0cdec770c1adae5075864f79dba20b60716c575b0",
+      "owns": "event metric, supplied moving-observer tetrad audit, null trajectory, earliest event, hit radius, g, mu_emit",
+      "mustNotOwn": "NT local flux normalization or fitted spectrum gain"
+    },
+    "sim5": {
+      "repository": "https://github.com/mbursa/sim5.git",
+      "commit": "0234bfbcef1e14c1f67fc22859ab1606b1bfb1b3",
+      "gitArchiveTarSHA256": "ad78cc7443f164e140f7c4e37b12aadfa1baa7d76ea755928d288e5cec7669d4",
+      "owns": "one-face Page-Thorne fluid-comoving flux at each individual Gyoto hit radius",
+      "mustNotOwn": "observer Doppler, aberration, ray trajectory, pixel solid angle or post-hoc normalization"
+    },
+    "motion4d": {
+      "repository": "https://github.com/tauzero7/Motion4D.git",
+      "commit": "77c9b0787ef9bfeffbba144e57e6c2a45e2c99c7",
+      "gitArchiveTarSHA256": "425f406bdc46fa73a37f37049fa0771a568d4eb39ae5a104cae8685af1f36757",
+      "ownsOnlyWhenWorldlineScopeIsEnabled": "x(tau), u(tau), acceleration and transported attitude at the exact shutter event",
+      "notRequiredForInstantaneousEventLocalBoost": true
+    }
+  },
+  "externalPreparation": {
+    "gyotoEventSelfTest": "scripts/benchmark_observer_gyoto.py",
+    "motion4dNativePreparation": "scripts/benchmark_observer_worldline_motion4d.py --prepare-only",
+    "staticNTExternalPreparation": "scripts/benchmark_nt_finite_observer_gyoto_sim5.py --prepare-only",
+    "componentPreparationIsNotComposedMovingSpectrumEvidence": true
+  },
+  "hardGates": {
+    "timelikeNormalizationAbs": 2e-13,
+    "tetradGramAbs": 2e-13,
+    "nullAbs": 2e-13,
+    "observerFrequencyAbs": 2e-13,
+    "dopplerRelative": 2e-13,
+    "aberrationVectorAbs": 3e-13,
+    "solidAngleJacobianRelative": 2e-7,
+    "planckPhotonTransformRelative": 3e-13,
+    "samePhotonRedshiftClosureRelative": 2e-13,
+    "sourceIndependenceExact": true,
+    "normalizationFitted": false
+  },
+  "requiredMutations": [
+    "wrong Doppler sign",
+    "omitted aberration",
+    "D^3 used for photon specific intensity",
+    "D^2 used instead of D^-2 for solid angle",
+    "observer Doppler injected into intrinsic source temperature",
+    "same-pixel ray mislabeled as same photon",
+    "fitted spectral normalization",
+    "stale external commit",
+    "static-only report mislabeled as moving-spectrum evidence"
+  ],
+  "resultSemantics": {
+    "selfTestPass": "PASS-SCOPED-LOCAL-REFERENCE-FAIL-PROMOTION",
+    "externalComponentsPass": "PASS-PREPARATION-COMPONENTS-FAIL-PROMOTION",
+    "promotionAlwaysFalse": true,
+    "fullMovingSpectrumCompared": false,
+    "productionRendererCompared": false
+  },
+  "blockers": [
+    "no common moving-observer Gyoto trajectory plus SIM5 spectrum has been compared with a source-current production product",
+    "no production collision64 moving-observer ladder is bound to this ticket",
+    "the current preparation components do not prove a composed moving spectrum",
+    "no shutter/worldline or slow-light source timing is included",
+    "no finite aperture, sensor, polarization, returning radiation, disk thickness or GRMHD is included",
+    "no signed authority, private key, promotion or normalization fitting is permitted"
+  ]
+}

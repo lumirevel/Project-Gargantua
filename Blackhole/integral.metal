@@ -28,6 +28,8 @@ using namespace metal;
 #include "Metal/spectrum_visible.metal"
 #undef BH_INCLUDE_SPECTRUM_VISIBLE
 
+#define BH_TRACE_ONLY 1
 #define BH_INCLUDE_POST_COMPOSE 1
 #include "Metal/post_compose.metal"
 #undef BH_INCLUDE_POST_COMPOSE
+#undef BH_TRACE_ONLY

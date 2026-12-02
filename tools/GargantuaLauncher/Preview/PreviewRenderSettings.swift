@@ -1,10 +1,12 @@
 import Foundation
 
-/// Preview quality tier. The interactive preview runs the *same* offline
-/// `Blackhole` renderer as the final output — only the resolution is lowered, so
-/// the disk model, colour science and physics match the result exactly. Each
-/// camera move first renders a small "fast" frame, then a larger "refine" frame
-/// once the camera is still (progressive, rough -> sharp).
+/// Preview quality tier. The interactive preview uses the production renderer,
+/// source data, and equations, but an MRI interaction may deliberately use the
+/// separately labelled PreviewRelease math mode plus a reduced trace profile.
+/// It is therefore a responsive, non-scientific navigation image rather than a
+/// bitwise or numerical claim about the settled safe/precise result. Each camera
+/// move first renders a small "fast" frame, then a larger "refine" frame once
+/// the camera is still (progressive, rough -> sharp).
 enum PreviewQuality: String, CaseIterable, Identifiable {
     case low
     case medium

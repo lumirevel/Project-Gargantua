@@ -172,7 +172,10 @@ enum RenderComposeHDRIntermediatePhase {
             memset(lumHistBuf.contents(), 0, lumHistBytes)
             memset(solveResultBuf.contents(), 0, MemoryLayout<ComposeSolveResult>.stride)
 
-            let prepassReadHandle = try FileHandle(forReadingFrom: linearURL)
+            let prepassReadHandle = try stableComposeReadHandle(
+                retainedHandle: input.linearInputHandle,
+                fallbackURL: linearURL
+            )
             defer { try? prepassReadHandle.close() }
             var pty = 0
             var prepassTileIndex = 0
@@ -257,19 +260,26 @@ enum RenderComposeHDRIntermediatePhase {
 
         print("exposure=\(resolvedComposeExposure) (auto=\(config.autoExposureEnabled), mode=hdr32-file)")
 
-        if let eye = RenderEyePhotometric.resolve(
+        let resolvedEye = RenderEyePhotometric.resolve(
             config: config,
             cameraModelID: config.composeCameraModelID,
             p50: exposureDebugP50.map(Double.init),
             p995: exposureDebugPHigh.map(Double.init)
-        ) {
+        )
+        if runtime.mriPreviewEyeCompose && resolvedEye == nil {
+            fail("dedicated MRI PreviewRelease eye compose requires a resolved physiological eye state; restart with the generic compose contract")
+        }
+        if let eye = resolvedEye {
             resolvedComposeExposure = Float(eye.ndLinear)
             composeParamsTemplate.exposure = resolvedComposeExposure
             composeParamsTemplate.eyeParams = eye.eyeParams
             print(eye.summary)
         }
 
-        let readHandle = try FileHandle(forReadingFrom: linearURL)
+        let readHandle = try stableComposeReadHandle(
+            retainedHandle: input.linearInputHandle,
+            fallbackURL: linearURL
+        )
         defer { try? readHandle.close() }
 
         while cty < height {
@@ -338,8 +348,13 @@ enum RenderComposeHDRIntermediatePhase {
             cty += tileH
         }
 
-        try RenderOutputs.writeImage(path: config.imageOutPath, width: outWidth, height: outHeight, rgb: rgb)
-        print("Saved image at: \(config.imageOutPath)")
+        try RenderOutputs.writeImage(
+            path: config.executionImageOutPath,
+            width: outWidth,
+            height: outHeight,
+            rgb: rgb
+        )
+        print("Saved image at: \(config.executionImageOutPath)")
         let exposureSettings = composeExposureSolveSettings(
             lookID: composeLookID,
             presentationModeID: config.presentationModeID,

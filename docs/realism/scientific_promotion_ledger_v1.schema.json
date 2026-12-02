@@ -1,0 +1,387 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blackhole.local/schemas/scientific_promotion_ledger_v1.schema.json",
+  "title": "Blackhole scoped scientific promotion ledger v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "status",
+    "claimProfile",
+    "scientificPromotionPassed",
+    "fullRendererPromotion",
+    "wholeRendererPromotionAllowed",
+    "allowedResolvedConfigSHA256",
+    "scopedAllowedClaim",
+    "product",
+    "evidence"
+  ],
+  "properties": {
+    "schema": {
+      "const": "blackhole-scientific-promotion-ledger-v1"
+    },
+    "status": {
+      "enum": [
+        "BLOCKED",
+        "PROMOTED"
+      ]
+    },
+    "claimProfile": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{2,127}$"
+    },
+    "scientificPromotionPassed": {
+      "type": "boolean"
+    },
+    "fullRendererPromotion": {
+      "type": "boolean"
+    },
+    "wholeRendererPromotionAllowed": {
+      "type": "boolean"
+    },
+    "allowedResolvedConfigSHA256": {
+      "$ref": "#/$defs/sha256"
+    },
+    "scopedAllowedClaim": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+    },
+    "product": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/product"
+        }
+      ]
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/evidence"
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "PROMOTED"
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "scientificPromotionPassed": {
+            "const": true
+          },
+          "fullRendererPromotion": {
+            "const": false
+          },
+          "wholeRendererPromotionAllowed": {
+            "const": false
+          },
+          "allowedResolvedConfigSHA256": {
+            "not": {
+              "const": "0000000000000000000000000000000000000000000000000000000000000000"
+            }
+          },
+          "product": {
+            "$ref": "#/$defs/product"
+          },
+          "evidence": {
+            "minItems": 11,
+            "maxItems": 11,
+            "allOf": [
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "SCHWARZSCHILD_GEODESIC_REFERENCE"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "SCHWARZSCHILD_GEODESIC_CONVERGENCE"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "NULL_TERMINAL_LEDGER"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "NT_FLUX_SIM5"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "NT_LUMINOSITY_SIM5"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "NT_OBSERVER_SPECTRUM_EXTERNAL"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "INTRINSIC_SOURCE_OBSERVER_INDEPENDENCE"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "SCIENTIFIC_RAW_PURITY"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "NT_CORRECTION_DOMAIN_NO_FALLBACK"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "FINITE_ANNULUS_LIMB_LAW_REFERENCE"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              },
+              {
+                "contains": {
+                  "properties": {
+                    "id": {
+                      "const": "RELEASE_PRODUCT_REPRODUCIBILITY"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                },
+                "minContains": 1
+              }
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "scientificPromotionPassed": {
+            "const": false
+          },
+          "fullRendererPromotion": {
+            "const": false
+          },
+          "wholeRendererPromotionAllowed": {
+            "const": false
+          },
+          "product": {
+            "type": "null"
+          },
+          "evidence": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "absolutePath": {
+      "type": "string",
+      "pattern": "^/",
+      "minLength": 2,
+      "maxLength": 4096
+    },
+    "product": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "buildConfiguration",
+        "manifestPath",
+        "manifestSHA256",
+        "executablePath",
+        "executableSHA256",
+        "metalLibraryPath",
+        "metalLibrarySHA256",
+        "metalLibraryLoadPolicy",
+        "productPairPolicy",
+        "metalMathMode",
+        "sourceSelection",
+        "sourceFileCount",
+        "sourceAggregateSHA256"
+      ],
+      "properties": {
+        "buildConfiguration": {
+          "const": "Release"
+        },
+        "manifestPath": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "manifestSHA256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "executablePath": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "executableSHA256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "metalLibraryPath": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "metalLibrarySHA256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "metalLibraryLoadPolicy": {
+          "const": "executable-adjacent-v1"
+        },
+        "productPairPolicy": {
+          "const": "adjacent-sha256-manifest-v1"
+        },
+        "metalMathMode": {
+          "const": "safe-precise"
+        },
+        "sourceSelection": {
+          "const": "renderer-product-pair-xcfilelist-v1"
+        },
+        "sourceFileCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "sourceAggregateSHA256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "path",
+        "sha256",
+        "status",
+        "claimProfile"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "enum": [
+            "SCHWARZSCHILD_GEODESIC_REFERENCE",
+            "SCHWARZSCHILD_GEODESIC_CONVERGENCE",
+            "NULL_TERMINAL_LEDGER",
+            "NT_FLUX_SIM5",
+            "NT_LUMINOSITY_SIM5",
+            "NT_OBSERVER_SPECTRUM_EXTERNAL",
+            "INTRINSIC_SOURCE_OBSERVER_INDEPENDENCE",
+            "SCIENTIFIC_RAW_PURITY",
+            "NT_CORRECTION_DOMAIN_NO_FALLBACK",
+            "FINITE_ANNULUS_LIMB_LAW_REFERENCE",
+            "RELEASE_PRODUCT_REPRODUCIBILITY"
+          ]
+        },
+        "path": {
+          "$ref": "#/$defs/absolutePath"
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "status": {
+          "const": "PASS-SCOPED"
+        },
+        "claimProfile": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{2,127}$"
+        }
+      }
+    }
+  }
+}

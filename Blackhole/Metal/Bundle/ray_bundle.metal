@@ -9,6 +9,8 @@ static inline bool ray_bundle_can_use_emit_pos(constant Params& P) {
 }
 
 static inline float3 ray_bundle_view_dir(constant Params& P, float x, float y) {
+    // Same observer->scene n_LOS convention as trace_single_ray. The shared
+    // metric initializers construct q=-k, including all canonical signs.
     return normalize(x * P.planeX + y * P.planeY - P.d * P.z);
 }
 
@@ -45,224 +47,106 @@ static inline float ray_bundle_weight_from_hits(constant Params& P,
     return ray_bundle_apply_magnification_controls(P, magnification);
 }
 
-static inline float3 ray_bundle_sch_world_pos(float4 p,
-                                              float3 basisX,
-                                              float3 basisY,
-                                              float3 basisZ) {
-    float3 localPos = conv(p.y, p.z, p.w);
-    return localPos.x * basisX + localPos.y * basisY + localPos.z * basisZ;
-}
-
-static inline void ray_bundle_init_sch_state(constant Params& P,
-                                             float x,
-                                             float y,
-                                             float3 basisX,
-                                             thread float3& dir,
-                                             thread float3& basisY,
-                                             thread float3& basisZ,
-                                             thread float4& p,
-                                             thread float4& v) {
-    dir = ray_bundle_view_dir(P, x, y);
-    float3 zCand = cross(basisX, dir);
-    float zLen2 = dot(zCand, zCand);
-    if (zLen2 <= 1e-20) {
-        zCand = cross(basisX, float3(0.0, 0.0, 1.0));
-        if (dot(zCand, zCand) <= 1e-20) {
-            zCand = cross(basisX, float3(0.0, 1.0, 0.0));
+static inline bool ray_bundle_schwarzschild_first_hit(constant Params& P,
+                                                      float x,
+                                                      float y,
+                                                      thread float3& hitPos) {
+    float3 basisX = normalize(P.camPos);
+    float3 dir = ray_bundle_view_dir(P, x, y);
+    float3 basisZ = cross(basisX, dir);
+    if (dot(basisZ, basisZ) <= 1.0e-20) {
+        basisZ = cross(basisX, float3(0.0, 0.0, 1.0));
+        if (dot(basisZ, basisZ) <= 1.0e-20) {
+            basisZ = cross(basisX, float3(0.0, 1.0, 0.0));
         }
     }
-    basisZ = normalize(zCand);
-    basisY = cross(basisZ, basisX);
+    basisZ = normalize(basisZ);
+    float3 basisY = cross(basisZ, basisX);
+    float3 local = float3(dot(basisX, dir), dot(basisY, dir), dot(basisZ, dir));
 
-    float r0 = length(P.camPos);
-    float3 local = P.c * float3(dot(basisX, dir), dot(basisY, dir), dot(basisZ, dir));
-    p = float4(0.0, r0, 0.5 * M_PI, 0.0);
-    v = float4(0.1, local.x, 0.0, local.y / max(r0, 1e-6));
-}
+    SchwarzschildState state;
+    float backwardQPhiOverE = 0.0;
+    float affineScale = 0.0;
+    float initialNull = 0.0;
+    if (!schwarzschild_init_backward_hamiltonian(
+            length(P.camPos), local, P, state,
+            backwardQPhiOverE, affineScale, initialNull)) return false;
 
-struct SchVarState {
-    float4 p;
-    float4 v;
-};
+    float massLen = 0.5 * P.rs;
+    float horizonRadiusM = 2.0 * (1.0 + P.eps);
+    float escapeRadius = trace_outer_escape_radius_m(P);
+    float diskEmitMin = disk_emit_min_radius_m(P);
+    float hStep = max(P.h, 1.0e-6);
+    float hMin = max(min(P.h * 0.00125, 6.25e-6), 1.0e-8);
+    float hMax = max(P.h * 2.0, hMin);
+    float tolerance = max(P.kerrTol, 1.0e-6);
+    int accepted = 0;
+    int guard = 0;
+    bool hasPrev = false;
+    float3 worldPrev = float3(0.0);
 
-static inline bool ray_bundle_sch_var_finite(thread const SchVarState& s) {
-    return isfinite(s.p.x) && isfinite(s.p.y) && isfinite(s.p.z) && isfinite(s.p.w) &&
-           isfinite(s.v.x) && isfinite(s.v.y) && isfinite(s.v.z) && isfinite(s.v.w);
-}
+    while (accepted < P.maxSteps && guard < P.maxSteps * 12) {
+        guard += 1;
+        float distH = max(state.r - horizonRadiusM, 0.0);
+        float nearH = clamp(distH / 0.8, 0.0, 1.0);
+        float hMaxLocal = max(hMin, hMax * mix(0.08, 1.0, nearH * nearH));
+        SchwarzschildState trial = state;
+        float hUsed = hStep;
+        float errNorm = 0.0;
+        float nullResidual = 0.0;
+        uint stepResult = trace_schwarzschild_adaptive_step(
+            state, backwardQPhiOverE,
+            hMin, hMaxLocal, tolerance,
+            hStep, trial, hUsed, errNorm, nullResidual
+        );
+        if (stepResult == RayTerminalStatusUnset) continue;
+        if (stepResult != RayTerminalStatusDiskHit) break;
 
-static inline float ray_bundle_sch_var_maxabs(thread const SchVarState& s) {
-    float m = max(abs(s.p.x), abs(s.p.y));
-    m = max(m, abs(s.p.z));
-    m = max(m, abs(s.p.w));
-    m = max(m, abs(s.v.x));
-    m = max(m, abs(s.v.y));
-    m = max(m, abs(s.v.z));
-    m = max(m, abs(s.v.w));
-    return m;
-}
-
-static inline SchVarState ray_bundle_sch_var_delta(float4 pA,
-                                                   float4 vA,
-                                                   float4 pB,
-                                                   float4 vB) {
-    SchVarState d;
-    d.p = pA - pB;
-    d.v = vA - vB;
-    return d;
-}
-
-static inline SchVarState ray_bundle_sch_var_rhs(float4 baseP,
-                                                 float4 baseV,
-                                                 thread const SchVarState& dState,
-                                                 constant Params& P) {
-    float mag = max(ray_bundle_sch_var_maxabs(dState), 1e-8);
-    float eps = clamp(1e-4 / mag, 1e-6, 2e-2);
-    float4 pPlus = baseP + eps * dState.p;
-    float4 vPlus = baseV + eps * dState.v;
-    float4 pMinus = baseP - eps * dState.p;
-    float4 vMinus = baseV - eps * dState.v;
-    float4 aPlus = metric_accel(pPlus, vPlus, P);
-    float4 aMinus = metric_accel(pMinus, vMinus, P);
-    float inv = 1.0 / (2.0 * eps);
-    SchVarState out;
-    out.p = (vPlus - vMinus) * inv;
-    out.v = (aPlus - aMinus) * inv;
-    return out;
-}
-
-static inline void ray_bundle_sch_var_step(float4 baseP0,
-                                           float4 baseV0,
-                                           float4 baseP1,
-                                           float4 baseV1,
-                                           float h,
-                                           thread SchVarState& dState,
-                                           constant Params& P) {
-    SchVarState k0 = ray_bundle_sch_var_rhs(baseP0, baseV0, dState, P);
-    SchVarState pred;
-    pred.p = dState.p + h * k0.p;
-    pred.v = dState.v + h * k0.v;
-    SchVarState k1 = ray_bundle_sch_var_rhs(baseP1, baseV1, pred, P);
-    dState.p += 0.5 * h * (k0.p + k1.p);
-    dState.v += 0.5 * h * (k0.v + k1.v);
+        SchwarzschildState statePrev = state;
+        bool crossedHorizon = trial.r <= horizonRadiusM;
+        if (crossedHorizon) {
+            SchwarzschildState eventState = trial;
+            float eventH = hUsed;
+            float eventNull = nullResidual;
+            if (!trace_schwarzschild_refine_horizon_event(
+                    statePrev, trial, hUsed, backwardQPhiOverE,
+                    horizonRadiusM, eventState, eventH, eventNull)) break;
+            trial = eventState;
+            hUsed = eventH;
+        }
+        state = trial;
+        accepted += 1;
+        float3 worldNow = schwarzschild_hamiltonian_world_pos(state, basisX, basisY, P);
+        if (hasPrev) {
+            SchwarzschildSurfaceHitState hit = trace_refine_schwarzschild_surface_hit_state(
+                worldPrev, worldNow, basisX, basisY,
+                statePrev, state, hUsed, backwardQPhiOverE, affineScale,
+                diskEmitMin, P
+            );
+            if (hit.valid) {
+                hitPos = hit.hitPos;
+                return true;
+            }
+        }
+        hasPrev = true;
+        worldPrev = worldNow;
+        if (crossedHorizon ||
+            trace_schwarzschild_outer_escape(
+                state, backwardQPhiOverE, massLen, escapeRadius)) break;
+    }
+    return false;
 }
 
 static inline float ray_bundle_lockstep_weight_schwarzschild(constant Params& P,
                                                              float x,
                                                              float y,
                                                              float diffOffset) {
-    float3 basisX = normalize(P.camPos);
-
-    float3 dirC, basisYC, basisZC;
-    float3 dirDx, basisYDx, basisZDx;
-    float3 dirDy, basisYDy, basisZDy;
-    float4 pC, vC;
-    float4 pDx, vDx;
-    float4 pDy, vDy;
-    ray_bundle_init_sch_state(P, x, y, basisX, dirC, basisYC, basisZC, pC, vC);
-    ray_bundle_init_sch_state(P, x + diffOffset, y, basisX, dirDx, basisYDx, basisZDx, pDx, vDx);
-    ray_bundle_init_sch_state(P, x, y + diffOffset, basisX, dirDy, basisYDy, basisZDy, pDy, vDy);
-    SchVarState dX = ray_bundle_sch_var_delta(pDx, vDx, pC, vC);
-    SchVarState dY = ray_bundle_sch_var_delta(pDy, vDy, pC, vC);
-
-    bool hasPrev = false;
-    float3 prevWC = float3(0.0);
-    float3 prevWDx = float3(0.0);
-    float3 prevWDy = float3(0.0);
-    float horizonRadius = P.rs * (1.0 + P.eps);
-    float diskEmitMin = disk_emit_min_radius_m(P);
-
-    for (int i = 0; i < P.maxSteps; ++i) {
-        float4 pPrevC = pC;
-        float4 vPrevC = vC;
-        SchVarState dPrevX = dX;
-        SchVarState dPrevY = dY;
-
-        float rPrev = max(pPrevC.y, horizonRadius + 1e-6);
-        float nearH = clamp((3.2 * P.rs - rPrev) / max(2.2 * P.rs, 1e-6), 0.0, 1.0);
-        float vRadFrac = clamp(abs(vPrevC.y) / max(P.c, 1e-6), 0.0, 1.0);
-        int localSubsteps = 1 + int(round(nearH * 6.0)) + int(round(nearH * 2.0 * vRadFrac));
-        localSubsteps = clamp(localSubsteps, 1, 8);
-        float hSub = P.h / float(localSubsteps);
-        for (int s = 0; s < 8; ++s) {
-            if (s >= localSubsteps) break;
-            float4 p0 = pC;
-            float4 v0 = vC;
-            rk4_step_h(pC, vC, P, hSub);
-            ray_bundle_sch_var_step(p0, v0, pC, vC, hSub, dX, P);
-            ray_bundle_sch_var_step(p0, v0, pC, vC, hSub, dY, P);
-        }
-        if (!ray_bundle_sch_var_finite(dX) || !ray_bundle_sch_var_finite(dY)) {
-            break;
-        }
-
-        float4 pDxApprox = pC + dX.p;
-        float4 pDyApprox = pC + dY.p;
-        float3 worldC = ray_bundle_sch_world_pos(pC, basisX, basisYC, basisZC);
-        float3 worldDx = ray_bundle_sch_world_pos(pDxApprox, basisX, basisYDx, basisZDx);
-        float3 worldDy = ray_bundle_sch_world_pos(pDyApprox, basisX, basisYDy, basisZDy);
-
-        if (hasPrev) {
-            float tEnter = 0.0;
-            int hitSegment = -1;
-
-            float4 pMidC = pPrevC;
-            float4 vMidC = vPrevC;
-            rk4_step_h(pMidC, vMidC, P, 0.5 * P.h);
-            SchVarState midDX = dPrevX;
-            SchVarState midDY = dPrevY;
-            ray_bundle_sch_var_step(pPrevC, vPrevC, pMidC, vMidC, 0.5 * P.h, midDX, P);
-            ray_bundle_sch_var_step(pPrevC, vPrevC, pMidC, vMidC, 0.5 * P.h, midDY, P);
-            float4 pMidDx = pMidC + midDX.p;
-            float4 pMidDy = pMidC + midDY.p;
-            float3 worldMidC = ray_bundle_sch_world_pos(pMidC, basisX, basisYC, basisZC);
-            float3 worldMidDx = ray_bundle_sch_world_pos(pMidDx, basisX, basisYDx, basisZDx);
-            float3 worldMidDy = ray_bundle_sch_world_pos(pMidDy, basisX, basisYDy, basisZDy);
-
-            if (segment_enter_disk(prevWC, worldMidC, P, tEnter)) {
-                hitSegment = 0;
-            } else if (segment_enter_disk(worldMidC, worldC, P, tEnter)) {
-                hitSegment = 1;
-            } else if (segment_enter_disk(prevWC, worldC, P, tEnter)) {
-                hitSegment = 2;
-            }
-
-            if (hitSegment >= 0) {
-                float3 c0 = prevWC;
-                float3 c1 = worldC;
-                float3 dx0 = prevWDx;
-                float3 dx1 = worldDx;
-                float3 dy0 = prevWDy;
-                float3 dy1 = worldDy;
-                if (hitSegment == 0) {
-                    c1 = worldMidC;
-                    dx1 = worldMidDx;
-                    dy1 = worldMidDy;
-                } else if (hitSegment == 1) {
-                    c0 = worldMidC;
-                    dx0 = worldMidDx;
-                    dy0 = worldMidDy;
-                }
-                float3 hitC = mix(c0, c1, tEnter);
-                float dxy = length(float2(hitC.x, hitC.y));
-                if (dxy > diskEmitMin && dxy < P.re) {
-                    float3 hitDx = mix(dx0, dx1, tEnter);
-                    float3 hitDy = mix(dy0, dy1, tEnter);
-                    return ray_bundle_weight_from_hits(P, hitC, hitDx, hitDy, diffOffset);
-                }
-            }
-        }
-
-        hasPrev = true;
-        prevWC = worldC;
-        prevWDx = worldDx;
-        prevWDy = worldDy;
-
-        float dxy = length(float2(worldC.x, worldC.y));
-        if (dxy > max(P.kerrEscapeMult, 1.0) * P.re) break;
-        if (pC.y < horizonRadius) break;
-        if (!(isfinite(pC.x) && isfinite(pC.y) && isfinite(pC.w))) break;
+    float3 hitC, hitDx, hitDy;
+    if (ray_bundle_schwarzschild_first_hit(P, x, y, hitC) &&
+        ray_bundle_schwarzschild_first_hit(P, x + diffOffset, y, hitDx) &&
+        ray_bundle_schwarzschild_first_hit(P, x, y + diffOffset, hitDy)) {
+        return ray_bundle_weight_from_hits(P, hitC, hitDx, hitDy, diffOffset);
     }
-
     return 1.0;
 }
 
@@ -312,10 +196,14 @@ static inline KerrState ray_bundle_kerr_state_delta(thread const KerrState& a,
 
 static inline KerrDeriv ray_bundle_kerr_variational_rhs(thread const KerrState& base,
                                                         float a,
-                                                        float Lz,
+                                                        KerrRayConstants rayConstants,
                                                         thread const KerrState& dState,
-                                                        float dLz) {
-    float mag = max(ray_bundle_kerr_state_maxabs(dState), abs(dLz));
+                                                        KerrRayConstants dConstants) {
+    // The geodesic variational equation depends only on the conserved
+    // canonical q_t and q_phi. Observer contractions belong to transfer and
+    // must neither perturb the RHS nor select its finite-difference epsilon.
+    float constantsMagnitude = max(abs(dConstants.qT), abs(dConstants.qPhi));
+    float mag = max(ray_bundle_kerr_state_maxabs(dState), constantsMagnitude);
     float eps = clamp(1e-4 / max(mag, 1e-6), 1e-6, 2e-2);
 
     KerrState sPlus = base;
@@ -339,8 +227,14 @@ static inline KerrDeriv ray_bundle_kerr_variational_rhs(thread const KerrState& 
     KerrDeriv kPlus;
     KerrDeriv kMinus;
     float nr = 0.0;
-    kerr_rhs_hamiltonian(sPlus, a, Lz + eps * dLz, kPlus, nr);
-    kerr_rhs_hamiltonian(sMinus, a, Lz - eps * dLz, kMinus, nr);
+    KerrRayConstants constantsPlus = rayConstants;
+    KerrRayConstants constantsMinus = rayConstants;
+    constantsPlus.qT += eps * dConstants.qT;
+    constantsPlus.qPhi += eps * dConstants.qPhi;
+    constantsMinus.qT -= eps * dConstants.qT;
+    constantsMinus.qPhi -= eps * dConstants.qPhi;
+    kerr_rhs_hamiltonian(sPlus, a, constantsPlus, kPlus, nr);
+    kerr_rhs_hamiltonian(sMinus, a, constantsMinus, kMinus, nr);
 
     float inv = 1.0 / (2.0 * eps);
     KerrDeriv out;
@@ -356,13 +250,13 @@ static inline KerrDeriv ray_bundle_kerr_variational_rhs(thread const KerrState& 
 static inline void ray_bundle_kerr_variational_step(thread const KerrState& base0,
                                                     thread const KerrState& base1,
                                                     float a,
-                                                    float Lz,
+                                                    KerrRayConstants rayConstants,
                                                     float h,
                                                     thread KerrState& dState,
-                                                    float dLz) {
-    KerrDeriv k0 = ray_bundle_kerr_variational_rhs(base0, a, Lz, dState, dLz);
+                                                    KerrRayConstants dConstants) {
+    KerrDeriv k0 = ray_bundle_kerr_variational_rhs(base0, a, rayConstants, dState, dConstants);
     KerrState pred = kerr_state_add(dState, k0, h);
-    KerrDeriv k1 = ray_bundle_kerr_variational_rhs(base1, a, Lz, pred, dLz);
+    KerrDeriv k1 = ray_bundle_kerr_variational_rhs(base1, a, rayConstants, pred, dConstants);
     dState.t += 0.5 * h * (k0.t + k1.t);
     dState.r += 0.5 * h * (k0.r + k1.r);
     dState.theta += 0.5 * h * (k0.theta + k1.theta);
@@ -394,12 +288,13 @@ static inline float3 ray_bundle_kerr_world_offset(thread const KerrState& base,
 }
 
 static inline float ray_bundle_lockstep_weight_kerr(constant Params& P,
+                                                    ObserverStateV1 O,
                                                     float x,
                                                     float y,
                                                     float diffOffset) {
     float a = clamp(P.spin, -0.999, 0.999);
     float massLen = 0.5 * P.rs;
-    float escapeRadius = max(P.kerrEscapeMult, 1.0) * P.re;
+    float escapeRadius = trace_outer_escape_radius_m(P);
     float diskEmitMin = disk_emit_min_radius_m(P);
 
     float3 dirC = ray_bundle_view_dir(P, x, y);
@@ -407,15 +302,30 @@ static inline float ray_bundle_lockstep_weight_kerr(constant Params& P,
     float3 dirDy = ray_bundle_view_dir(P, x, y + diffOffset);
 
     KerrState stateC, stateDx, stateDy;
-    float LzC = 0.0, LzDx = 0.0, LzDy = 0.0;
+    KerrRayConstants constantsC, constantsDx, constantsDy;
     float horizonC = 0.0, horizonDx = 0.0, horizonDy = 0.0;
-    if (!kerr_init_hamiltonian(P.camPos, dirC, a, P, stateC, LzC, horizonC)) return 1.0;
-    if (!kerr_init_hamiltonian(P.camPos, dirDx, a, P, stateDx, LzDx, horizonDx)) return 1.0;
-    if (!kerr_init_hamiltonian(P.camPos, dirDy, a, P, stateDy, LzDy, horizonDy)) return 1.0;
+    if (!kerr_init_backward_hamiltonian(P.camPos, dirC, a, P, O, stateC, constantsC, horizonC)) return 1.0;
+    if (!kerr_init_backward_hamiltonian(P.camPos, dirDx, a, P, O, stateDx, constantsDx, horizonDx)) return 1.0;
+    if (!kerr_init_backward_hamiltonian(P.camPos, dirDy, a, P, O, stateDy, constantsDy, horizonDy)) return 1.0;
     KerrState dX = ray_bundle_kerr_state_delta(stateDx, stateC);
     KerrState dY = ray_bundle_kerr_state_delta(stateDy, stateC);
-    float dLzX = LzDx - LzC;
-    float dLzY = LzDy - LzC;
+    KerrRayConstants dConstantsX = {
+        constantsDx.qT - constantsC.qT,
+        constantsDx.qPhi - constantsC.qPhi,
+        0.0,
+        0.0
+    };
+    KerrRayConstants dConstantsY = {
+        constantsDy.qT - constantsC.qT,
+        constantsDy.qPhi - constantsC.qPhi,
+        0.0,
+        0.0
+    };
+    // Phase 1 produces d(q_t)=0 exactly and d(q_phi)=-d(Lz/E). Keeping those
+    // two canonical components explicit is the bundle contract for Phase 2;
+    // observer contractions are deliberately excluded from the Jacobi RHS.
+    float carterQC = trace_kerr_carter_q(stateC, a, constantsC);
+    if (!isfinite(carterQC)) return 1.0;
 
     bool hasPrev = false;
     float3 prevWC = float3(0.0);
@@ -423,7 +333,7 @@ static inline float ray_bundle_lockstep_weight_kerr(constant Params& P,
     float3 prevWDy = float3(0.0);
 
     float hStep = max(P.h, 1e-6);
-    float hMin = max(P.h * 0.005, 1e-7);
+    float hMin = max(min(P.h * 0.00125, 6.25e-6), 1e-8);
     float hMax = max(P.h * 2.0, hMin);
     float tol = max(P.kerrTol, 1e-6);
     int stepMul = max(P.kerrSubsteps, 1);
@@ -432,45 +342,51 @@ static inline float ray_bundle_lockstep_weight_kerr(constant Params& P,
     int guard = 0;
 
     while (accepted < targetSteps && guard < targetSteps * 12) {
+        // A Jacobian estimate has no authority to invent a ray continuation.
+        // At the certified capture boundary the physically neutral Jacobian
+        // weight is returned; outside it, a rejected center trial likewise
+        // returns neutral instead of accepting an over-tolerance step.
+        if (trace_kerr_certified_capture_excision(
+                stateC, a, constantsC, carterQC, horizonC,
+                BH_KERR_CAPTURE_EXCISION_EPS_MULTIPLE, P)) break;
         guard += 1;
         float distH = max(stateC.r - horizonC, 0.0);
         float nearH = clamp(distH / 0.8, 0.0, 1.0);
         float hMaxLocal = max(hMin, hMax * mix(0.08, 1.0, nearH * nearH));
-        hStep = clamp(hStep, hMin, hMaxLocal);
-
-        KerrState trialC;
+        KerrState trialC = stateC;
+        float hUsed = hStep;
         float errNorm = 0.0;
         float nullResidual = 0.0;
-        kerr_dp45_trial(stateC, hStep, a, LzC, trialC, errNorm, nullResidual);
-        if (!(isfinite(errNorm) && isfinite(trialC.r) && isfinite(trialC.theta) && isfinite(trialC.phi) && isfinite(trialC.t))) {
+        uint stepResult = trace_kerr_adaptive_step(
+            stateC, a, constantsC, hMin, hMaxLocal, tol,
+            hStep, trialC, hUsed, errNorm, nullResidual
+        );
+        if (stepResult == RayTerminalStatusUnset) continue;
+        if (stepResult != RayTerminalStatusDiskHit) break;
+
+        uint trialHorizonStatus = trace_kerr_horizon_boundary_status(
+            trialC, a, constantsC, carterQC, horizonC, P
+        );
+        if (trialHorizonStatus == RayTerminalStatusInvalidState) {
+            if (hUsed > hMin * 1.01) {
+                hStep = max(hMin, 0.5 * hUsed);
+                continue;
+            }
             break;
         }
 
-        float drJump = abs(trialC.r - stateC.r);
-        float dThetaJump = abs(trialC.theta - stateC.theta);
-        float dPhiJump = abs(trialC.phi - stateC.phi);
-        float rScale = max(stateC.r, 1.0);
-        bool jumpBad = (drJump > 0.20 * rScale) || (dThetaJump > 0.12) || (dPhiJump > 0.8);
-        if (jumpBad) errNorm = max(errNorm, tol * 32.0);
-
-        if (errNorm <= tol || hStep <= hMin * 1.01) {
+        {
             KerrState prevC = stateC;
             KerrState prevDX = dX;
             KerrState prevDY = dY;
-            float hUsed = hStep;
 
             stateC = trialC;
             accepted += 1;
 
             ray_bundle_wrap_kerr_state(stateC);
 
-            float ratio = max(errNorm / tol, 1e-8);
-            float grow = clamp(0.9 * pow(ratio, -0.2), 0.25, 2.5);
-            hStep = clamp(hStep * grow, hMin, hMaxLocal);
-            if (abs(nullResidual) > 1e-6) hStep = max(hMin, hStep * 0.5);
-
-            ray_bundle_kerr_variational_step(prevC, stateC, a, LzC, hUsed, dX, dLzX);
-            ray_bundle_kerr_variational_step(prevC, stateC, a, LzC, hUsed, dY, dLzY);
+            ray_bundle_kerr_variational_step(prevC, stateC, a, constantsC, hUsed, dX, dConstantsX);
+            ray_bundle_kerr_variational_step(prevC, stateC, a, constantsC, hUsed, dY, dConstantsY);
             if (!ray_bundle_kerr_state_finite(dX) || !ray_bundle_kerr_state_finite(dY)) {
                 break;
             }
@@ -488,15 +404,15 @@ static inline float ray_bundle_lockstep_weight_kerr(constant Params& P,
                 KerrState midDY = prevDY;
                 float midErr = 0.0;
                 float midNull = 0.0;
-                kerr_dp45_trial(prevC, 0.5 * hUsed, a, LzC, midC, midErr, midNull);
+                kerr_dp45_trial(prevC, 0.5 * hUsed, a, constantsC, midC, midErr, midNull);
                 bool validMid = isfinite(midC.r) && isfinite(midC.theta) && isfinite(midC.phi);
                 float3 worldMidC = worldC;
                 float3 worldMidDx = worldDx;
                 float3 worldMidDy = worldDy;
                 if (validMid) {
                     ray_bundle_wrap_kerr_state(midC);
-                    ray_bundle_kerr_variational_step(prevC, midC, a, LzC, 0.5 * hUsed, midDX, dLzX);
-                    ray_bundle_kerr_variational_step(prevC, midC, a, LzC, 0.5 * hUsed, midDY, dLzY);
+                    ray_bundle_kerr_variational_step(prevC, midC, a, constantsC, 0.5 * hUsed, midDX, dConstantsX);
+                    ray_bundle_kerr_variational_step(prevC, midC, a, constantsC, 0.5 * hUsed, midDY, dConstantsY);
                     worldMidC = ray_bundle_kerr_world_pos(midC, massLen);
                     worldMidDx = worldMidC + ray_bundle_kerr_world_offset(midC, midDX, massLen);
                     worldMidDy = worldMidC + ray_bundle_kerr_world_offset(midC, midDY, massLen);
@@ -542,14 +458,13 @@ static inline float ray_bundle_lockstep_weight_kerr(constant Params& P,
             prevWDx = worldDx;
             prevWDy = worldDy;
 
-            float dxy = length(float2(worldC.x, worldC.y));
-            if (dxy > escapeRadius) break;
-            if (stateC.r <= horizonC * (1.0 + P.eps)) break;
+            if (trace_kerr_outer_boundary_status(
+                    stateC, a, constantsC, massLen, escapeRadius) !=
+                RayTerminalStatusUnset) break;
+            if (trace_kerr_horizon_boundary_status(
+                    stateC, a, constantsC, carterQC, horizonC, P) !=
+                RayTerminalStatusUnset) break;
             if (!(isfinite(stateC.r) && isfinite(stateC.theta) && isfinite(stateC.phi) && isfinite(stateC.t))) break;
-        } else {
-            float ratio = max(errNorm / tol, 1e-8);
-            float shrink = clamp(0.9 * pow(ratio, -0.25), 0.1, 0.5);
-            hStep = max(hMin, hStep * shrink);
         }
     }
 
@@ -557,16 +472,25 @@ static inline float ray_bundle_lockstep_weight_kerr(constant Params& P,
 }
 
 static inline float ray_bundle_compute_jacobian_weight(constant Params& P,
+                                                       ObserverStateV1 O,
                                                        float x,
                                                        float y,
                                                        float diffOffset,
                                                        thread const CollisionInfo& centerInfo) {
     if (P.rayBundleJacobian == 0u || centerInfo.hit == 0u) return 1.0;
     if (!ray_bundle_can_use_emit_pos(P)) return 1.0;
-    if (FC_METRIC == 0) {
+    // The variational shortcut below is retained only for the exact legacy
+    // adapter. Explicit moving/circular observer modes already trace their
+    // physical center/differential rays; if those hits are unavailable, a
+    // neutral weight is safer than applying the legacy frame's Jacobian.
+    if ((O.header.w & ObserverFlagLegacyDefault) == 0u) return 1.0;
+    // Match trace_single_ray's exact Kerr a=0 specialization.  The two metrics
+    // are identical in this limit and the Schwarzschild chart is regular for a
+    // camera on the rotation axis.
+    if (metric_uses_schwarzschild_chart(P)) {
         return ray_bundle_lockstep_weight_schwarzschild(P, x, y, diffOffset);
     }
-    return ray_bundle_lockstep_weight_kerr(P, x, y, diffOffset);
+    return ray_bundle_lockstep_weight_kerr(P, O, x, y, diffOffset);
 }
 
 static inline bool ray_bundle_emit_pos_from_collision(constant Params& P,
@@ -578,7 +502,11 @@ static inline bool ray_bundle_emit_pos_from_collision(constant Params& P,
                                  P.rayBundleJacobian != 0u);
     if (rec.hit == 0u || !(ray_bundle_can_use_emit_pos(P) || useVolumetricEmitPos)) return false;
     if (useVolumetricEmitPos) {
-        emitPos = float3(rec.ct, rec._pad0, rec.direct_world.w);
+        float rEmitStored = max(rec.v_disk.y, 0.0);
+        float phiEmitStored = rec.direct_world.w;
+        emitPos = float3(rEmitStored * cos(phiEmitStored),
+                         rEmitStored * sin(phiEmitStored),
+                         rec.ct);
         float rEmit = length(emitPos.xy);
         if (!(rEmit > 0.0) || !isfinite(rEmit) ||
             !isfinite(emitPos.x) || !isfinite(emitPos.y) || !isfinite(emitPos.z)) {

@@ -40,7 +40,19 @@ enum ParamsBuilder {
     let rollDeg = doubleArg("--roll", default: presetDefaults.roll)
     let rcp = doubleArg("--rcp", default: presetDefaults.rcp)
     let diskHFactor = doubleArg("--diskH", default: presetDefaults.diskH)
-    let maxStepsArg = intArg("--maxSteps", default: presetDefaults.maxSteps)
+    // The scientific/raw presentations are convergence products, not preview
+    // presets.  GEO-STEP-DIAG-1 showed that the legacy 1600-step default left
+    // otherwise valid Kerr rays at the affine step limit, while every such ray
+    // resolved at 2x and the 2x/4x terminal masks agreed.  Keep an explicit
+    // --maxSteps authoritative, but give audit presentations the converged
+    // lower bound by default.
+    let requestedPresentation = stringArg("--presentation-mode", default: "").lowercased()
+    let auditPresentation = [
+        "scientific", "science", "master",
+        "camera-raw", "camera_raw", "raw", "raw-like", "rawlike"
+    ].contains(requestedPresentation)
+    let defaultMaxSteps = auditPresentation ? max(presetDefaults.maxSteps, 3200) : presetDefaults.maxSteps
+    let maxStepsArg = intArg("--maxSteps", default: defaultMaxSteps)
     let rawOutputPath = stringArg("--output", default: "blackhole_gpu.png")
     let explicitImageOutPath = stringArg("--image-out", default: "")
     let runtimeIO = ParamsBuilderAssets.resolveRuntimeIO(
@@ -73,6 +85,31 @@ enum ParamsBuilder {
     let kerrRadialScaleArg = metricSettings.kerrRadialScaleArg
     let kerrAzimuthScaleArg = metricSettings.kerrAzimuthScaleArg
     let kerrImpactScaleArg = metricSettings.kerrImpactScaleArg
+    if let optionIndex = cliArguments.firstIndex(
+        of: "--geodesic-integrator"
+    ) {
+        if optionIndex + 1 >= cliArguments.count ||
+            cliArguments[optionIndex + 1].hasPrefix("--") {
+            fail("--geodesic-integrator requires a value", code: 2)
+        }
+    }
+    let geodesicIntegratorRaw =
+        stringArg("--geodesic-integrator", default: "legacy").lowercased()
+    let geodesicIntegratorName: String
+    let ksPrimaryCandidateEnabled: Bool
+    switch geodesicIntegratorRaw {
+    case "legacy", "default", "bl", "boyer-lindquist":
+        geodesicIntegratorName = "legacy"
+        ksPrimaryCandidateEnabled = false
+    case "cartesian-ks-candidate", "ks-candidate":
+        geodesicIntegratorName = "cartesian-ks-candidate"
+        ksPrimaryCandidateEnabled = true
+    default:
+        fail(
+            "--geodesic-integrator must be legacy or cartesian-ks-candidate",
+            code: 2
+        )
+    }
     ParamsBuilderDiagnostics.emitDeprecatedWarnings(kerrImpactScaleArg: kerrImpactScaleArg)
     let diskFlowTimeArg = doubleArg("--disk-time", default: 0.0)
     let diskOrbitalBoostArg = max(0.0, doubleArg("--disk-orbital-boost", default: 1.0))
@@ -213,7 +250,11 @@ enum ParamsBuilder {
     let diskRTStepsArg = diskPolicy.rtSteps
     let diskScatteringAlbedoArg = diskPolicy.scatteringAlbedo
     let diskModelArg = stringArg("--disk-model", default: "auto").lowercased()
-    let diskAtlasPathArg = stringArg("--disk-atlas", default: "")
+    let diskAtlasStackPathArg = stringArg("--disk-atlas-stack", default: "")
+    let diskAtlasPathArg = ParamsBuilderAssets.resolveDiskAtlasBasePath(
+        path: stringArg("--disk-atlas", default: ""),
+        stackPath: diskAtlasStackPathArg
+    )
     let diskAtlasWidthArg = max(0, intArg("--disk-atlas-width", default: 0))
     let diskAtlasHeightArg = max(0, intArg("--disk-atlas-height", default: 0))
     let diskAtlasTempScaleArg = max(0.0, doubleArg("--disk-atlas-temp-scale", default: 1.0))
@@ -228,6 +269,7 @@ enum ParamsBuilder {
     let diskVol0PathArg = stringArg("--disk-vol0", default: "")
     let diskVol1PathArg = stringArg("--disk-vol1", default: "")
     let diskMetaPathArg = stringArg("--disk-meta", default: "")
+    let grmhdUnitsReadbackPath = stringArg("--grmhd-units-readback", default: "")
     let diskVolumeROverrideArg = max(0, intArg("--disk-volume-r", default: 0))
     let diskVolumePhiOverrideArg = max(0, intArg("--disk-volume-phi", default: 0))
     let diskVolumeZOverrideArg = max(0, intArg("--disk-volume-z", default: 0))
@@ -238,6 +280,9 @@ enum ParamsBuilder {
     let diskGrmhdEmissionScaleArg = max(0.0, doubleArg("--disk-grmhd-emission-scale", default: 1.0))
     let diskGrmhdAbsorptionScaleArg = max(0.0, doubleArg("--disk-grmhd-absorption-scale", default: 1.0))
     let diskGrmhdVelScaleArg = max(0.0, doubleArg("--disk-grmhd-vel-scale", default: 1.0))
+    let grmhdCovariantTransferRaw = stringArg(
+        "--grmhd-covariant-transfer", default: "auto"
+    ).lowercased()
     let diskGrmhdDebugName = stringArg("--disk-grmhd-debug", default: "off").lowercased()
     let diskPolarizedRTName = stringArg("--disk-polarized-rt", default: "off").lowercased()
     let diskPolarizationFracArg = min(max(doubleArg("--disk-pol-frac", default: 0.25), 0.0), 0.95)
@@ -420,6 +465,9 @@ enum ParamsBuilder {
     let composePrecisionName = visualSettings.composePrecisionName
     let composePrecisionID = visualSettings.composePrecisionID
     let composeAnalysisMode = visualSettings.composeAnalysisMode
+    if composeAnalysisMode == 75 && !(metricArg == 0 || spinArg == 0.0) {
+        fail("--realism-debug schwarzschild-invariants requires --metric schwarzschild or exact Kerr --spin 0")
+    }
     let composeCameraModelID = visualSettings.composeCameraModelID
     let composeCameraPsfSigmaArg = visualSettings.composeCameraPsfSigmaArg
     let composeCameraReadNoiseArg = visualSettings.composeCameraReadNoiseArg
@@ -443,14 +491,56 @@ enum ParamsBuilder {
     let diskAtlasEnabled = diskModelResolution.diskAtlasEnabled
     let diskNoiseModel = diskModelResolution.diskNoiseModel
     let diskAtlasWrapPhi: UInt32 = 1
+    if realismProfileID == 7 {
+        let explicitlyNonNeutral: [(String, Double, Double)] = [
+            ("--disk-orbital-boost", diskOrbitalBoostArg, 1.0),
+            ("--disk-orbital-boost-inner", diskOrbitalBoostInnerArg, 1.0),
+            ("--disk-orbital-boost-outer", diskOrbitalBoostOuterArg, 1.0),
+            ("--disk-radial-drift", diskRadialDriftArg, 0.0),
+            ("--disk-radial-drift-inner", diskRadialDriftInnerArg, 0.0),
+            ("--disk-radial-drift-outer", diskRadialDriftOuterArg, 0.0),
+            ("--disk-atlas-vr-scale", diskAtlasVrScaleArg, 0.0),
+            ("--disk-atlas-vphi-scale", diskAtlasVphiScaleArg, 1.0),
+        ]
+        for (flag, value, expected) in explicitlyNonNeutral
+        where cliArguments.contains(flag) && abs(value - expected) > 1.0e-12 {
+            fail("\(flag) must be \(expected) for mri-shearing-box-data-v1; a local box supplies no global velocity phase")
+        }
+    }
+    let resolvedDiskOrbitalBoostArg = realismProfileID == 7
+        ? 1.0 : diskOrbitalBoostArg
+    let resolvedDiskOrbitalBoostInnerArg = realismProfileID == 7
+        ? 1.0 : diskOrbitalBoostInnerArg
+    let resolvedDiskOrbitalBoostOuterArg = realismProfileID == 7
+        ? 1.0 : diskOrbitalBoostOuterArg
+    let resolvedDiskRadialDriftArg = realismProfileID == 7
+        ? 0.0 : diskRadialDriftArg
+    let resolvedDiskRadialDriftInnerArg = realismProfileID == 7
+        ? 0.0 : diskRadialDriftInnerArg
+    let resolvedDiskRadialDriftOuterArg = realismProfileID == 7
+        ? 0.0 : diskRadialDriftOuterArg
+    let resolvedDiskAtlasVrScaleArg = realismProfileID == 7
+        ? 0.0 : diskAtlasVrScaleArg
+    let resolvedDiskAtlasVphiScaleArg = realismProfileID == 7
+        ? 1.0 : diskAtlasVphiScaleArg
 
     let diskAtlasResource = ParamsBuilderAssets.loadDiskAtlasResource(
         enabled: diskAtlasEnabled,
         path: diskAtlasPathArg,
         widthOverride: diskAtlasWidthArg,
-        heightOverride: diskAtlasHeightArg
+        heightOverride: diskAtlasHeightArg,
+        requireMRIContract: realismProfileID == 7
     )
-    let diskAtlasData = diskAtlasResource.data
+    let diskAtlasStack = ParamsBuilderAssets.loadDiskAtlasStack(
+        path: diskAtlasStackPathArg,
+        expectedWidth: diskAtlasResource.width,
+        expectedHeight: diskAtlasResource.height
+    )
+    let diskAtlasData = ParamsBuilderAssets.interpolatedAtlasData(
+        frames: diskAtlasStack.frames,
+        times: diskAtlasStack.times,
+        time: diskFlowTimeArg
+    ) ?? diskAtlasResource.data
     let diskAtlasWidth = diskAtlasResource.width
     let diskAtlasHeight = diskAtlasResource.height
     let diskAtlasMetaRMin = diskAtlasResource.rNormMin
@@ -521,11 +611,70 @@ enum ParamsBuilder {
     let c: Double = 299_792_458
     let G: Double = 6.67430e-11
     let k: Double = 1.380649e-23
-    let M: Double = 1e35
+    // One authoritative black-hole mass drives spacetime length/time scales,
+    // source thermodynamics, and shutter/worldline conversion.  Keeping a
+    // fixed geometry mass while --bh-mass changed only the visible source made
+    // dimensional spectra and time-dependent camera physics inconsistent.
+    let M: Double = visibleBhMassArg
 
     let rsD = 2.0 * G * M / (c * c)
     let reD = rsD * rcp
     let heD = rsD * diskHFactor
+    let grmhdPhysicalUnits = ParamsBuilderGRMHDUnits.resolve(
+        enabled: diskVolumeGRMHDEnabled,
+        metadataPath: diskMetaPathArg,
+        vol0Path: diskVol0PathResolved,
+        vol1Path: diskVol1PathResolved,
+        vol0Data: diskVolume0Data,
+        vol1Data: diskVolume1Data,
+        r: diskVolumeR,
+        phi: diskVolumePhi,
+        z: diskVolumeZ,
+        blackHoleMassKg: M,
+        gravitationalRadiusM: 0.5 * rsD,
+        rendererSpin: spinArg
+    )
+    if !grmhdUnitsReadbackPath.isEmpty && !grmhdPhysicalUnits.calibrated {
+        fail("--grmhd-units-readback requires strictly calibrated physicalUnitsV1 metadata")
+    }
+    let grmhdPhysicalUnitsMetadataLabel = grmhdPhysicalUnits.metadataSHA256.isEmpty
+        ? "none"
+        : grmhdPhysicalUnits.metadataSHA256
+    var grmhdCovariantTransfer = ParamsBuilderGRMHDUnits.resolveCovariantTransfer(
+        requestedRaw: grmhdCovariantTransferRaw,
+        diskPhysicsModeID: diskPhysicsModeID,
+        diskVolumeFormatArg: diskVolumeFormatArg,
+        metricArg: metricArg,
+        spinArg: spinArg,
+        physicalUnits: grmhdPhysicalUnits,
+        diskGrmhdVelScaleArg: diskGrmhdVelScaleArg,
+        diskGrmhdDensityScaleArg: diskGrmhdDensityScaleArg,
+        diskGrmhdBScaleArg: diskGrmhdBScaleArg,
+        diskGrmhdEmissionScaleArg: diskGrmhdEmissionScaleArg,
+        diskGrmhdAbsorptionScaleArg: diskGrmhdAbsorptionScaleArg,
+        grmhdTransportAlphaScaleArg: grmhdTransportAlphaScaleArg,
+        diskGrmhdDebugID: diskGrmhdDebugID,
+        diskPolarizedRTEnabled: diskPolarizedRTEnabled,
+        visibleModeEnabled: visibleModeEnabled,
+        photosphereRhoThresholdResolved: photosphereRhoThresholdResolved,
+        rayBundleEnabled: rayBundleEnabled,
+        rayBundleActive: rayBundleActive,
+        grmhdBranchIsolationID: grmhdBranchIsolationID,
+        grmhdSmoothWeightModeID: grmhdSmoothWeightModeID,
+        grmhdSmoothEmissionScaleArg: grmhdSmoothEmissionScaleArg,
+        grmhdCloudEmissionScaleArg: grmhdCloudEmissionScaleArg,
+        diskAtlasEnabled: diskAtlasEnabled,
+        diskPrecisionTextureArg: diskPrecisionTextureArg,
+        diskPrecisionCloudsEnabled: diskPrecisionCloudsEnabled,
+        diskCloudCoverageArg: diskCloudCoverageArg,
+        diskCloudOpticalDepthArg: diskCloudOpticalDepthArg,
+        diskCloudPorosityArg: diskCloudPorosityArg,
+        diskCloudShadowStrengthArg: diskCloudShadowStrengthArg,
+        backgroundModeID: backgroundModeID,
+        backgroundStarDensityArg: backgroundStarDensityArg,
+        backgroundStarStrengthArg: backgroundStarStrengthArg,
+        backgroundNebulaStrengthArg: backgroundNebulaStrengthArg
+    )
     // Physical shutter window in diskFlowTime units. The heating-field shear
     // uses phase = diskFlowTime * (r/rs)^-1.5, while the physical Keplerian
     // rate is dphi/dt = (c / (sqrt(2) rs)) * (r/rs)^-1.5, so one flow-time
@@ -561,9 +710,16 @@ enum ParamsBuilder {
     }()
 
     let camPos = SIMD3<Float>(Float(rsD * camXFactor), Float(rsD * camYFactor), Float(rsD * camZFactor))
+    if diskPhysicsModeID == 0 && camPos.z == 0.0 {
+        let observerCylindricalRadius = hypot(Double(camPos.x), Double(camPos.y))
+        if observerCylindricalRadius > diskInnerRadiusCompose &&
+            observerCylindricalRadius < reD {
+            fail("the zero-thickness thin-surface observer lies on the emitting annulus; choose a nonzero --camZ or a finite-thickness source", code: 2)
+        }
+    }
     let z = normalize(camPos)
 
-    let vup = SIMD3<Float>(0, 0, 1)
+    let vup = abs(z.z) > 0.999 ? SIMD3<Float>(0, 1, 0) : SIMD3<Float>(0, 0, 1)
     let planeX0 = normalize(cross(vup, z))
     let planeY0 = normalize(cross(z, planeX0))
     let roll = Float(rollDeg * Double.pi / 180.0)
@@ -571,6 +727,406 @@ enum ParamsBuilder {
     let planeY = normalize(cross(z, planeX))
 
     let d = Float(Double(width) / (2.0 * tan(fovDeg * Double.pi / 360.0)))
+    let observerResolution = ObserverStateFactory.build(
+        metricName: metricName,
+        spin: spinArg,
+        massKg: M,
+        rsMeters: rsD,
+        camPosMeters: camPos,
+        rollDegrees: rollDeg
+    )
+    let observerInsideKerrStationaryLimit: Bool = {
+        let packedSpin = Double(observerResolution.state.scales.y)
+        guard metricName == "kerr", packedSpin != 0.0 else { return false }
+        let r = Double(observerResolution.state.eventBL.y)
+        let theta = Double(observerResolution.state.eventBL.z)
+        let cosTheta = cos(theta)
+        let sigma = r * r + packedSpin * packedSpin * cosTheta * cosTheta
+        guard sigma.isFinite, sigma > 0.0 else { return false }
+        let gtt = -(1.0 - 2.0 * r / sigma)
+        return gtt >= 0.0
+    }()
+    let observerWorldlineResolution = ObserverWorldlineFactory.build(
+        metricName: metricName,
+        spin: spinArg,
+        massKg: M,
+        rsMeters: rsD,
+        camPosMeters: camPos,
+        rollDegrees: rollDeg,
+        imageHeight: height
+    )
+    // Explicit one-shot validation corpus. It neither consumes nor mutates
+    // the requested render camera and is rejected if any V1 worldline option
+    // is present.
+    let ksObserverWorldlineDiagnosticResolution =
+        KSTimelikeWorldlineDiagnosticFactory.build()
+    let observerShutterDurationSeconds = observerWorldlineResolution.map {
+        $0.tauCloseSeconds - $0.tauOpenSeconds
+    } ?? 0.0
+    let observerAcquisitionSpanSeconds = observerWorldlineResolution.map {
+        $0.acquisitionEndSeconds - $0.tauOpenSeconds
+    } ?? 0.0
+    let observerSlowLightReadbackBytes: Int = {
+        guard let worldline = observerWorldlineResolution,
+              !worldline.slowLightReadbackPath.isEmpty else {
+            return 0
+        }
+        let (pixels, pixelOverflow) = width.multipliedReportingOverflow(
+            by: height
+        )
+        let (rays, rayOverflow) = pixels.multipliedReportingOverflow(
+            by: worldline.samplesPerRow
+        )
+        let (bytes, byteOverflow) = rays.multipliedReportingOverflow(
+            by: MemoryLayout<ObserverSlowLightRayRecordV1>.stride
+        )
+        guard !pixelOverflow, !rayOverflow, !byteOverflow,
+              rays > 0, bytes > 0, bytes <= 256 * 1024 * 1024 else {
+            fail("--observer-slow-light-readback exceeds the 256 MiB validation-only bound", code: 2)
+        }
+        return bytes
+    }()
+    grmhdCovariantTransfer = ParamsBuilderGRMHDUnits
+        .restrictCovariantTransferToInstantaneousObserver(
+            grmhdCovariantTransfer,
+            runtimeNativePrimitiveSampling:
+                grmhdPhysicalUnits.runtimeNativePrimitiveSampling,
+            observerWorldlinePresent: observerWorldlineResolution != nil,
+            observerShutterMode:
+                observerWorldlineResolution?.shutterName ?? "instantaneous",
+            observerShutterDurationSeconds: observerShutterDurationSeconds,
+            observerAcquisitionSpanSeconds: observerAcquisitionSpanSeconds,
+            observerRowDelaySeconds:
+                observerWorldlineResolution?.rowDelaySeconds ?? 0.0,
+            motionBlurSamples: motionBlurSamplesArg,
+            shutterFlowTimeSpan: shutterFlowTimeSpan
+        )
+
+    // The Kerr geodesic now carries signed q_t and q_phi in the regular
+    // observer-frequency gauge.  Mode-3 volumetric GRMHD transfer is a
+    // separate limitation in the legacy lane: its Schwarzschild-style
+    // Doppler/gravity proxy is not a covariant photon-fluid contraction for
+    // q_t<=0 rays. RT-COV-1b may cross the stationary limit only after both
+    // the strict source/unit/vector/scalar gate and the instantaneous-observer
+    // gate select FC6. Permit the launch-only diagnostic (it returns before
+    // source transfer), but fail closed for any image that would consume the
+    // legacy proxy.
+    if diskVolumeGRMHDEnabled && !grmhdCovariantTransfer.enabled &&
+        observerInsideKerrStationaryLimit &&
+        !cliArguments.contains("--observer-ray-diagnostics") {
+        fail(
+            "Kerr geodesics support this ergoregion observer, but the current GRMHD "
+            + "volumetric transfer is not a covariant signed-q_t photon-fluid law; "
+            + "move the observer outside the stationary-limit surface or use a "
+            + "validated thin/thick surface source",
+            code: 2
+        )
+    }
+    if observerWorldlineResolution != nil {
+        let slowLightRequested =
+            observerWorldlineResolution?.sourceTimingName == "slow-light"
+        let (pixelCount, pixelOverflow) = width.multipliedReportingOverflow(by: height)
+        let (shutterRayCount, rayOverflow) = pixelCount.multipliedReportingOverflow(
+            by: observerWorldlineResolution?.samplesPerRow ?? 1
+        )
+        if pixelOverflow || rayOverflow || shutterRayCount <= 0 ||
+            UInt64(shutterRayCount) > UInt64(UInt32.max) {
+            fail("--observer-worldline image x shutter sample count exceeds the UInt32 terminal-ledger bound", code: 2)
+        }
+        if diskPhysicsModeID != 0 {
+            fail("--observer-worldline v1 is currently validated only for the thin surface source (disk physics mode 0)", code: 2)
+        }
+        if slowLightRequested && diskAtlasEnabled {
+            fail("--observer-source-timing slow-light admits only the analytic Page-Thorne thin surface; disk atlases are outside OBS-SLOWLIGHT-TIME-1", code: 2)
+        }
+        if slowLightRequested && visibleTeffModelID != 2 {
+            fail("--observer-source-timing slow-light requires --teff-model nt; parametric, thin-disk, slim, and GRMHD-hybrid temperature closures are outside OBS-SLOWLIGHT-TIME-1", code: 2)
+        }
+        if slowLightRequested && diskReturningRadArg != 0.0 {
+            fail("--observer-source-timing slow-light rejects returning radiation until its retarded multi-bounce timing is defined", code: 2)
+        }
+        if let worldline = observerWorldlineResolution {
+            // Worldline diagnostics and renderer products are written at
+            // different phases. Prove that no diagnostic can overwrite the
+            // image, collision stream, or one of their metadata sidecars
+            // before any renderer writer runs. Only artifacts active in the
+            // direct worldline path participate in this proof.
+            var rendererArtifactPaths: [(owner: String, path: String)] = [
+                ("renderer collision output", outPath),
+                ("renderer collision metadata", outPath + ".json"),
+                ("renderer image output", imageOutPath),
+                ("renderer exposure diagnostics", imageOutPath + ".exposure_debug.json"),
+            ]
+            if discardCollisionOutput {
+                rendererArtifactPaths.removeAll {
+                    $0.owner == "renderer collision output"
+                }
+            }
+            var diagnosticArtifactPaths: [(owner: String, path: String)] = []
+            if !worldline.readbackPath.isEmpty {
+                diagnosticArtifactPaths.append((
+                    "--observer-worldline-readback",
+                    worldline.readbackPath
+                ))
+            }
+            if !worldline.radianceOutPath.isEmpty {
+                diagnosticArtifactPaths.append((
+                    "--observer-worldline-radiance-out",
+                    worldline.radianceOutPath
+                ))
+            }
+            if !worldline.slowLightReadbackPath.isEmpty {
+                diagnosticArtifactPaths.append((
+                    "--observer-slow-light-readback",
+                    worldline.slowLightReadbackPath
+                ))
+                diagnosticArtifactPaths.append((
+                    "--observer-slow-light-readback sidecar",
+                    worldline.slowLightReadbackPath + ".json"
+                ))
+            }
+            func fileSystemObjectIdentity(
+                _ attributes: [FileAttributeKey: Any]
+            ) -> String? {
+                guard let system = attributes[.systemNumber] as? NSNumber,
+                      let file = attributes[.systemFileNumber]
+                        as? NSNumber else {
+                    return nil
+                }
+                return "\(system.uint64Value):\(file.uint64Value)"
+            }
+            func validateExistingArtifactEntry(
+                owner: String, path: String
+            ) -> [String] {
+                do {
+                    let attributes = try FileManager.default
+                        .attributesOfItem(atPath: path)
+                    guard let type = attributes[.type]
+                            as? FileAttributeType,
+                          type == .typeRegular else {
+                        fail(
+                            "worldline renderer and diagnostic artifacts must be regular files when they already exist; symbolic links and special files are rejected for \(owner) at \(path)",
+                            code: 2
+                        )
+                    }
+                    var identities = [String]()
+                    if let identity = fileSystemObjectIdentity(attributes) {
+                        identities.append(identity)
+                    }
+                    return identities
+                } catch let error as NSError {
+                    if error.domain == NSCocoaErrorDomain
+                        && (
+                            error.code == NSFileNoSuchFileError
+                            || error.code == NSFileReadNoSuchFileError
+                        ) {
+                        return []
+                    }
+                    fail(
+                        "could not safely inspect \(owner) artifact path \(path): \(error.localizedDescription)",
+                        code: 2
+                    )
+                }
+            }
+            var artifactOwnerByPath = [String: String]()
+            var artifactOwnerByFileIdentity = [String: String]()
+            for artifact in rendererArtifactPaths + diagnosticArtifactPaths {
+                if ObserverArtifactPathIdentity.containsParentTraversal(
+                    artifact.path
+                ) {
+                    fail(
+                        "worldline renderer and diagnostic artifact paths may not contain a '..' component",
+                        code: 2
+                    )
+                }
+                let fileIdentities = validateExistingArtifactEntry(
+                    owner: artifact.owner, path: artifact.path
+                )
+                for fileIdentity in fileIdentities {
+                    if let existing = artifactOwnerByFileIdentity[
+                        fileIdentity
+                    ] {
+                        fail(
+                            "worldline renderer and diagnostic artifacts must not be hard links to the same existing filesystem object; \(existing) and \(artifact.owner) share object \(fileIdentity)",
+                            code: 2
+                        )
+                    }
+                    artifactOwnerByFileIdentity[fileIdentity] =
+                        artifact.owner
+                }
+                let identity = ObserverArtifactPathIdentity.comparisonKey(
+                    artifact.path
+                )
+                if let existing = artifactOwnerByPath[identity] {
+                    fail(
+                        "diagnostic output paths must be distinct from renderer output paths and all active renderer artifacts must be distinct; "
+                        + "\(existing) and \(artifact.owner) alias "
+                        + identity,
+                        code: 2
+                    )
+                }
+                artifactOwnerByPath[identity] = artifact.owner
+            }
+        }
+        if cliArguments.contains("--observer-ray-diagnostics") {
+            fail("--observer-ray-diagnostics is single-event only; use --observer-worldline-readback for a worldline", code: 2)
+        }
+        if rayBundleActive { fail("--observer-worldline does not yet support the ray-bundle path", code: 2) }
+        if taaSamplesArg != 1 { fail("--observer-worldline owns physical shutter sampling; --taa-samples must remain 1", code: 2) }
+        if composeAnalysisMode != 0 { fail("--observer-worldline v1 requires the linear-radiance compose path (analysis mode off)", code: 2) }
+        if visibleModeEnabled { fail("--observer-worldline v1 is not yet validated for the visible collision-field path", code: 2) }
+        if linear32Intermediate || !composeHDRInputPath.isEmpty {
+            fail("--observer-worldline v1 requires direct HDR tracing and cannot use an HDR file intermediate", code: 2)
+        }
+        if realismProfileID != 1 {
+            fail("--observer-worldline v1 requires --realism-profile physical so the shutter retraces one frozen, observer-independent source", code: 2)
+        }
+        if diskPrecisionCloudsEnabled || diskCloudCoverageArg > 0.0 ||
+            diskCloudOpticalDepthArg > 0.0 || diskCloudPorosityArg > 0.0 ||
+            diskCloudShadowStrengthArg > 0.0 {
+            fail("--observer-worldline v1 rejects precision-cloud source transfer because it still consumes per-ray rec.ct", code: 2)
+        }
+        if motionBlurSamplesArg != 1 {
+            fail("--observer-worldline owns shutter quadrature; nested --motion-blur-samples must remain 1", code: 2)
+        }
+        if backgroundModeID != 0 {
+            fail("--observer-worldline v1 requires --background off until the transported observer tetrad is also carried into a physical celestial-sky model", code: 2)
+        }
+        if let worldline = observerWorldlineResolution,
+           presentationModeID == 3 || presentationModeID == 4 || presentationModeID == 5 {
+            let observerDuration = worldline.tauCloseSeconds - worldline.tauOpenSeconds
+            let sensorDuration = Double(visualSettings.cameraShutterSecondsArg)
+            // Camera settings are packed through binary32; accept only the
+            // corresponding representation error, not a physically different
+            // exposure duration.
+            let durationScale = max(max(abs(observerDuration), abs(sensorDuration)), 1.0e-6)
+            if abs(observerDuration - sensorDuration) > 4.0e-7 * durationScale {
+                fail("camera/cinematic output requires --observer-shutter-proper-seconds to equal the camera shutter (\(sensorDuration) s); the current observer duration is \(observerDuration) s", code: 2)
+            }
+        }
+    }
+
+    // KS-GEO-PROD-CAND-1 is intentionally narrower than a source render.  It
+    // exercises the actual per-pixel renderer dispatch, observer launch, DP5
+    // integration and horizon/escape ledger in the past-horizon-regular
+    // outgoing Cartesian KS chart,
+    // but it is not yet allowed to manufacture a disk hit or radiance.  Keep
+    // every source/interpreter ambiguity out of this admission lane.
+    if ksPrimaryCandidateEnabled {
+#if PREVIEW_FAST_MATH
+        fail(
+            "cartesian-ks-candidate requires the safe-precise Release Metal "
+            + "math mode; PreviewRelease fast math is not admitted",
+            code: 2
+        )
+#endif
+        if !(1...16_384).contains(width) ||
+            !(1...16_384).contains(height) {
+            fail(
+                "cartesian-ks-candidate requires width and height in 1...16384 "
+                + "for the bounded UInt32 event-audit counter contract",
+                code: 2
+            )
+        }
+        let (_, candidatePixelCountOverflow) =
+            width.multipliedReportingOverflow(by: height)
+        if candidatePixelCountOverflow {
+            fail(
+                "cartesian-ks-candidate width*height overflowed the host Int",
+                code: 2
+            )
+        }
+        if metricName != "kerr" {
+            fail(
+                "--geodesic-integrator cartesian-ks-candidate requires --metric kerr",
+                code: 2
+            )
+        }
+        if composeAnalysisMode != 73 && composeAnalysisMode != 74 {
+            fail(
+                "cartesian-ks-candidate is source-free and requires "
+                + "--realism-debug ray-terminal or ray-terminal-diagnostics",
+                code: 2
+            )
+        }
+        if presentationModeID != 1 || realismProfileID != 1 {
+            fail(
+                "cartesian-ks-candidate requires --presentation-mode scientific "
+                + "and --realism-profile physical",
+                code: 2
+            )
+        }
+        if diskPhysicsModeID != 0 || visibleModeEnabled ||
+            diskAtlasEnabled || diskVolumeEnabled ||
+            diskReturningRadArg != 0.0 {
+            fail(
+                "cartesian-ks-candidate admits no disk atlas, volume, returning "
+                + "radiation, or visible source; it validates only vacuum terminals",
+                code: 2
+            )
+        }
+        if observerWorldlineResolution != nil ||
+            ksObserverWorldlineDiagnosticResolution != nil {
+            fail(
+                "cartesian-ks-candidate currently admits one exterior observation "
+                + "event only; observer worldlines remain a separate gate",
+                code: 2
+            )
+        }
+        if observerResolution.resolvedName != "static" {
+            fail(
+                "cartesian-ks-candidate currently requires "
+                + "--observer-frame static; moving/ZAMO observer frames "
+                + "remain a separate validation gate",
+                code: 2
+            )
+        }
+        if (observerResolution.state.header.w &
+            ObserverStateFlags.exactAxisLimitPatch) != 0 {
+            fail(
+                "cartesian-ks-candidate currently rejects the BL exact-axis adapter; "
+                + "move the camera off-axis",
+                code: 2
+            )
+        }
+        if rayBundleActive || taaSamplesArg != 1 ||
+            motionBlurSamplesArg != 1 {
+            fail(
+                "cartesian-ks-candidate requires one pinhole ray per pixel "
+                + "(ray bundle, TAA, and motion blur off)",
+                code: 2
+            )
+        }
+        if backgroundModeID != 0 || !composeHDRInputPath.isEmpty {
+            fail(
+                "cartesian-ks-candidate requires --background off and cannot "
+                + "consume an external HDR intermediate",
+                code: 2
+            )
+        }
+        if discardCollisionOutput {
+            fail(
+                "cartesian-ks-candidate requires --debug so CollisionInfo64 "
+                + "terminal and invariant evidence is retained",
+                code: 2
+            )
+        }
+        if kerrTolArg > 1.0e-6 {
+            fail(
+                "cartesian-ks-candidate requires --kerr-tol 1e-6; the "
+                + "near-extremal signed-spin corpus does not close at 1e-5",
+                code: 2
+            )
+        }
+        if cliArguments.contains("--observer-ray-diagnostics") ||
+            cliArguments.contains("--serve") {
+            fail(
+                "cartesian-ks-candidate cannot be combined with observer-ray "
+                + "diagnostics or the preview server",
+                code: 2
+            )
+        }
+    }
 
                 var config = ResolvedRenderConfig()
         config.width = width
@@ -585,10 +1141,12 @@ enum ParamsBuilder {
         config.gpuFullCompose = gpuFullCompose
         config.discardCollisionOutput = discardCollisionOutput
         config.linear32IntermediateRequested = linear32Intermediate
-        config.traceHDRDirectMode = traceHDRDirectMode
+        config.traceHDRDirectMode = observerWorldlineResolution == nil ? traceHDRDirectMode : "on"
         config.downsampleArg = downsampleArg
         config.metricName = metricName
         config.metricArg = metricArg
+        config.geodesicIntegratorName = geodesicIntegratorName
+        config.ksPrimaryCandidateEnabled = ksPrimaryCandidateEnabled
         config.spectralEncoding = spectralEncoding
         config.spectralEncodingID = spectralEncodingID
         config.diskPhysicsModeID = diskPhysicsModeID
@@ -602,12 +1160,14 @@ enum ParamsBuilder {
         config.diskAtlasWrapPhi = diskAtlasWrapPhi
         config.diskAtlasTempScaleArg = diskAtlasTempScaleArg
         config.diskAtlasDensityBlendArg = diskAtlasDensityBlendArg
-        config.diskAtlasVrScaleArg = diskAtlasVrScaleArg
-        config.diskAtlasVphiScaleArg = diskAtlasVphiScaleArg
+        config.diskAtlasVrScaleArg = resolvedDiskAtlasVrScaleArg
+        config.diskAtlasVphiScaleArg = resolvedDiskAtlasVphiScaleArg
         config.diskAtlasRMin = diskAtlasRMin
         config.diskAtlasRMax = diskAtlasRMax
         config.diskAtlasRWarp = effectiveDiskAtlasRWarp
         config.diskAtlasData = diskAtlasData
+        config.diskAtlasStackFrames = diskAtlasStack.frames
+        config.diskAtlasStackTimes = diskAtlasStack.times
         config.diskVolumeEnabled = diskVolumeEnabled
         config.diskSpectralVolumeEnabled = diskSpectralVolumeEnabled
         config.diskVolumeLegacyEnabled = diskVolumeLegacyEnabled
@@ -626,6 +1186,31 @@ enum ParamsBuilder {
         config.diskVolumePathArg = diskVolumeLegacyEnabled ? diskVolumePathArg : ""
         config.diskVol0PathResolved = diskVol0PathResolved
         config.diskVol1PathResolved = diskVol1PathResolved
+        config.grmhdPhysicalUnitsV1 = grmhdPhysicalUnits.payload
+        config.grmhdNativeGridV1 = grmhdPhysicalUnits.nativeGrid
+        config.grmhdRuntimeNativePrimitiveSampling =
+            grmhdPhysicalUnits.runtimeNativePrimitiveSampling
+        config.grmhdPhysicalUnitsCalibrated = grmhdPhysicalUnits.calibrated
+        config.grmhdExactPrimitiveVectors = grmhdPhysicalUnits.exactPrimitiveVectors
+        config.grmhdFinitePositiveThetaeField =
+            grmhdPhysicalUnits.finitePositiveThetaeField
+        config.grmhdThetaeMinimum = grmhdPhysicalUnits.thetaeMinimum
+        config.grmhdThetaeMaximum = grmhdPhysicalUnits.thetaeMaximum
+        config.grmhdPhysicalUnitsSidecarRenderClassification =
+            grmhdPhysicalUnits.sidecarRenderClassification
+        config.grmhdPhysicalUnitsSidecarCalibrationScope =
+            grmhdPhysicalUnits.sidecarCalibrationScope
+        config.grmhdPhysicalUnitsMetadataSHA256 = grmhdPhysicalUnits.metadataSHA256
+        config.grmhdNativeRendererSourceFileCount =
+            grmhdPhysicalUnits.nativeRendererSourceFileCount
+        config.grmhdNativeRendererSourceAggregateSHA256 =
+            grmhdPhysicalUnits.nativeRendererSourceAggregateSHA256
+        config.grmhdPhysicalUnitsStatus = grmhdPhysicalUnits.status
+        config.grmhdAbsoluteFluxClaimAllowed = grmhdPhysicalUnits.absoluteFluxClaimAllowed
+        config.grmhdUnitsReadbackPath = grmhdUnitsReadbackPath
+        config.grmhdCovariantTransferRequested = grmhdCovariantTransfer.requested
+        config.grmhdCovariantTransferEnabled = grmhdCovariantTransfer.enabled
+        config.grmhdCovariantTransferStatus = grmhdCovariantTransfer.status
         config.visibleModeEnabled = visibleModeEnabled
         config.visibleTeffModelName = visibleTeffModelName
         config.visiblePolicyName = visiblePolicyName
@@ -667,6 +1252,8 @@ enum ParamsBuilder {
         config.rayBundleActive = rayBundleActive
         config.rayBundleJacobianActive = rayBundleJacobianActive
         config.traceInFlightOverrideArg = traceInFlightOverrideArg
+        // The versioned worldline schedule is one bounded device-address-space
+        // buffer. It does not constrain tile geometry or constant-buffer size.
         config.tileSize = tileSize
         config.composeLook = composeLook
         config.composeLookID = composeLookID
@@ -751,6 +1338,62 @@ enum ParamsBuilder {
         config.camZFactor = camZFactor
         config.fovDeg = fovDeg
         config.rollDeg = rollDeg
+        config.observerFrameRequested = observerWorldlineResolution?.modeName ?? observerResolution.requestedName
+        config.observerFrameResolved = observerWorldlineResolution?.modeName ?? observerResolution.resolvedName
+        config.observerBoostBase = observerResolution.boostBaseName
+        config.observerBetaR = observerResolution.betaR
+        config.observerBetaTheta = observerResolution.betaTheta
+        config.observerBetaPhi = observerResolution.betaPhi
+        config.observerOrbitStability = observerWorldlineResolution?.stability ?? observerResolution.stability
+        config.observerStateV1 = observerWorldlineResolution?.initialState ?? observerResolution.state
+        if let worldline = observerWorldlineResolution {
+            config.observerWorldlineEnabled = true
+            config.observerWorldlineMode = worldline.modeName
+            config.observerWorldlineAttitude = worldline.attitudeName
+            config.observerShutterMode = worldline.shutterName
+            config.observerSourceTiming = worldline.sourceTimingName
+            config.observerSlowLightPeriodicFixtureEnabled =
+                worldline.slowLightPeriodicFixtureEnabled
+            config.observerTauOpenSeconds = worldline.tauOpenSeconds
+            config.observerTauCloseSeconds = worldline.tauCloseSeconds
+            config.observerAcquisitionEndSeconds = worldline.acquisitionEndSeconds
+            config.observerRollingRowDelaySeconds = worldline.rowDelaySeconds
+            config.observerShutterSamplesPerRow = worldline.samplesPerRow
+            config.observerWorldlineTransportSteps = worldline.transportSteps
+            config.observerWorldlineTransportValidationSteps = worldline.transportValidationSteps
+            config.observerWorldlineTransportRefinementMax = worldline.transportRefinementMax
+            config.observerWorldlineScheduleBytes = worldline.samples.count
+                * MemoryLayout<ObserverWorldlineSampleV1>.stride
+            config.observerWorldlineMaxBatchBytes = config.observerWorldlineScheduleBytes
+            config.observerWorldlineHeaderV1 = worldline.header
+            config.observerWorldlineSamplesV1 = worldline.samples
+            config.observerWorldlineAccelerationsBL = worldline.accelerationsBL
+            config.observerApparentRotationV1 = worldline.apparentRotation
+            config.observerApparentRotationEventsV1 = worldline.apparentRotationEventsForReadback
+            config.observerWorldlineReadbackPath = worldline.readbackPath
+            config.observerWorldlineRadianceOutPath = worldline.radianceOutPath
+            config.observerSlowLightReadbackPath =
+                worldline.slowLightReadbackPath
+            config.observerSlowLightReadbackBytes =
+                observerSlowLightReadbackBytes
+        }
+        if let diagnostic = ksObserverWorldlineDiagnosticResolution {
+            config.ksObserverWorldlineDiagnosticEnabled = true
+            config.ksObserverWorldlineReadbackPath = diagnostic.readbackPath
+            config.ksObserverWorldlineHeaderV2 = diagnostic.header
+            config.ksObserverWorldlineSamplesV2 = diagnostic.samples
+            config.ksObserverWorldlineEvidenceV1 = diagnostic.evidence
+            config.ksObserverWorldlineMaxHamiltonianDrift =
+                diagnostic.maxHamiltonianDrift
+            config.ksObserverWorldlineMaxGramDrift =
+                diagnostic.maxGramDrift
+            config.ksObserverWorldlineMaxOrientationDrift =
+                diagnostic.maxOrientationDrift
+            config.ksObserverWorldlineAcceptedSteps =
+                diagnostic.totalAcceptedSteps
+            config.ksObserverWorldlineRejectedSteps =
+                diagnostic.totalRejectedSteps
+        }
         config.rcp = rcp
         config.diskHFactor = diskHFactor
         config.maxStepsArg = maxStepsArg
@@ -763,13 +1406,13 @@ enum ParamsBuilder {
         config.kerrAzimuthScaleArg = kerrAzimuthScaleArg
         config.kerrImpactScaleArg = kerrImpactScaleArg
         config.diskFlowTimeArg = diskFlowTimeArg
-        config.diskOrbitalBoostArg = diskOrbitalBoostArg
-        config.diskRadialDriftArg = diskRadialDriftArg
+        config.diskOrbitalBoostArg = resolvedDiskOrbitalBoostArg
+        config.diskRadialDriftArg = resolvedDiskRadialDriftArg
         config.diskTurbulenceArg = diskTurbulenceArg
-        config.diskOrbitalBoostInnerArg = diskOrbitalBoostInnerArg
-        config.diskOrbitalBoostOuterArg = diskOrbitalBoostOuterArg
-        config.diskRadialDriftInnerArg = diskRadialDriftInnerArg
-        config.diskRadialDriftOuterArg = diskRadialDriftOuterArg
+        config.diskOrbitalBoostInnerArg = resolvedDiskOrbitalBoostInnerArg
+        config.diskOrbitalBoostOuterArg = resolvedDiskOrbitalBoostOuterArg
+        config.diskRadialDriftInnerArg = resolvedDiskRadialDriftInnerArg
+        config.diskRadialDriftOuterArg = resolvedDiskRadialDriftOuterArg
         config.diskTurbulenceInnerArg = diskTurbulenceInnerArg
         config.diskTurbulenceOuterArg = diskTurbulenceOuterArg
         config.diskFlowStepArg = diskFlowStepArg
@@ -860,17 +1503,18 @@ enum ParamsBuilder {
             kerrImpactScaleArg: kerrImpactScaleArg,
             diskModelResolved: diskModelResolved,
             diskFlowTimeArg: diskFlowTimeArg,
-            diskOrbitalBoostArg: diskOrbitalBoostArg,
-            diskRadialDriftArg: diskRadialDriftArg,
+            diskOrbitalBoostArg: resolvedDiskOrbitalBoostArg,
+            diskRadialDriftArg: resolvedDiskRadialDriftArg,
             diskTurbulenceArg: diskTurbulenceArg,
-            diskOrbitalBoostInnerArg: diskOrbitalBoostInnerArg,
-            diskOrbitalBoostOuterArg: diskOrbitalBoostOuterArg,
-            diskRadialDriftInnerArg: diskRadialDriftInnerArg,
-            diskRadialDriftOuterArg: diskRadialDriftOuterArg,
+            diskOrbitalBoostInnerArg: resolvedDiskOrbitalBoostInnerArg,
+            diskOrbitalBoostOuterArg: resolvedDiskOrbitalBoostOuterArg,
+            diskRadialDriftInnerArg: resolvedDiskRadialDriftInnerArg,
+            diskRadialDriftOuterArg: resolvedDiskRadialDriftOuterArg,
             diskTurbulenceInnerArg: diskTurbulenceInnerArg,
             diskTurbulenceOuterArg: diskTurbulenceOuterArg,
             diskFlowStepArg: diskFlowStepArg,
             diskFlowStepsArg: diskFlowStepsArg,
+            diskPhysicsModeID: diskPhysicsModeID,
             diskPhysicsModeArg: diskPhysicsModeArg,
             diskMdotEddArg: diskMdotEddArg,
             diskRadiativeEfficiencyArg: diskRadiativeEfficiencyArg,
@@ -892,8 +1536,8 @@ enum ParamsBuilder {
             diskAtlasHeight: diskAtlasHeight,
             diskAtlasTempScaleArg: diskAtlasTempScaleArg,
             diskAtlasDensityBlendArg: diskAtlasDensityBlendArg,
-            diskAtlasVrScaleArg: diskAtlasVrScaleArg,
-            diskAtlasVphiScaleArg: diskAtlasVphiScaleArg,
+            diskAtlasVrScaleArg: resolvedDiskAtlasVrScaleArg,
+            diskAtlasVphiScaleArg: resolvedDiskAtlasVphiScaleArg,
             diskAtlasRMin: diskAtlasRMin,
             diskAtlasRMax: diskAtlasRMax,
             diskAtlasRWarp: effectiveDiskAtlasRWarp,
@@ -941,6 +1585,17 @@ enum ParamsBuilder {
             downsampleArg: downsampleArg,
             composeAnalysisMode: composeAnalysisMode
         )
+        config.renderConfigLine += ", observer=(requested=\(observerResolution.requestedName),resolved=\(observerResolution.resolvedName),base=\(observerResolution.boostBaseName),beta_r=\(observerResolution.betaR),beta_theta=\(observerResolution.betaTheta),beta_phi=\(observerResolution.betaPhi),orbit=\(observerResolution.stability),abi=ObserverStateV1)"
+        if let worldline = observerWorldlineResolution {
+            config.renderConfigLine += ", observerWorldline=(mode=\(worldline.modeName),attitude=\(worldline.attitudeName),shutter=\(worldline.shutterName),samplesPerRow=\(worldline.samplesPerRow),events=\(worldline.samples.count),sourceTiming=\(worldline.sourceTimingName),slowLightPeriodicFixture=\(worldline.slowLightPeriodicFixtureEnabled),abi=ObserverWorldlineHeaderV1/buffer6+ObserverWorldlineSampleV1/buffer7)"
+        }
+        if let diagnostic = ksObserverWorldlineDiagnosticResolution {
+            config.renderConfigLine +=
+                ", ksObserverWorldlineDiagnostic=(events=\(diagnostic.samples.count)," +
+                "spins=5,checkpointsPerSpin=3,coordinates=cartesian-ingoing-kerr-schild," +
+                "abi=ObserverWorldlineHeaderKSV2+ObserverWorldlineSampleKSV2," +
+                "traceBinding=none,productionCutover=false)"
+        }
         if diskPhysicsModeID == 3 {
             config.grmhdConfigLine = ParamsBuilderSummary.grmhdConfigLine(
                 diskVol0PathResolved: diskVol0PathResolved,
@@ -957,6 +1612,7 @@ enum ParamsBuilder {
                 diskFaradayConvScaleArg: diskFaradayConvScaleArg,
                 diskGrmhdDebugName: diskGrmhdDebugName
             )
+            config.grmhdConfigLine += ", physicalUnits=(status=\(grmhdPhysicalUnits.status),role=verified-input-scale-bridge-only,sidecarClassification=\(grmhdPhysicalUnits.sidecarRenderClassification),sidecarCalibrationScope=\(grmhdPhysicalUnits.sidecarCalibrationScope),abi=GRMHDPhysicalUnitsV1/96-byte/buffer5,exactPrimitiveVectors=\(grmhdPhysicalUnits.exactPrimitiveVectors),finitePositiveThetaeField=\(grmhdPhysicalUnits.finitePositiveThetaeField),thetaeRange=[\(grmhdPhysicalUnits.thetaeMinimum),\(grmhdPhysicalUnits.thetaeMaximum)],absoluteFluxClaimAllowed=false,metaSHA256=\(grmhdPhysicalUnitsMetadataLabel)), covariantTransfer=(runtimeContract=\(grmhdCovariantTransfer.enabled ? "runtime-gated-rt-cov-1b-candidate-v1" : "not-active"),requested=\(grmhdCovariantTransfer.requested),enabled=\(grmhdCovariantTransfer.enabled),fc6=\(grmhdCovariantTransfer.enabled ? 1 : 0),boundary=zero-incident-radiance,status=\(grmhdCovariantTransfer.status))"
             config.visibleConfigLine = ParamsBuilderSummary.visibleConfigLine(
                 visibleModeEnabled: visibleModeEnabled,
                 visiblePolicyName: visiblePolicyName,
@@ -1019,8 +1675,8 @@ enum ParamsBuilder {
             params.diskPrecisionTexture = Float(diskPrecisionTextureArg)
         }
 
-        // Returning radiation (disk self-irradiation): compute the first-principles
-        // Kerr-geodesic enhancement profile E(r) once per config and pack it as a
+        // Returning radiation (disk self-irradiation): compute the experimental
+        // Kerr-geodesic enhancement profile E(r) once per explicit opt-in and pack it as a
         // 16-sample log-r LUT. Inert (E == 1) when the strength is 0 or the physics
         // mode has its own transfer (GRMHD).
         if let profile = ReturningRadiation.packedProfile(
@@ -1043,9 +1699,15 @@ enum ParamsBuilder {
             let r = profile.result
             let lutText = profile.lut.map { String(format: "%.4f", $0) }.joined(separator: " ")
             ParamsBuilderDiagnostics.emit(lines: [
-                String(format: "returning-radiation: phi=%.2f%% captured=%.2f%% peakE=%.4f (spin=%.3f, first-principles geodesic transfer)",
-                       r.returningFraction * 100, r.capturedFraction * 100, r.peakEnhancement, (metricArg == 0) ? 0.0 : spinArg),
+                String(format: "returning-radiation: paths=%.2f%% incident-power=%.2f%% captured=%.2f%% peakE=%.4f (spin=%.3f, experimental geodesic transfer)",
+                       r.returningFraction * 100, r.returnedIncidentPowerFraction * 100,
+                       r.capturedFraction * 100, profile.lut.max() ?? 1.0, (metricArg == 0) ? 0.0 : spinArg),
                 "returning-radiation E(r) LUT: \(lutText)"
+            ])
+        } else if params.diskReturningRad > 1e-8 && diskPhysicsModeID != 3 {
+            params.diskReturningRad = 0
+            ParamsBuilderDiagnostics.emit(lines: [
+                "warn: returning-radiation LUT rejected by invariant gates; correction disabled for this render"
             ])
         }
 

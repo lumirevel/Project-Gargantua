@@ -64,6 +64,28 @@ def main() -> None:
                 '"--camera-dof-strength"',
             ],
         ),
+        "audit_explicit_effect_rejection": group(
+            "audit_explicit_effect_rejection",
+            "Blackhole/Sources/Params/ParamsBuilderVisual.swift",
+            [
+                "if presentationModeID == 1 || presentationModeID == 4",
+                "let lookIsAuditCompatible = composeLookID == 4 || (presentationModeID == 1 && composeLookID == 7)",
+                '"--look (must be linear/none or the labeled structure diagnostic)"',
+                '"--look (must be linear/none)"',
+                'incompatible.append("--dither (must be 0)")',
+                'incompatible.append("--camera-model (must be legacy/none)")',
+                'incompatible.append("--camera-profile (must be ideal/none)")',
+                'incompatible.append("--camera-profile-json")',
+                'incompatible.append("--camera-psf-sigma")',
+                'incompatible.append("--camera-read-noise")',
+                'incompatible.append("--camera-shot-noise")',
+                'incompatible.append("--camera-flare")',
+                'incompatible.append("--camera-dof-strength")',
+                'incompatible.append("--camera-diffraction")',
+                'incompatible.append("--camera-photon-noise")',
+                "is an audit presentation and rejects non-neutral camera/presentation effects",
+            ],
+        ),
         "analysis_mode_effect_zeroing": group(
             "analysis_mode_effect_zeroing",
             "Blackhole/Sources/Params/ParamsBuilderVisual.swift",
@@ -164,7 +186,7 @@ def main() -> None:
         "groups": groups,
         "scope": [
             "static parser/policy/GUI/Metal gate audit",
-            "proves default and audit routes keep presentation effects off for scientific and camera-raw",
+            "proves default audit routes keep presentation effects off and incompatible explicit effects are rejected for scientific and camera-raw",
             "does not replace pixel-level validators or the camera RAW sidecar validator",
         ],
         "contract_gaps": [

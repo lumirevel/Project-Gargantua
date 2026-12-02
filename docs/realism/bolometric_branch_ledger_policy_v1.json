@@ -1,0 +1,64 @@
+{
+  "schemaVersion": 1,
+  "contractId": "thin-visible-bolometric-branch-ledger-v1",
+  "localFrame": "disk-comoving orthonormal frame",
+  "surfaceConvention": "one disk face per unit comoving proper area and emitter proper time",
+  "quantities": {
+    "F_acc": "W m^-2",
+    "F_body": "W m^-2",
+    "F_skin": "W m^-2",
+    "F_corona": "W m^-2",
+    "F_advected": "W m^-2",
+    "phi_lambda": "m^-1",
+    "F_lambda_branch": "W m^-2 m^-1",
+    "phi_nu": "Hz^-1",
+    "F_nu_branch": "W m^-2 Hz^-1"
+  },
+  "equations": {
+    "cellLedger": "F_acc = F_body + F_skin + F_corona + F_advected",
+    "radiatedFlux": "F_rad = (1 - f_advected) F_acc",
+    "radiativeFractions": "beta_body + beta_skin + beta_corona = 1",
+    "branchFlux": "F_i = beta_i F_rad",
+    "normalizedShape": "integral_0^infinity phi_lambda_i d_lambda = 1",
+    "branchSpectrum": "F_lambda_i = F_i phi_lambda_i",
+    "spectralCoordinateTransform": "F_nu_i = F_lambda_i abs(d_lambda/d_nu) = F_lambda_i lambda^2/c",
+    "frequencyNormalization": "integral_0^infinity phi_nu_i d_nu = 1",
+    "angularClosure": "F_lambda_i = 2 pi integral_0^1 I_lambda_i(mu) mu d_mu",
+    "symmetricTwoFacePower": "dL_lambda_i = 2 F_lambda_i dA_proper"
+  },
+  "currentProfiles": {
+    "canonical-visible-disk-v1": {
+      "realismProfileId": 5,
+      "classification": "non-bolometric visible-band phenomenological surrogate",
+      "absoluteBolometricEnergyClaimAllowed": false,
+      "scientificPromotionAllowed": false,
+      "scientificPresentationAllowedOnlyWhenLabeledSurrogate": true,
+      "cleanScientificReference": "thin-disk-visible-reference"
+    },
+    "cinematic-physical-disk-v1": {
+      "realismProfileId": 6,
+      "classification": "non-bolometric cinematic visible surrogate",
+      "absoluteBolometricEnergyClaimAllowed": false,
+      "scientificPromotionAllowed": false,
+      "scientificPresentationAllowedOnlyWhenLabeledSurrogate": true,
+      "cleanScientificReference": "thin-disk-visible-reference"
+    },
+    "physics-constrained-cinematic-disk-v1": {
+      "realismProfileId": 6,
+      "classification": "non-bolometric physics-informed visible surrogate",
+      "absoluteBolometricEnergyClaimAllowed": false,
+      "scientificPromotionAllowed": false,
+      "scientificPresentationAllowedOnlyWhenLabeledSurrogate": true,
+      "cleanScientificReference": "thin-disk-visible-reference"
+    }
+  },
+  "promotionRequires": [
+    "A source-owned F_acc tied to the selected NT or independently validated accretion solution.",
+    "A declared F_advected supplied by the same local energy equation rather than inferred from visible RGB.",
+    "Physically justified body, skin, and corona fractions with non-negative closure at every source cell.",
+    "Emitted-frame spectral flux densities normalized over the full declared frequency or wavelength domain.",
+    "A flux-normalized angular emission law connecting each branch flux to comoving specific intensity.",
+    "GPU or exported per-cell ledgers and annulus-integrated convergence tests bound to the production product.",
+    "Independent spectral or energy-ledger comparison for the promoted source family."
+  ]
+}

@@ -1,11 +1,33 @@
 
 // (comp_precision_returning_radiation_factor removed: returning radiation is
-// now computed first-principles on the CPU from Kerr null geodesics and enters
+// now computed by the experimental CPU Kerr transfer and enters
 // the disk temperature at the trace choke point — see
 // disk_returning_rad_enhancement in disk_models.metal and
 // ReturningRadiation.swift. An interpreter-side RGB multiplier would now be
 // double counting, and it was exactly the kind of physics-in-the-interpreter
 // the physics contract forbids.)
+
+// Thin-surface trace records encode the invariant comoving emission cosine in
+// the formerly unused padding lane. Other source families keep their existing
+// coordinate-direction fallback until they export a versioned local normal.
+static inline float comp_emitter_limb_mu(const CollisionInfo rec) {
+    float encoded = rec.direct_world.w;
+    if (FC_PHYSICS_MODE == 0u && encoded <= -1.0 && encoded >= -2.0001) {
+        return clamp(-encoded - 1.0, 0.0, 1.0);
+    }
+    float3 d = rec.direct_world.xyz;
+    return abs(d.z) / max(length(d), 1e-30);
+}
+
+static inline bool comp_precision_cloud_euclidean_los_surrogate_enabled(
+    constant ComposeParams& C)
+{
+    // ParamsBuilder assigns analysisMode=2 only for the explicit
+    // --disk-precision-clouds route. Scientific/raw and audit/debug routes do
+    // not admit this compose-time Euclidean LOS reconstruction.
+    return (FC_PHYSICS_MODE == 1u || FC_PHYSICS_MODE == 2u) &&
+           C.analysisMode == 2u;
+}
 
 static inline float3 comp_apply_precision_cloud_to_rgb(float3 rgb,
                                                        const CollisionInfo rec,
@@ -13,6 +35,9 @@ static inline float3 comp_apply_precision_cloud_to_rgb(float3 rgb,
                                                        constant ComposeParams& C,
                                                        float cloudRaw)
 {
+    if (!comp_precision_cloud_euclidean_los_surrogate_enabled(C)) {
+        return rgb;
+    }
     float coverage = clamp(P.diskCloudCoverage, 0.0, 1.0);
     float tau0 = max(P.diskCloudOpticalDepth, 0.0);
     float porosity = clamp(P.diskCloudPorosity, 0.0, 1.0);
@@ -27,9 +52,8 @@ static inline float3 comp_apply_precision_cloud_to_rgb(float3 rgb,
     float baseClump = smoothstep(max(0.0, 1.0 - coverage), 1.0, c);
 
     float3 d = rec.direct_world.xyz;
-    float dNorm = max(length(d), 1e-30);
-    float3 rayDir = d / dNorm;
-    float mu = abs(rayDir.z);
+    float3 rayDir = d / max(length(d), 1e-30);
+    float mu = comp_emitter_limb_mu(rec);
 
     float rEmit = max(rec.v_disk.y, P.rs * 1.0001);
     float halfH = disk_half_thickness_m(rEmit, P);
@@ -175,7 +199,7 @@ static inline bool comp_thin_hybrid_active(constant ComposeParams& C) {
 }
 
 static inline bool comp_thin_realism_debug_active(constant ComposeParams& C) {
-    return (C.analysisMode >= 31u && C.analysisMode <= 42u);
+    return (C.analysisMode >= 31u && C.analysisMode <= 44u);
 }
 
 static inline bool comp_thin_hybrid_debug_active(constant ComposeParams& C) {
@@ -384,10 +408,29 @@ static inline float comp_emit_radius_norm(const CollisionInfo rec, constant Para
     return max(disk_inner_radius_m(P) / max(P.rs, 1e-6), 1.0 + 1e-5);
 }
 
-static inline float comp_emit_phi(const CollisionInfo rec) {
-    if (abs(rec.emit_phi) > 1e-7) return rec.emit_phi;
+static inline float comp_emit_phi_legacy_record(const CollisionInfo rec) {
+    if (isfinite(rec.emit_phi) && abs(rec.emit_phi) > 1e-7) {
+        return atan2(sin(rec.emit_phi), cos(rec.emit_phi));
+    }
     float3 d = rec.direct_world.xyz;
-    return atan2(d.y, d.x);
+    return (all(isfinite(d)) && dot(d.xy, d.xy) > 1e-20)
+        ? atan2(d.y, d.x)
+        : 0.0;
+}
+
+static inline float comp_emit_phi(const CollisionInfo rec) {
+    // FC0 surface tracing always stores the authoritative disk-coordinate
+    // azimuth. In particular, phi == 0 is a valid seam value and must not be
+    // interpreted as a missing field. A non-finite record is neutralized;
+    // substituting the observer-ray direction would make intrinsic source
+    // phase depend on the camera.
+    if (FC_PHYSICS_MODE == 0u) {
+        if (!isfinite(rec.emit_phi)) return 0.0;
+        return atan2(sin(rec.emit_phi), cos(rec.emit_phi));
+    }
+    // Non-FC0 compact/legacy records do not always carry emission position.
+    // Preserve their historical ray-direction fallback outside production FC0.
+    return comp_emit_phi_legacy_record(rec);
 }
 
 static inline float comp_thin_nt_emissivity_norm(float rNorm, constant Params& P) {
@@ -406,14 +449,7 @@ static inline float comp_thin_nt_emissivity_norm(float rNorm, constant Params& P
 }
 
 static inline float comp_thin_outer_flux_taper(float rNorm, constant Params& P) {
-    float rs = max(P.rs, 1e-6);
-    float rInNorm = max(disk_inner_radius_m(P) / rs, 1.0001);
-    float rOutNorm = max(P.re / rs, rInNorm + 1e-4);
-    float u = clamp((rNorm - rInNorm) / max(rOutNorm - rInNorm, 1e-4), 0.0, 1.0);
-    // The geometric disk has a finite outer radius. Treat that boundary as a
-    // smooth thermal truncation so the scientific source does not create a hard
-    // luminous wall at P.re.
-    return 1.0 - smoothstep(0.80, 1.00, u);
+    return disk_thin_outer_flux_taper(rNorm, P);
 }
 
 struct ThinMRIShearingField {
@@ -462,24 +498,21 @@ static inline ThinSpectralHeatingField comp_thin_spectral_heating_field(float rN
     // stochastic heating support without adding another public source model.
     float turbulenceTune = clamp((turbulence - 1.6) / 0.8, -1.0, 1.0);
     float rs = max(P.rs, 1e-6);
-    float camRrs = max(length(P.camPos) / rs, rr + 1.0);
-    float pixelAngle = 1.0 / max(P.d, 1.0);
     float hOverR = clamp((P.he / rs) / max(rr, 1.0), 0.002, 0.080);
-    float projected = clamp(camRrs * pixelAngle / max(rr, 1.0), 0.0, 0.24);
-    // Approximate the source footprint in disk coordinates. This filters only
-    // the stochastic skin emissivity modes; the analytic photosphere is kept
-    // untouched. The floor tracks a fraction of H/R so sub-photospheric structure
-    // is not allowed to masquerade as resolvable radiance.
-    // Photospheric smoothing scale: radiative diffusion through the tau ~ 1
-    // layer thermalizes horizontal structure below roughly one scale height,
-    // so the source filter floor is ~(0.6-1.0) H/r, not several H/r.
-    // Radiation-MHD disk photospheres retain clear surface-brightness
-    // structure down to a few H (Hirose+ 2006, Jiang+ 2013); the previous
-    // 1.65-2.60 H/r sigmas erased everything finer than ~10 H. The projected
-    // pixel-footprint terms are unchanged: structure the camera cannot
-    // resolve still averages away honestly.
-    float sigmaPhiSrc = clamp(max(1.05 * hOverR, 1.20 * projected), 0.0050, 0.120);
-    float sigmaLogSrc = clamp(max(0.62 * hOverR, 0.78 * projected), 0.0040, 0.095);
+    // Intrinsic photospheric filtering is source-owned. Radiative diffusion
+    // through the tau ~ 1 layer suppresses horizontal structure below a
+    // fraction of H, while the fixed floors are the declared high-frequency
+    // cutoff of this phenomenological spectrum. Camera distance, FOV, pixel
+    // width, and ray history must never alter this heating field; unresolved
+    // structure belongs to ray/pixel integration or interpreter mipmapping.
+    constexpr float sourceSigmaPhiFloor = 0.0050;
+    constexpr float sourceSigmaLogFloor = 0.0040;
+    float sigmaPhiSrc = clamp(max(1.05 * hOverR, sourceSigmaPhiFloor),
+                              sourceSigmaPhiFloor,
+                              0.120);
+    float sigmaLogSrc = clamp(max(0.62 * hOverR, sourceSigmaLogFloor),
+                              sourceSigmaLogFloor,
+                              0.095);
     float raw = 0.0;
     float low = 0.0;
     float cloud = 0.0;
@@ -499,8 +532,8 @@ static inline ThinSpectralHeatingField comp_thin_spectral_heating_field(float rN
     // Spectral content: radial wavenumbers are log-uniform from disk-scale
     // waves (kr ~ 0.85) down to the MRI driving scale of a thin disk
     // (kr ~ 170 per ln r, i.e. radial wavelength ~ 2 H for H/r ~ 0.02);
-    // the photospheric/footprint Gaussian below truncates whatever a given
-    // H/r or camera resolution cannot physically support. Shear stretches
+    // the source-owned photospheric Gaussian below truncates whatever a given
+    // H/r and declared spectral cutoff cannot physically support. Shear stretches
     // turbulence azimuthally, so each mode's azimuthal harmonic follows
     // m ~ kr / elongation with elongation ~ 3-11 (lambda_phi/lambda_r),
     // matching the trailing, azimuthally elongated filaments seen in
@@ -523,15 +556,15 @@ static inline ThinSpectralHeatingField comp_thin_spectral_heating_field(float rN
         // density (dk ~ k): per-mode energy ~ E(k)*k ~ k^-2/3, so the
         // per-mode amplitude falls as k^-1/3.
         float amp = pow(max(kMag, 1.0), -0.3333333) * mix(0.72, 1.28, h3);
-        // Outer-scale (driving) cutoff. MRI turbulence in a differentially
-        // rotating disk has no inverse cascade: there is essentially no
-        // surface-brightness power at radial scales larger than the largest
-        // eddies (~ a few H). Without this, the pure k^-1/3 weighting piles the
-        // most amplitude onto the disk-scale kr~1, m=2 mode, which renders as an
-        // unphysical grand-design two-arm spiral. Suppress modes whose radial
-        // wavelength exceeds ~6 H (kr_drive = 2 pi / (6 H/r) per ln r), leaving
-        // the tightly-wound driving-scale-and-smaller filaments that radiation-
-        // MHD photospheres actually show.
+        // Phenomenological outer-scale cutoff.  This surrogate intentionally
+        // emphasizes local MRI-like eddy scales and suppresses an unvalidated
+        // disk-wide kr~1, m=2 grand-design mode that otherwise dominates this
+        // finite procedural basis.  Global stratified MRI calculations can
+        // contain coherent dynamo/large-scale magnetic structure, so this is
+        // not a claim that real disks have zero power above a few H.  It is a
+        // declared source-model choice until a global simulation supplies the
+        // large-scale phase and spectrum.  Modes with radial wavelength above
+        // ~6 H are attenuated by kr_drive = 2 pi / (6 H/r) per ln r.
         float krDrive = 6.2831853 / max(6.0 * hOverR, 0.02);
         float xDrive = abs(kr) / max(krDrive, 1e-6);
         float outerCut = (xDrive * xDrive) / (1.0 + xDrive * xDrive);
@@ -737,15 +770,13 @@ static inline ThinMRIShearingField comp_thin_mri_shearing_field(float rNorm,
     float innerActivity = smoothstep(0.15, 2.2, dr) * (1.0 - smoothstep(46.0, 96.0, rr));
     float innerGain = 0.76 + 0.42 * (1.0 - smoothstep(4.0, 15.0, dr));
 
-    // Low azimuthal-order channels. Their radial winding is set by the local
-    // shear coherence (radialCoherence ~ 1/(H/r)), not fixed constants: a
-    // trailing MRI spiral has a small pitch angle, so a given m-arm wraps many
-    // times per e-fold in a thin disk. The previous fixed 5.2/8.8/14.0 log-r
-    // coefficients gave the m=2 channel a winding of only ~2.6 per e-fold - an
-    // unphysically open grand-design two-arm spiral. Scaling the winding with
-    // radialCoherence (and lifting the higher-m arms) turns those open arms into
-    // the tightly-wound, azimuthally-sheared filaments a thin-disk photosphere
-    // actually shows, matching the physical spectral path.
+    // Low azimuthal-order channels for the labeled surrogate. Their radial
+    // winding follows the chosen local shear coherence rather than fixed
+    // constants. The old coefficients made the finite m=2 basis dominate as a
+    // visually open grand-design arm for which this model has no simulation
+    // evidence. This tighter, higher-m weighting is a renderer prior that
+    // emphasizes locally sheared filaments; it is not a universal prediction
+    // for the low-order spectrum of a global MRI disk.
     float wind = 3.6 * radialCoherence;
     float channel2 = sin(2.0 * shear + 1.55 * wind * logR + 0.24 * sin(0.37 * rr));
     float channel3 = sin(3.0 * (phi - 1.55 * omega * timeRs) + 2.45 * wind * logR + 0.35 * channel2);
@@ -941,6 +972,20 @@ struct ThinSpectralEmission {
     float spiralProxy;
     float clumpProxy;
     float hotCrescentProxy;
+#if defined(BH_INTRINSIC_SOURCE_VALIDATION) && (BH_INTRINSIC_SOURCE_VALIDATION)
+    // Probe-only local diagnostics. They are not stored in a Metal buffer and
+    // therefore do not change any host/GPU ABI or production register pressure.
+    float sourceFBody;
+    float sourceFSkin;
+    float sourceFCorona;
+    float sourceBodyHeat;
+    float sourceScale;
+    float sourceSkinEmitTemp;
+    float sourceSkinNormalization;
+    float sourceSkinDissipationLift;
+    float sourceCoronaEmitTemp;
+    float sourceCoronaNormalization;
+#endif
 };
 
 static inline float3 comp_visible_blackbody_rgb_from_observed_temp(float tObserved,
@@ -995,6 +1040,9 @@ static inline float comp_frequency_shift_from_record(const CollisionInfo rec,
                                                      constant ComposeParams& C)
 {
     if (C.spectralEncoding == 1u) {
+        if (FC_PHYSICS_MODE == 0u && C.realismProfile == 1u) {
+            return rec.v_disk.x;
+        }
         return clamp(rec.v_disk.x, 1e-4, 1e4);
     }
 
@@ -1038,31 +1086,45 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
     e.spiralProxy = 0.0;
     e.clumpProxy = 0.0;
     e.hotCrescentProxy = 0.0;
+#if defined(BH_INTRINSIC_SOURCE_VALIDATION) && (BH_INTRINSIC_SOURCE_VALIDATION)
+    e.sourceFBody = 0.0;
+    e.sourceFSkin = 0.0;
+    e.sourceFCorona = 0.0;
+    e.sourceBodyHeat = 0.0;
+    e.sourceScale = 0.0;
+    e.sourceSkinEmitTemp = 0.0;
+    e.sourceSkinNormalization = 0.0;
+    e.sourceSkinDissipationLift = 0.0;
+    e.sourceCoronaEmitTemp = 0.0;
+    e.sourceCoronaNormalization = 0.0;
+#endif
     float fColUsed = 1.0;
     float atlasTempRatio = 1.0;
     bool thinVisibleReference = false;
     if ((comp_thin_physical_active(C) || comp_thin_hybrid_debug_active(C)) && FC_PHYSICS_MODE == 0u) {
         float rNorm = comp_emit_radius_norm(rec, P);
         float fCol = (C.realismProfile >= 2u || comp_thin_hybrid_debug_active(C)) ? max(P.diskColorFactor, 1.24) : max(P.diskColorFactor, 1.0);
-        float fluxTaper = comp_thin_outer_flux_taper(rNorm, P);
-        float teff = thin_teff(rNorm, P);
-        if ((P.visibleTeffModel == 3u || P.visibleTeffModel == 4u)) {
-            thinVisibleReference = true;
-            // Thin visible reference mode: use the NT-like flux shape normalized
-            // by user-facing T0/r0 instead of mdot/geometry units. Ray-disk
-            // intersection, Kerr g-factor, and blackbody transport remain shared
-            // with the strict thin path; only the local photosphere temperature
-            // calibration is switched to an explicit visible reference model.
-            teff = disk_visible_teff(rNorm * max(P.rs, 1e-6), P);
+        thinVisibleReference = (P.visibleTeffModel == 3u || P.visibleTeffModel == 4u);
+        // CollisionInfo.T is the source layer's authoritative T_eff before
+        // color correction. Compose may transform that spectrum to the
+        // observer/camera, but it must not recompute a different accretion flux
+        // or apply the finite outer taper a second time.
+        float analyticTeff = disk_thin_surface_teff(rNorm * max(P.rs, 1e-6), P);
+        float sourceTeff = max(rec.T, 0.0);
+        if (thinVisibleReference && P.diskAtlasMode != 0u) {
+            atlasTempRatio = comp_atlas_temperature_ratio(rec.T, analyticTeff, P);
+            // Profiles 5/6 keep the analytic photosphere and use atlas activity
+            // only as an additive skin. Profile 7 is the data-only MRI route,
+            // so its atlas temperature is the actual source T_eff.
+            if (C.realismProfile != 7u) sourceTeff = analyticTeff;
         }
-        float ntT = teff * pow(max(fluxTaper, 0.0), 0.25) * fCol;
-        if (ntT > 1.0 && isfinite(ntT)) {
-            atlasTempRatio = comp_atlas_temperature_ratio(rec.T, ntT / max(fCol, 1.0), P);
+        float sourceTcol = sourceTeff * fCol;
+        if (sourceTcol > 1.0 && isfinite(sourceTcol)) {
             // In thin-visible-reference + GRMHD atlas mode, the analytic
             // photosphere remains the body. The atlas is allowed to add a
             // positive hot-skin source below, but it must not lower/carve the
             // photospheric temperature and recreate contour-like dark grooves.
-            e.tEmit = (thinVisibleReference && P.diskAtlasMode != 0u) ? ntT : (ntT * atlasTempRatio);
+            e.tEmit = sourceTcol;
             fColUsed = fCol;
         }
     }
@@ -1078,10 +1140,13 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
     }
 
     e.rgb = comp_visible_blackbody_rgb_from_observed_temp(e.tObserved, e.colorDilution, C);
-    float3 dWorld = rec.direct_world.xyz;
-    float mu = abs(dWorld.z) / max(length(dWorld), 1e-30);
+    float mu = comp_emitter_limb_mu(rec);
     e.rgb *= comp_limb_factor(mu, P);
     e.bodyRgb = e.rgb;
+    if (thinVisibleReference && C.realismProfile == 7u) {
+        e.atlasActivity = clamp(rec.noise, 0.0, 1.0);
+        e.temperatureProxy = clamp((atlasTempRatio - 0.65) / (1.80 - 0.65), 0.0, 1.0);
+    }
     if (thinVisibleReference && (C.realismProfile == 5u || C.realismProfile == 6u)) {
         float rNorm = comp_emit_radius_norm(rec, P);
         float rs = max(P.rs, 1e-6);
@@ -1089,8 +1154,10 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
         float rOutNorm = max(P.re / rs, rInNorm + 1e-4);
         float uOuter = clamp((rNorm - rInNorm) / max(rOutNorm - rInNorm, 1e-4), 0.0, 1.0);
         float phi = comp_emit_phi(rec);
-        float bodyLum0 = dot(max(e.bodyRgb, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
-        bool validDiskSource = rNorm > rInNorm && rNorm < rOutNorm && bodyLum0 > 1e-30;
+        float3 bodyEmitRgb = comp_visible_blackbody_rgb_from_observed_temp(e.tEmit, e.colorDilution, C)
+                           * comp_limb_factor(mu, P);
+        float bodyEmitLum0 = dot(max(bodyEmitRgb, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
+        bool validDiskSource = rNorm > rInNorm && rNorm < rOutNorm && bodyEmitLum0 > 1e-30;
 
         // Plausible-disk-v1 in the thin reference path:
         // keep the analytic photosphere as the luminous energy backbone, then
@@ -1117,18 +1184,11 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
             float pcdLogR = log(max(rRatio, 1.0001));
             float pcdOmega = max(P.diskOrbitalBoost, 0.05) * pow(max(rNorm, 1.0), -1.5);
             float pcdPhase = 6.28318530718 * fract(P.pcdSourceA.w * 0.013579 + 0.173);
-            float pathRsLocal = abs(rec.ct) / max(P.rs, 1e-6);
-            // Higher-order lensed images should preserve the analytic body but
-            // average unresolved skin heating. Otherwise the same source
-            // fluctuation is stretched into contour-like caustic strokes.
-            float unresolvedAverage = mix(1.0, 0.36, smoothstep(42.0, 118.0, pathRsLocal));
-            float gBoost = smoothstep(0.85, 1.65, e.g);
             float innerWeight = exp(-pow(max((rNorm - rInNorm) / 3.2, 0.0), 0.82));
-            // Energy-budgeted canonical source: redistribute the same local disk
-            // flux into a photospheric body, positive hot skin, and weak corona.
-            // This avoids reintroducing a global smooth floor while preventing the
-            // skin branch from merely adding texture on top of a saturated body.
-            float3 bodyShape = e.bodyRgb / max(bodyLum0, 1e-30);
+            // Comoving visible-band branch proxy, not a bolometric energy
+            // ledger. Branch normalizations below are fixed from emitted-frame
+            // spectra before g is applied. They must still not be reported as
+            // conserved accretion power without an explicit F_acc budget.
 
             // Shutter-time temporal integration. Geodesics, the stationary flow
             // field, the g-factor, and the analytic photosphere are
@@ -1154,25 +1214,27 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
             float spiralProxyAcc = 0.0;
             float clumpProxyAcc = 0.0;
             float hotCrescentProxyAcc = 0.0;
-
-            // Slow light: the photons arriving now left the disk one
-            // light-travel time ago, and that time differs across the image
-            // (rs/c is ~0.5 s for the geometry-default hole, path-length
-            // spreads are tens of rs, the ISCO period is ~23 s - the same
-            // order). Offsetting the emission time by the per-hit path time
-            // |ct|/c (one flow-time unit = sqrt(2) rs / c) replaces the
-            // fast-light approximation for the time-dependent source: the
-            // higher-order lensed images now show the turbulent pattern as it
-            // was when their longer paths left the disk - the photon-ring
-            // time echo. The constant camera-distance part is a harmless
-            // common-mode phase.
-            float lightTravelOffset = -abs(rec.ct) / (1.4142135624 * max(P.rs, 1e-6));
+#if defined(BH_INTRINSIC_SOURCE_VALIDATION) && (BH_INTRINSIC_SOURCE_VALIDATION)
+            float sourceFBodyAcc = 0.0;
+            float sourceFSkinAcc = 0.0;
+            float sourceFCoronaAcc = 0.0;
+            float sourceBodyHeatAcc = 0.0;
+            float sourceScaleAcc = 0.0;
+            float sourceSkinEmitTempAcc = 0.0;
+            float sourceSkinNormalizationAcc = 0.0;
+            float sourceSkinDissipationLiftAcc = 0.0;
+            float sourceCoronaEmitTempAcc = 0.0;
+            float sourceCoronaNormalizationAcc = 0.0;
+#endif
 
             for (uint mb = 0u; mb < mbSamples; ++mb) {
-                float flowOffset = lightTravelOffset
-                    + ((mbSamples > 1u)
-                        ? mbSpan * ((float(mb) + 0.5) * invSamples - 0.5)
-                        : 0.0);
+                // Fast-light source contract: unvalidated per-ray path time
+                // must not alter intrinsic heating or branch fractions. The
+                // optional source-owned exposure average advances only the
+                // declared disk flow time.
+                float flowOffset = (mbSamples > 1u)
+                    ? mbSpan * ((float(mb) + 0.5) * invSamples - 0.5)
+                    : 0.0;
                 ThinSpectralHeatingField heat = comp_thin_spectral_heating_field(rNorm, rInNorm, phi, flowOffset, P);
                 float pcdSpiral = clamp(pcdSpiralAmp
                                       * comp_periodic01(cos(phi - pcdOmega * (P.diskFlowTime + flowOffset) - pcdSpiralPitch * pcdLogR + pcdPhase))
@@ -1190,8 +1252,7 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
                 float filamentSupport = smoothstep(0.22, 0.86, max(heat.cloud, heat.filament));
                 float activity = clamp(activityIntermittent
                                      * (0.72 + 0.28 * filamentSupport)
-                                     * radialGate
-                                     * unresolvedAverage, 0.0, 1.0);
+                                     * radialGate, 0.0, 1.0);
                 if (pcdMode) {
                     activity = clamp(pcdStructureScale
                                    * (0.42 * activity
@@ -1200,6 +1261,11 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
                                     + 0.10 * heat.filament)
                                    * radialGate, 0.0, 1.0);
                 }
+                // Intrinsic hot support is defined only in disk coordinates.
+                // Relativistic approaching/receding contrast is applied once by
+                // the downstream redshift transform, never fed back into source state.
+                pcdHot = clamp(pcdHotCrescent * innerWeight * radialGate
+                             * smoothstep(0.32, 0.82, max(heat.activity, heat.filament)), 0.0, 1.0);
                 float pcdPositiveHeatingLift = 1.0;
                 if (pcdMode) {
                     // Profile 6 is a physics-constrained surrogate, not a material
@@ -1217,7 +1283,6 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
 
                 float bodyHeat = 1.0 + clamp((0.010 + 0.018 * turbulence) * heat.low, 0.0, 0.055);
 
-                pcdHot = clamp(pcdHotCrescent * innerWeight * radialGate * smoothstep(1.0, 1.55, e.g), 0.0, 1.0);
                 float fCorona = radialGate
                                * innerWeight
                                * (0.024 + 0.045 * heat.cloud + 0.024 * heat.filament)
@@ -1229,16 +1294,14 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
                 fCorona = clamp(fCorona, 0.0, 0.045);
 
                 float fSkin = radialGate
-                            * unresolvedAverage
                             * (0.004
                              + 0.520 * activity
                              + 0.060 * heat.cloud * activity
                              + 0.320 * heat.filament * smoothstep(0.06, 0.46, activity))
-                            * (1.0 + 0.18 * turbulenceTune)
-                            * (0.82 + 0.18 * gBoost);
+                            * (1.0 + 0.18 * turbulenceTune);
                 if (pcdMode) {
                     fSkin *= 1.0 + 0.85 * activity + 0.35 * pcdSpiral + 0.25 * pcdClump + 0.20 * pcdHot;
-                    fSkin += radialGate * unresolvedAverage
+                    fSkin += radialGate
                            * (0.040 * activity
                             + 0.020 * pcdSpiral
                             + 0.032 * pcdClump
@@ -1252,29 +1315,24 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
                 fCorona /= fNorm;
 
                 float sourceScale = pcdMode ? (pcdEmissivityScale * max(pcdDensity, 0.05 * radialGate) * pcdPositiveHeatingLift) : 1.0;
-                bodyAcc += bodyShape * bodyLum0 * bodyHeat * sourceScale * fBody;
+                bodyAcc += e.bodyRgb * bodyHeat * sourceScale * fBody;
 
-                float skinObservedTemp = e.tObserved * (1.58
-                                                     + (1.94 + 0.12 * turbulenceTune) * activity
-                                                     + 0.34 * heat.filament
-                                                     + 0.10 * gBoost);
-                float3 skinShape = comp_visible_blackbody_rgb_from_observed_temp(skinObservedTemp, e.colorDilution, C)
-                                 * comp_limb_factor(mu, P);
-                float skinLum = dot(max(skinShape, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
-                skinShape /= max(skinLum, 1e-30);
-                // The branch split is an energy-budget proxy, but the sensor sees a
-                // visible band. A hotter skin should therefore change not only hue
-                // but also visible-band radiance efficiency. Keep this bounded so a
-                // high-temperature filament cannot become a new white membrane.
-                float skinVisibleGain = clamp(pow(max(skinLum / max(bodyLum0, 1e-30), 1e-6), 0.16),
-                                              0.86,
-                                              1.18);
+                float skinTemperatureRatio = 1.58
+                                           + (1.94 + 0.12 * turbulenceTune) * activity
+                                           + 0.34 * heat.filament;
+                float skinEmitTemp = e.tEmit * skinTemperatureRatio;
+                float skinObservedTemp = skinEmitTemp * e.g;
+                float3 skinEmitSpectrum = comp_visible_blackbody_rgb_from_observed_temp(skinEmitTemp, e.colorDilution, C)
+                                        * comp_limb_factor(mu, P);
+                float3 skinObservedSpectrum = comp_visible_blackbody_rgb_from_observed_temp(skinObservedTemp, e.colorDilution, C)
+                                            * comp_limb_factor(mu, P);
+                float skinEmitLum = dot(max(skinEmitSpectrum, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
+                float skinSourceNormalization = bodyEmitLum0 / max(skinEmitLum, 1e-30);
                 // Local magnetic/reconnection heating can raise the visible skin
                 // above a pure photospheric flux split. Keep it bounded and driven
                 // by positive disk-coordinate activity so it reads as self-emissive
                 // hot plasma, not subtractive surface texture.
                 float skinDissipationLift = 1.0 + clamp(radialGate
-                                                      * unresolvedAverage
                                                       * (0.56 * activity
                                                        + 0.04 * heat.cloud
                                                        + 0.56 * heat.filament),
@@ -1289,11 +1347,32 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
                                                      0.0,
                                                      1.20);
                 }
-                skinAcc += skinShape * bodyLum0 * bodyHeat * sourceScale * fSkin * skinDissipationLift * skinVisibleGain;
-                float3 coronaShape = normalize(float3(0.74, 0.90, 1.16));
-                float coronaShapeLum = dot(coronaShape, float3(0.2126, 0.7152, 0.0722));
-                coronaShape /= max(coronaShapeLum, 1.0e-6);
-                coronaAcc += coronaShape * bodyLum0 * bodyHeat * sourceScale * fCorona * (0.85 + 0.15 * innerWeight);
+                skinAcc += skinObservedSpectrum * skinSourceNormalization
+                         * bodyHeat * sourceScale * fSkin * skinDissipationLift;
+
+                float coronaEmitTemp = e.tEmit * (3.8 + 1.2 * innerWeight);
+                float coronaObservedTemp = coronaEmitTemp * e.g;
+                float3 coronaEmitSpectrum = comp_visible_blackbody_rgb_from_observed_temp(coronaEmitTemp, e.colorDilution, C)
+                                          * comp_limb_factor(mu, P);
+                float3 coronaObservedSpectrum = comp_visible_blackbody_rgb_from_observed_temp(coronaObservedTemp, e.colorDilution, C)
+                                              * comp_limb_factor(mu, P);
+                float coronaEmitLum = dot(max(coronaEmitSpectrum, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
+                float coronaSourceNormalization = bodyEmitLum0 / max(coronaEmitLum, 1e-30);
+                coronaAcc += coronaObservedSpectrum * coronaSourceNormalization
+                           * bodyHeat * sourceScale * fCorona * (0.85 + 0.15 * innerWeight);
+
+#if defined(BH_INTRINSIC_SOURCE_VALIDATION) && (BH_INTRINSIC_SOURCE_VALIDATION)
+                sourceFBodyAcc += fBody;
+                sourceFSkinAcc += fSkin;
+                sourceFCoronaAcc += fCorona;
+                sourceBodyHeatAcc += bodyHeat;
+                sourceScaleAcc += sourceScale;
+                sourceSkinEmitTempAcc += skinEmitTemp;
+                sourceSkinNormalizationAcc += skinSourceNormalization;
+                sourceSkinDissipationLiftAcc += skinDissipationLift;
+                sourceCoronaEmitTempAcc += coronaEmitTemp;
+                sourceCoronaNormalizationAcc += coronaSourceNormalization;
+#endif
 
                 activityAcc += activity;
                 if (pcdMode) {
@@ -1326,6 +1405,18 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
             e.skinRatio = lumSkin / lumTotal;
             e.coronaRatio = lumCorona / lumTotal;
             e.atlasActivity = max(e.atlasActivity, activityAcc * invSamples);
+#if defined(BH_INTRINSIC_SOURCE_VALIDATION) && (BH_INTRINSIC_SOURCE_VALIDATION)
+            e.sourceFBody = sourceFBodyAcc * invSamples;
+            e.sourceFSkin = sourceFSkinAcc * invSamples;
+            e.sourceFCorona = sourceFCoronaAcc * invSamples;
+            e.sourceBodyHeat = sourceBodyHeatAcc * invSamples;
+            e.sourceScale = sourceScaleAcc * invSamples;
+            e.sourceSkinEmitTemp = sourceSkinEmitTempAcc * invSamples;
+            e.sourceSkinNormalization = sourceSkinNormalizationAcc * invSamples;
+            e.sourceSkinDissipationLift = sourceSkinDissipationLiftAcc * invSamples;
+            e.sourceCoronaEmitTemp = sourceCoronaEmitTempAcc * invSamples;
+            e.sourceCoronaNormalization = sourceCoronaNormalizationAcc * invSamples;
+#endif
             if (pcdMode) {
                 e.densityProxy = pcdDensity;
                 e.temperatureProxy = clamp((log(max(e.tObserved, 1.0)) * 0.4342944819032518 - 3.0) / max(7.2 - 3.0, 1e-6), 0.0, 1.0);
@@ -1339,7 +1430,15 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
             }
         }
     }
-    if (thinVisibleReference && P.diskAtlasMode != 0u && P.diskAtlasDensityBlend > 1e-5) {
+    // Profile 7 is the MRI data-only route: the atlas temperature has already
+    // become the authoritative source T_eff above.  Reusing the same atlas
+    // activity as an additive phenomenological skin would count the source
+    // twice and exaggerate sheared filaments into apparent global spirals.
+    // Profiles 5/6 retain their existing positive hot-skin prescription.
+    if (thinVisibleReference
+        && C.realismProfile != 7u
+        && P.diskAtlasMode != 0u
+        && P.diskAtlasDensityBlend > 1e-5) {
         float rNorm = comp_emit_radius_norm(rec, P);
         float rs = max(P.rs, 1e-6);
         float rInNorm = max(disk_inner_radius_m(P) / rs, 1.0001);
@@ -1355,21 +1454,11 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
         float tempActivity = smoothstep(1.03, 1.22, atlasTempRatio)
                            * smoothstep(0.05, 0.55, atlasActivity);
         float activity = clamp(0.86 * atlasActivity + 0.14 * tempActivity, 0.0, 1.0);
-        float gBoost = smoothstep(0.85, 1.65, e.g);
-        float pathRsLocal = abs(rec.ct) / max(P.rs, 1e-6);
-        float unresolvedHighOrder = smoothstep(54.0, 132.0, pathRsLocal);
-        // Higher-order images near the critical curve retain the smooth
-        // photospheric body, but sub-pixel hot-skin fluctuations should average
-        // out. Otherwise a physically small heating field turns into artificial
-        // contour rings.
-        float skinVisibility = mix(1.0, 0.055, unresolvedHighOrder);
         float skinGain = clamp(P.diskAtlasDensityBlend, 0.0, 1.0)
                        * radialGate
                        * activity
-                       * (0.065 + 0.460 * activity)
-                       * (0.82 + 0.18 * gBoost)
-                       * skinVisibility;
-        float skinObservedTemp = e.tObserved * (1.13 + 0.82 * activity + 0.08 * gBoost);
+                       * (0.065 + 0.460 * activity);
+        float skinObservedTemp = e.tObserved * (1.13 + 0.82 * activity);
         e.skinRgb += comp_visible_blackbody_rgb_from_observed_temp(skinObservedTemp, e.colorDilution, C)
                    * comp_limb_factor(mu, P)
                    * skinGain;
@@ -1419,15 +1508,12 @@ static inline ThinHybridRealismSample comp_thin_hybrid_sample(const CollisionInf
 
     float tempShift = micro.tempShift;
     float fCol = (C.realismProfile >= 2u || comp_thin_hybrid_debug_active(C)) ? max(P.diskColorFactor, 1.24) : max(P.diskColorFactor, 1.0);
-    float fluxTaper = comp_thin_outer_flux_taper(s.rNorm, P);
-    float baseTeff = (((P.visibleTeffModel == 3u || P.visibleTeffModel == 4u)) ? disk_visible_teff(s.rNorm * max(P.rs, 1e-6), P) : thin_teff(s.rNorm, P))
-                   * pow(max(fluxTaper, 0.0), 0.25);
-    float atlasTemp = comp_atlas_temperature_ratio(rec.T, baseTeff, P);
-    s.observedTemp = max(baseTeff * atlasTemp * fCol * s.g * tempShift, 1.0);
+    float baseTeff = max(rec.T, 0.0);
+    float sourceColorTemp = max(baseTeff * fCol * tempShift, 1.0);
+    s.observedTemp = max(sourceColorTemp * s.g, 1.0);
     float colorDilution = 1.0 / pow(fCol, 4.0);
 
-    float3 d = rec.direct_world.xyz;
-    float mu = abs(d.z) / max(length(d), 1e-30);
+    float mu = comp_emitter_limb_mu(rec);
     float3 rgb = comp_visible_blackbody_rgb_from_observed_temp(s.observedTemp, colorDilution, C);
     rgb *= comp_limb_factor(mu, P);
 
@@ -1486,9 +1572,6 @@ static inline ThinHybridRealismSample comp_thin_hybrid_sample(const CollisionInf
         float atlasActivity = smoothstep(0.54, 0.92, cloudNorm);
         float proceduralActivity = clamp(0.78 * heat.activity + 0.22 * heat.filament, 0.0, 1.0);
         float activity = clamp(mix(proceduralActivity, max(0.18 * proceduralActivity, atlasActivity), atlasBlend), 0.0, 1.0);
-        float pathRsLocal = abs(rec.ct) / max(P.rs, 1e-6);
-        float unresolvedAverage = mix(1.0, 0.22, smoothstep(72.0, 150.0, pathRsLocal));
-        activity *= unresolvedAverage;
         bodyHeat *= exp(clamp(0.11 * atlasBlend * (cloudNorm - 0.5), -0.045, 0.075));
         float innerActive = smoothstep(0.20, 2.20, max(s.rNorm - rInNorm, 0.0))
                           * (1.0 - smoothstep(0.66, 0.98, uOuter));
@@ -1508,43 +1591,39 @@ static inline ThinHybridRealismSample comp_thin_hybrid_sample(const CollisionInf
         fSkin /= norm;
         fCorona /= norm;
 
-        float baseLum0 = dot(max(rgb, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
+        float3 bodyEmitSpectrum = comp_visible_blackbody_rgb_from_observed_temp(sourceColorTemp, colorDilution, C)
+                                * comp_limb_factor(mu, P);
+        float bodyEmitLum0 = dot(max(bodyEmitSpectrum, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
         float localDissipationLift = 1.0 + clamp((0.52 + 0.45 * turbulence) * activity * innerActive
                                                + (0.44 * heat.cloud + 0.34 * heat.filament) * innerActive, 0.0, 1.70);
-        float baseLum = baseLum0 * bodyHeat * 1.08 * localDissipationLift;
-        float3 bodyShape = rgb / max(baseLum0, 1.0e-30);
+        float sourceAmplitude = bodyHeat * 1.08 * localDissipationLift;
 
         float hSkin = mix(1.32, 2.95, clamp(0.24 + 0.48 * activity + 0.28 * heat.cloud, 0.0, 1.0));
-        float3 skinBB = comp_visible_blackbody_rgb_from_observed_temp(s.observedTemp * hSkin, colorDilution, C)
-                      * comp_limb_factor(mu, P);
-        float skinLum = dot(max(skinBB, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
-        float3 skinShape = skinBB / max(skinLum, 1.0e-30);
+        float skinEmitTemp = sourceColorTemp * hSkin;
+        float3 skinEmitSpectrum = comp_visible_blackbody_rgb_from_observed_temp(skinEmitTemp, colorDilution, C)
+                                * comp_limb_factor(mu, P);
+        float3 skinObservedSpectrum = comp_visible_blackbody_rgb_from_observed_temp(skinEmitTemp * s.g, colorDilution, C)
+                                    * comp_limb_factor(mu, P);
+        float skinEmitLum = dot(max(skinEmitSpectrum, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
+        float skinSourceNormalization = bodyEmitLum0 / max(skinEmitLum, 1.0e-30);
 
-        float3 coronaShape = normalize(float3(0.74, 0.90, 1.16));
-        float coronaShapeLum = dot(coronaShape, float3(0.2126, 0.7152, 0.0722));
-        coronaShape /= max(coronaShapeLum, 1.0e-6);
+        float coronaEmitTemp = sourceColorTemp * (3.8 + 1.2 * s.innerWeight);
+        float3 coronaEmitSpectrum = comp_visible_blackbody_rgb_from_observed_temp(coronaEmitTemp, colorDilution, C)
+                                  * comp_limb_factor(mu, P);
+        float3 coronaObservedSpectrum = comp_visible_blackbody_rgb_from_observed_temp(coronaEmitTemp * s.g, colorDilution, C)
+                                      * comp_limb_factor(mu, P);
+        float coronaEmitLum = dot(max(coronaEmitSpectrum, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
+        float coronaSourceNormalization = bodyEmitLum0 / max(coronaEmitLum, 1.0e-30);
 
         float sourceGate = s.outerFade;
-        s.photosphere = bodyShape * baseLum * fBody * sourceGate;
-        s.atmosphere = skinShape * baseLum * fSkin * sourceGate;
-        s.corona = coronaShape * baseLum * fCorona * sourceGate;
+        s.photosphere = rgb * sourceAmplitude * fBody * sourceGate;
+        s.atmosphere = skinObservedSpectrum * skinSourceNormalization * sourceAmplitude * fSkin * sourceGate;
+        s.corona = coronaObservedSpectrum * coronaSourceNormalization * sourceAmplitude * fCorona * sourceGate;
         s.opticalDepth = fSkin;
         s.density = fBody;
         s.radialTau = fCorona;
         s.perturb = clamp(max(activity, heat.cloud), 0.0, 1.0);
     }
-
-    // Eye/observational presentation only: very long optical paths are usually
-    // higher-order disk images near the critical curve. At single-ray sampling
-    // they alias into dotted guide-line-like rings, so attenuate them as
-    // unresolved sub-pixel energy. Strict scientific/debug paths and the
-    // physical-flow photosphere model remain intact.
-    float pathRs = abs(rec.ct) / max(P.rs, 1e-6);
-    float highOrder = smoothstep(72.0, 150.0, pathRs);
-    float highOrderVisibility = (C.realismProfile == 4u) ? 1.0 : mix(1.0, 0.28, highOrder);
-    s.photosphere *= highOrderVisibility;
-    s.atmosphere *= highOrderVisibility;
-    s.corona *= highOrderVisibility;
 
     float selfShadow = (C.realismProfile == 5u) ? 1.0 : mix(1.0, 0.86, smoothstep(0.72, 1.25, tau) * (0.35 + 0.65 * s.innerWeight));
     float bodyTrans = (C.realismProfile == 5u) ? 1.0 : trans;
@@ -1557,6 +1636,64 @@ static inline float3 comp_debug_ramp(float t) {
     return clamp(float3(1.65 * t - 0.20,
                         1.35 - abs(2.35 * t - 1.05),
                         1.30 * (1.0 - t) + 0.18 * t), 0.0, 1.0);
+}
+
+static inline float3 comp_ray_terminal_raw(const CollisionInfo rec) {
+    return float3(float(rec.terminalStatus));
+}
+
+static inline float3 comp_ray_terminal_diagnostics_raw(const CollisionInfo rec) {
+    return float3(rec.emit_r_norm, rec.emit_phi, rec.emit_z_norm);
+}
+
+static inline bool comp_ray_terminal_analysis_active(constant ComposeParams& C) {
+    return C.analysisMode == 73u || C.analysisMode == 74u || C.analysisMode == 75u;
+}
+
+static inline float3 comp_ray_terminal_analysis_raw(const CollisionInfo rec,
+                                                    constant ComposeParams& C) {
+    return (C.analysisMode == 74u || C.analysisMode == 75u)
+        ? comp_ray_terminal_diagnostics_raw(rec)
+        : comp_ray_terminal_raw(rec);
+}
+
+static inline float comp_ray_terminal_analysis_alpha(const CollisionInfo rec,
+                                                      constant ComposeParams& C) {
+    // The diagnostics mode co-locates the exact terminal class with its three
+    // convergence scalars, avoiding a second trace that could be mismatched.
+    return (C.analysisMode == 74u || C.analysisMode == 75u)
+        ? float(rec.terminalStatus) : 2.0;
+}
+
+static inline float3 comp_ray_terminal_diagnostics_display(float3 raw) {
+    // Display-only compression. The linear32 sidecar remains verbatim.
+    return float3(clamp(raw.x / 1.25, 0.0, 1.0),
+                  clamp(log2(max(raw.y, 0.0) + 1.0) / 16.0, 0.0, 1.0),
+                  clamp(log2(max(raw.z, 0.0) + 1.0) / 12.0, 0.0, 1.0));
+}
+
+static inline float3 comp_schwarzschild_invariants_display(float3 raw) {
+    float nullRamp = clamp((log10(max(raw.x, 1.0e-12)) + 12.0) / 8.0, 0.0, 1.0);
+    float energyRamp = clamp(0.5 * raw.y, 0.0, 1.0);
+    float angularRamp = 0.5 + 0.5 * (raw.z / (1.0 + abs(raw.z)));
+    return float3(nullRamp, energyRamp, angularRamp);
+}
+
+// Display-only palette for the integer-valued linear32 terminal map:
+// unset=black, disk=green, horizon=red, escape=blue, invalid=magenta,
+// step-limit=yellow, adaptive-reject-limit=orange. The HDR32 sidecar retains
+// the exact raw class ID.
+static inline float3 comp_ray_terminal_display(float rawStatus) {
+    uint status = uint(clamp(round(rawStatus),
+                             float(RayTerminalStatusUnset),
+                             float(RayTerminalStatusAdaptiveRejectLimit)));
+    if (status == RayTerminalStatusDiskHit) return float3(0.10, 0.92, 0.18);
+    if (status == RayTerminalStatusHorizonCapture) return float3(0.96, 0.08, 0.06);
+    if (status == RayTerminalStatusOuterEscape) return float3(0.10, 0.34, 1.00);
+    if (status == RayTerminalStatusInvalidState) return float3(1.00, 0.05, 0.82);
+    if (status == RayTerminalStatusStepLimit) return float3(1.00, 0.78, 0.04);
+    if (status == RayTerminalStatusAdaptiveRejectLimit) return float3(1.00, 0.34, 0.02);
+    return float3(0.0);
 }
 
 static inline float comp_canonical_abs_branch_debug_scale() {
@@ -1587,6 +1724,11 @@ static inline float comp_grmhd_visible_radiance_detail_t(float lumRaw) {
 static inline float3 comp_thin_hybrid_debug_rgb(const ThinHybridRealismSample s,
                                                 constant ComposeParams& C)
 {
+    if (C.analysisMode == 43u) return float3(s.g); // raw physical g, no display ramp
+    if (C.analysisMode == 44u) { // isolated u_obs == u_emit route check
+        float sameFrameEnergy = max(abs(s.g), 1.0e-20);
+        return float3(sameFrameEnergy / sameFrameEnergy);
+    }
     if (C.analysisMode == 31u) { // raw g-factor / red-blue shift
         float t = clamp((log(max(s.g, 1e-6)) * 0.4342944819032518 + 0.70) / 1.40, 0.0, 1.0);
         return comp_debug_ramp(t);
@@ -1617,6 +1759,14 @@ static inline float3 comp_thin_physical_debug_rgb(const CollisionInfo rec,
                                                   constant Params& P,
                                                   constant ComposeParams& C)
 {
+    if (C.analysisMode == 43u) return float3(thin.g); // raw physical g, no display ramp
+    if (C.analysisMode == 44u) { // isolated u_obs == u_emit route check
+        // This is a routing/invariant fixture: the same locally measured photon
+        // energy is used in numerator and denominator. The scene's physical
+        // observer/emitter contraction remains analysis 43 (raw-g).
+        float sameFrameEnergy = max(abs(thin.g), 1.0e-20);
+        return float3(sameFrameEnergy / sameFrameEnergy);
+    }
     float rNorm = comp_emit_radius_norm(rec, P);
     if (C.analysisMode == 31u) { // strict physical g-factor / red-blue shift
         float t = clamp((log(max(thin.g, 1e-6)) * 0.4342944819032518 + 0.70) / 1.40, 0.0, 1.0);
@@ -1659,6 +1809,12 @@ static inline float3 comp_thin_physical_debug_rgb(const CollisionInfo rec,
     if (C.analysisMode == 42u && C.realismProfile == 5u) {
         return float3(clamp(thin.atlasActivity, 0.0, 1.0));
     }
+    if (C.analysisMode == 42u && C.realismProfile == 7u) {
+        // The MRI bootstrap supplies no global phase or radiative T_eff
+        // variation.  Display its hash-bound, axisymmetric local activity
+        // moment directly; do not synthesize azimuthal texture or a skin.
+        return float3(clamp(thin.atlasActivity, 0.0, 1.0));
+    }
     if (C.analysisMode == 42u && C.realismProfile == 6u) {
         uint field = uint(clamp(P.pcdSourceC.y, 0.0, 5.0) + 0.5);
         if (field == 1u) return comp_debug_ramp(clamp(thin.opacityProxy / 4.0, 0.0, 1.0));
@@ -1685,6 +1841,10 @@ static inline float3 comp_linear_rgb_precloud(const CollisionInfo rec,
                                   C.analysisMode == 19u ||
                                   (C.analysisMode >= 20u && C.analysisMode <= 30u) ||
                                   (C.analysisMode >= 33u && C.analysisMode <= 72u) ||
+                                  C.analysisMode == 76u ||
+                                  C.analysisMode == 77u ||
+                                  C.analysisMode == 78u ||
+                                  C.analysisMode == 79u ||
                                   C.analysisMode == 65u));
     if (FC_PHYSICS_MODE == 3u || precisionVolumeDebug) {
         if (C.analysisMode == 65u) { // physical hit mask
@@ -1735,8 +1895,16 @@ static inline float3 comp_linear_rgb_precloud(const CollisionInfo rec,
         }
         if ((C.analysisMode >= 20u && C.analysisMode <= 30u) ||
             (C.analysisMode >= 33u && C.analysisMode <= 64u) ||
-            (C.analysisMode >= 66u && C.analysisMode <= 72u)) {
+            (C.analysisMode >= 66u && C.analysisMode <= 72u) ||
+            C.analysisMode == 76u || C.analysisMode == 77u ||
+            C.analysisMode == 78u || C.analysisMode == 79u) {
             float raw = max(rec.emit_r_norm, 0.0);
+            if (C.analysisMode == 78u || C.analysisMode == 79u) {
+                // The machine-auditable ledger keeps count, maximum
+                // correction and path in emit_r/phi/z. The selected display
+                // scalar remains in noise.
+                raw = max(rec.noise, 0.0);
+            }
             if (C.analysisMode == 30u) { // raw post-transfer radiance/luminance
                 return float3(raw);
             }
@@ -1891,6 +2059,15 @@ static inline float3 comp_linear_rgb_precloud(const CollisionInfo rec,
                 return comp_debug_ramp(comp_grmhd_log_window_t(raw, -2.0, 2.0));
             } else if (C.analysisMode == 72u) { // post-transfer radiance detail, narrow log window
                 return comp_debug_ramp(comp_grmhd_visible_radiance_detail_t(raw));
+            } else if (C.analysisMode == 76u) { // Dexter coefficient-domain-excluded path fraction
+                return comp_debug_ramp(clamp(raw, 0.0, 1.0));
+            } else if (C.analysisMode == 77u) { // sigma>1 magnetization-excluded path fraction
+                return comp_debug_ramp(clamp(raw, 0.0, 1.0));
+            } else if (C.analysisMode == 78u) { // invariant-separated dense-node count
+                float t = clamp(log2(1.0 + raw) / 8.0, 0.0, 1.0);
+                return comp_debug_ramp(t);
+            } else if (C.analysisMode == 79u) { // maximum relative dense momentum correction
+                return comp_debug_ramp(comp_grmhd_log_window_t(raw, -8.0, -2.0));
             } else if (C.analysisMode == 57u) { // max local GRMHD phi/field residual sampled by the ray
                 return comp_debug_ramp(clamp(raw / 1.25, 0.0, 1.0));
             }
@@ -1989,8 +2166,7 @@ static inline float3 comp_linear_rgb_precloud(const CollisionInfo rec,
                 return ramp;
             }
             float3 rgb = comp_xyz_to_rgb(float3(X, Y, Z));
-            float3 d_world = rec.direct_world.xyz;
-            float mu = abs(d_world.z) / max(length(d_world), 1e-30);
+            float mu = comp_emitter_limb_mu(rec);
             float limb = comp_limb_factor(mu, P);
             return rgb * limb * comp_grmhd_visible_high_order_visibility(rec, P, C);
         }
@@ -2137,6 +2313,18 @@ static inline float3 comp_linear_rgb(const CollisionInfo rec,
                                      constant Params& P,
                                      constant ComposeParams& C)
 {
+    if (comp_ray_terminal_analysis_active(C)) return comp_ray_terminal_analysis_raw(rec, C);
+
+    // Strict FC0 choke point: the physical thin photosphere is the comoving
+    // source.  Return its body radiance before any procedural cloud/noise,
+    // atlas-material, rec.ct, or hybrid branch can alter brightness.  This is
+    // intentionally keyed to the source realism contract, not to a camera or
+    // worldline flag, so the same disk cell is invariant for every observer.
+    if (FC_PHYSICS_MODE == 0u && FC_VISIBLE_MODE == 0u &&
+        C.realismProfile == 1u && C.analysisMode == 0u) {
+        ThinSpectralEmission strictThin = comp_thin_spectral_emission(rec, P, C);
+        return strictThin.bodyRgb;
+    }
     if (FC_PHYSICS_MODE == 0u && comp_thin_realism_debug_active(C)) {
         if (comp_thin_hybrid_active(C)) {
             float cloudRaw = comp_cloud_raw(rec, P, C);
@@ -2198,7 +2386,7 @@ static inline float3 comp_linear_rgb(const CollisionInfo rec,
         // interpreter-side brightness factor is applied here.
     }
     if (FC_PHYSICS_MODE == 1u || FC_PHYSICS_MODE == 2u) {
-        if (C.analysisMode == 1u) return rgb;
+        if (!comp_precision_cloud_euclidean_los_surrogate_enabled(C)) return rgb;
         return comp_apply_precision_cloud_to_rgb(rgb, rec, P, C, cloudRaw);
     }
     if (C.analysisMode != 0u) return rgb;
@@ -2746,7 +2934,7 @@ static inline float3 comp_sample_linear_tile_bilinear(device const float4* inLin
                                                       constant ComposeParams& C);
 
 // Fraunhofer diffraction spikes of the polygonal iris, gathered in the
-// linear domain from bright-passed sources along each spike direction.
+// linear scene-radiance domain along each spike direction.
 //
 // Physical basis: each straight blade edge diffracts perpendicular to
 // itself, so an N-blade iris produces 2N spikes (N odd) or N doubled spikes
@@ -2755,9 +2943,10 @@ static inline float3 comp_sample_linear_tile_bilinear(device const float4* inLin
 // the f-number (lobe spacing ~ lambda * N / pitch), and the sinc-lobe
 // interference is wavelength-scaled, which produces the characteristic
 // chromatic beading along real spikes. The total spike energy is a small
-// fraction of the source energy (cameraDiffractionParams.x), conserved by
-// normalizing the gather kernel; the approximation versus an exact
-// |FT(aperture)|^2 is the parameterized envelope, not the phenomenology.
+// fraction of the source energy (cameraDiffractionParams.x). It is not added
+// on top of the core PSF: a normalized fraction is moved from the core PSF
+// into the normalized spike PSF. The approximation versus an exact
+// |FT(aperture)|^2 is the parameterized envelope, not energy creation.
 static inline float3 comp_add_aperture_diffraction(float3 base,
                                                    device const float4* inLinear,
                                                    float2 srcPos,
@@ -2781,7 +2970,7 @@ static inline float3 comp_add_aperture_diffraction(float3 base,
 
     constexpr uint K = 9u;
     float3 acc = float3(0.0);
-    float wSum = 0.0;
+    float3 wSum = float3(0.0);
     float logSpan = log(dMax / dMin);
     for (uint sIdx = 0u; sIdx < spikeCount; ++sIdx) {
         float ang = rot + 6.283185307179586 * (float(sIdx) / float(spikeCount));
@@ -2793,15 +2982,20 @@ static inline float3 comp_add_aperture_diffraction(float3 base,
             // with the d0 core keeping the near field finite.
             float w = d / (d * d + d0 * d0);
             float2 p = srcPos + dir * d;
+            // Diffraction is a linear optical PSF. A bright-pass threshold
+            // would make the aperture response exposure-dependent and would
+            // prevent a conserved split between the core and spike kernels.
             float3 s = fullFrame
-                ? comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, p, C), C)
-                : comp_flare_bright_pass_scene(comp_sample_linear_tile_bilinear(inLinear, p, C), C);
+                ? comp_sample_linear_full_bilinear(inLinear, p, C)
+                : comp_sample_linear_tile_bilinear(inLinear, p, C);
             float3 bead = max(1.0 + 0.55 * cos(d * beadFreq * lamRatio), float3(0.0));
-            acc += s * (w * bead);
-            wSum += w;
+            float3 channelWeight = w * bead;
+            acc += s * channelWeight;
+            wSum += channelWeight;
         }
     }
-    return base + acc * (strength / max(wSum, 1e-6));
+    float3 spikePSF = acc / max(wSum, float3(1e-6));
+    return max((1.0 - strength) * base + strength * spikePSF, float3(0.0));
 }
 
 static inline float3 comp_add_cinematic_flare_full(float3 base,
@@ -3199,6 +3393,7 @@ static inline float3 comp_collision_tile_rgb(device const CollisionInfo* inInfo,
 {
     uint lidx = ly * C.tileWidth + lx;
     CollisionInfo rec = inInfo[lidx];
+    if (comp_ray_terminal_analysis_active(C)) return comp_ray_terminal_analysis_raw(rec, C);
     if (rec.hit == 0u) return comp_background_linear(rec.direct_world.xyz, C);
     return comp_linear_rgb(rec, P, C);
 }
@@ -3449,6 +3644,15 @@ static inline float3 comp_shade(const CollisionInfo rec,
                                 constant Params& P,
                                 constant ComposeParams& C)
 {
+    if (C.analysisMode == 73u) {
+        return comp_ray_terminal_display(float(rec.terminalStatus));
+    }
+    if (C.analysisMode == 74u) {
+        return comp_ray_terminal_diagnostics_display(comp_ray_terminal_diagnostics_raw(rec));
+    }
+    if (C.analysisMode == 75u) {
+        return comp_schwarzschild_invariants_display(comp_ray_terminal_diagnostics_raw(rec));
+    }
     if (rec.hit == 0u) return float3(0.0);
     float3 rgb = comp_linear_rgb(rec, P, C);
     if ((C.realismProfile == 5u || C.realismProfile == 6u) &&
@@ -3462,6 +3666,9 @@ static inline float3 comp_shade(const CollisionInfo rec,
         return precise::pow(clamp(rgbExp, 0.0, 1.0), float3(1.0 / 2.2));
     }
     if (C.realismProfile == 5u && (C.analysisMode == 37u || C.analysisMode == 42u)) {
+        return clamp(rgb, 0.0, 1.0);
+    }
+    if (C.realismProfile == 7u && C.analysisMode == 42u) {
         return clamp(rgb, 0.0, 1.0);
     }
     if (C.realismProfile == 6u &&
@@ -3481,7 +3688,9 @@ static inline float3 comp_shade(const CollisionInfo rec,
         (C.analysisMode == 65u || C.analysisMode == 66u ||
          C.analysisMode == 67u || C.analysisMode == 68u ||
          C.analysisMode == 69u || C.analysisMode == 70u ||
-         C.analysisMode == 71u || C.analysisMode == 72u)) {
+         C.analysisMode == 71u || C.analysisMode == 72u ||
+         C.analysisMode == 76u || C.analysisMode == 77u ||
+         C.analysisMode == 78u || C.analysisMode == 79u)) {
         return clamp(rgb, 0.0, 1.0);
     }
     float3 rgbExp = rgb * max(C.exposure, 1e-30);
@@ -3508,6 +3717,9 @@ static inline float3 comp_shade(const CollisionInfo rec,
 
 static inline float3 comp_shade_linear(float3 rgb, constant ComposeParams& C)
 {
+    if (C.analysisMode == 73u) return comp_ray_terminal_display(rgb.x);
+    if (C.analysisMode == 74u) return comp_ray_terminal_diagnostics_display(rgb);
+    if (C.analysisMode == 75u) return comp_schwarzschild_invariants_display(rgb);
     bool physicalVolumeDebug = (FC_PHYSICS_MODE == 3u) ||
                                (FC_PHYSICS_MODE == 2u && C.analysisMode != 0u);
     if ((C.realismProfile == 5u || C.realismProfile == 6u) &&
@@ -3525,6 +3737,11 @@ static inline float3 comp_shade_linear(float3 rgb, constant ComposeParams& C)
         // values: RGB={body,skin,corona} ratios or grayscale activity. Do not run
         // exposure, tone mapping, or sRGB gamma here, otherwise PNG channel values
         // no longer match the physical branch diagnostics.
+        return clamp(rgb, 0.0, 1.0);
+    }
+    if (C.realismProfile == 7u && C.analysisMode == 42u) {
+        // Same normalized MRI activity diagnostic as comp_shade: bypass
+        // exposure, tone mapping, camera response, and display gamma.
         return clamp(rgb, 0.0, 1.0);
     }
     if (C.realismProfile == 6u &&
@@ -3545,7 +3762,9 @@ static inline float3 comp_shade_linear(float3 rgb, constant ComposeParams& C)
         (C.analysisMode == 65u || C.analysisMode == 66u ||
          C.analysisMode == 67u || C.analysisMode == 68u ||
          C.analysisMode == 69u || C.analysisMode == 70u ||
-         C.analysisMode == 71u || C.analysisMode == 72u)) {
+         C.analysisMode == 71u || C.analysisMode == 72u ||
+         C.analysisMode == 76u || C.analysisMode == 77u ||
+         C.analysisMode == 78u || C.analysisMode == 79u)) {
         return clamp(rgb, 0.0, 1.0);
     }
     float3 rgbExp = rgb * max(C.exposure, 1e-30);

@@ -36,7 +36,7 @@ static inline bool volume_integrate_thick_sample(float3 pos,
                                                  constant Params& P,
                                                  float4 rayV0,
                                                  float4 rayV1,
-                                                 float LzConst,
+                                                 KerrRayConstants rayConstants,
                                                  float pr0,
                                                  float pr1,
                                                  thread VolumeAccum& A)
@@ -66,7 +66,7 @@ static inline bool volume_integrate_thick_sample(float3 pos,
     float vrRatio = -0.10 * (0.5 + 0.5 * (1.0 - innerGate));
     float vphiScale = mix(0.55, 1.0, innerGate);
     float g = 1.0;
-    if (FC_METRIC == 0) {
+    if (metric_uses_schwarzschild_chart(P)) {
         float massLen = 0.5 * P.rs;
         float rM = r / max(massLen, 1e-12);
         // Azimuthal speed is the local static-observer circular-orbit value
@@ -85,9 +85,13 @@ static inline bool volume_integrate_thick_sample(float3 pos,
                 betaPhiCoord = betaPhi;
             }
         }
-        float4 rayDeriv = mix(rayV0, rayV1, t);
+        float4 backwardQDeriv = mix(rayV0, rayV1, t);
         float rObs = max(length(P.camPos), 1.0001 * P.rs);
-        g = disk_schwarzschild_direct_gfactor(r, rObs, rayDeriv, betaRCoord, betaPhiCoord, P);
+        if (!disk_schwarzschild_direct_gfactor(r, rObs, backwardQDeriv,
+                                               betaRCoord, betaPhiCoord,
+                                               rayConstants.qObs, P, g)) {
+            return false;
+        }
     } else {
         float massLen = 0.5 * P.rs;
         float rM = r / max(massLen, 1e-12);
@@ -104,15 +108,13 @@ static inline bool volume_integrate_thick_sample(float3 pos,
                 drdt = plungeDrdt;
             }
         }
-        float prRay = mix(pr0, pr1, t);
-        if (!disk_kerr_flow_gfactor(rM, a, omega, drdt, LzConst, prRay, g)) {
-            drdt = 0.0;
-            if (!disk_kerr_flow_gfactor(rM, a, omega, drdt, LzConst, prRay, g)) {
-                g = 1.0;
-            }
+        float backwardQPrOverE = mix(pr0, pr1, t);
+        if (!disk_kerr_flow_gfactor(rM, a, omega, drdt, rayConstants,
+                                    backwardQPrOverE, P, g)) {
+            return false;
         }
     }
-    if (!isfinite(g)) g = 1.0;
+    if (!isfinite(g)) return false;
 
     float T = disk_effective_temperature(r, diskInner, P);
     float emiss = densityEff

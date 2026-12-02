@@ -144,13 +144,45 @@ enum RenderExecutionPlanning {
         let traceMaxThreads = max(1, activeTracePipeline.maxTotalThreadsPerThreadgroup)
         var tgWidth = max(1, min(traceThreadWidth / 4, traceMaxThreads))
         var tgHeight = max(1, min(traceThreadWidth / 4, traceMaxThreads / tgWidth))
-        if let ws = ProcessInfo.processInfo.environment["BH_TRACE_TG_WIDTH"], let w = Int(ws), w >= 1 {
+        let environment = ProcessInfo.processInfo.environment
+        let widthOverride = environment["BH_TRACE_TG_WIDTH"]
+        let heightOverride = environment["BH_TRACE_TG_HEIGHT"]
+        if let ws = widthOverride {
+            guard let w = Int(ws), w >= 1 else {
+                fail("BH_TRACE_TG_WIDTH must be a positive integer", code: 2)
+            }
             tgWidth = w
         }
-        if let hs = ProcessInfo.processInfo.environment["BH_TRACE_TG_HEIGHT"], let h = Int(hs), h >= 1 {
+        if let hs = heightOverride {
+            guard let h = Int(hs), h >= 1 else {
+                fail("BH_TRACE_TG_HEIGHT must be a positive integer", code: 2)
+            }
             tgHeight = h
         }
-        if tgWidth * tgHeight > traceMaxThreads { tgHeight = max(1, traceMaxThreads / max(tgWidth, 1)) }
+
+        // Both direct-linear trace kernels use fixed 256-lane threadgroup
+        // scratch storage.  Treat benchmark overrides as untrusted input: an
+        // oversized group would index those arrays out of bounds before any
+        // ray-level fail-close policy can run.  Do not silently reshape an
+        // explicitly requested group, because that would make the benchmark
+        // metadata lie about the shape that was actually dispatched.
+        let deviceThreadLimit = runtime.device.maxThreadsPerThreadgroup
+        let (requestedThreads, productOverflow) = tgWidth.multipliedReportingOverflow(by: tgHeight)
+        let dimensionValid = tgWidth <= deviceThreadLimit.width &&
+            tgHeight <= deviceThreadLimit.height && 1 <= deviceThreadLimit.depth
+        let scratchLaneLimit = 256
+        guard !productOverflow,
+              dimensionValid,
+              requestedThreads <= traceMaxThreads,
+              requestedThreads <= scratchLaneLimit else {
+            let requested = productOverflow ? "overflow" : String(requestedThreads)
+            fail(
+                "unsafe trace threadgroup \(tgWidth)x\(tgHeight) (threads=\(requested)); " +
+                "limits are device=\(deviceThreadLimit.width)x\(deviceThreadLimit.height), " +
+                "pipelineTotal=\(traceMaxThreads), fixedScratchTotal=\(scratchLaneLimit)",
+                code: 2
+            )
+        }
         let tg = MTLSize(width: tgWidth, height: tgHeight, depth: 1)
 
         let activeComposeLinearTilePipeline =

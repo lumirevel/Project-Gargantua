@@ -3,26 +3,47 @@
   "sourceModels": [
     {
       "id": "canonical-visible-disk-v1",
-      "title": "Canonical Visible Disk",
+      "title": "Canonical Visible Disk Surrogate",
       "layer": "SourceModels / ThinDisk",
-      "status": "recommended",
-      "summary": "Recommended scientific visible-disk baseline.",
+      "status": "production-candidate",
+      "intrinsicRealismProfile": "canonical-visible-disk-v1",
+      "summary": "Physics-informed visible surrogate with a non-bolometric hot-skin budget. Not the scientific reference.",
       "args": ["--source-model", "canonical-visible-disk-v1"]
     },
     {
+      "id": "slim-disk-visible-v1",
+      "title": "Parametric Slim-Inspired Disk Surrogate",
+      "layer": "SourceModels / Parametric ThinDisk",
+      "status": "surrogate",
+      "intrinsicRealismProfile": "canonical-visible-disk-v1",
+      "summary": "Parametric slim-inspired visible surrogate with a prescribed flattened temperature/thickness profile; not a solved slim-disk or super-Eddington prediction.",
+      "args": ["--source-model", "slim-disk-visible-v1"]
+    },
+    {
+      "id": "volumetric-visible-disk-v1",
+      "title": "Analytic LTE-Gray Volume Surrogate",
+      "layer": "SourceModels / Analytic Participating Medium",
+      "status": "surrogate",
+      "intrinsicRealismProfile": "physical",
+      "summary": "Analytic LTE-gray participating-medium surrogate; not evolved MRI, hydrostatic structure, exact transfer, or slow-light source evolution.",
+      "args": ["--source-model", "volumetric-visible-disk-v1"]
+    },
+    {
       "id": "cinematic-physical-disk-v1",
-      "title": "Cinematic Physical Disk",
+      "title": "Cinematic Visible Disk Surrogate",
       "layer": "SourceModels / ThinDisk + Corona",
-      "status": "production-candidate",
-      "summary": "Production source with stronger disk-coordinate structure.",
+      "status": "surrogate",
+      "intrinsicRealismProfile": "physics-constrained-cinematic-disk-v1",
+      "summary": "Non-bolometric profile-6 cinematic visible surrogate with procedural disk-coordinate structure; not a scientific disk solution.",
       "args": ["--source-model", "cinematic-physical-disk-v1"]
     },
     {
       "id": "physics-constrained-cinematic-disk-v1",
-      "title": "Physics-Constrained Cinematic Disk",
+      "title": "Physics-Constrained Cinematic Visible Surrogate",
       "layer": "SourceModels / ThinDisk + Hot Skin",
-      "status": "production-candidate",
-      "summary": "Science-gated cinematic source candidate.",
+      "status": "surrogate",
+      "intrinsicRealismProfile": "physics-constrained-cinematic-disk-v1",
+      "summary": "Non-bolometric profile-6 cinematic visible surrogate inside bounded physics-informed controls; not a scientific disk solution.",
       "args": ["--source-model", "physics-constrained-cinematic-disk-v1"]
     },
     {
@@ -30,6 +51,7 @@
       "title": "Thin Disk Reference",
       "layer": "SourceModels / ThinDisk",
       "status": "recommended",
+      "intrinsicRealismProfile": "physical",
       "summary": "Clean analytic reference without texture or GRMHD perturbation.",
       "args": ["--source-model", "thin-disk-visible-reference"]
     },
@@ -38,6 +60,7 @@
       "title": "Static Transfer Reference",
       "layer": "Diagnostics / RelativisticTransfer",
       "status": "diagnostic",
+      "intrinsicRealismProfile": "physical",
       "summary": "Motionless Schwarzschild transfer fixture. Useful for g/beaming audits, not beauty output.",
       "args": ["--source-model", "static-transfer-reference-v1"]
     },
@@ -46,15 +69,28 @@
       "title": "GRMHD Surrogate",
       "layer": "SourceModels / GRMHDAdapter",
       "status": "surrogate",
+      "intrinsicRealismProfile": "canonical-visible-disk-v1",
       "summary": "Synthetic GRMHD-like preview. Not real GRMHD data.",
       "args": ["--source-model", "grmhd-surrogate-disk-v1"]
     },
     {
+      "id": "mri-shearing-box-disk-v1",
+      "title": "MRI Shearing-Box Statistics",
+      "layer": "SourceModels / ThinDisk + Local MHD Moments",
+      "status": "diagnostic",
+      "intrinsicRealismProfile": "mri-shearing-box-data-v1",
+      "summary": "Axisymmetric local shearing-box statistics over an analytic thin disk. No local tile, global phase, spiral, or disk-wide MRI morphology is inferred.",
+      "requiresDiskHDF5": true,
+      "defaultDiskHDF5": "data/mri/shearing_box_snapshot.h5",
+      "args": ["--source-model", "mri-shearing-box-disk-v1"]
+    },
+    {
       "id": "grmhd-temperature-flow-diagnostic",
-      "title": "GRMHD Temperature Flow",
+      "title": "GRMHD Temperature-Flow Diagnostic",
       "layer": "SourceModels / GRMHDAdapter",
       "status": "diagnostic",
-      "summary": "3D GRMHD thermal visible-volume diagnostic.",
+      "intrinsicRealismProfile": "physical",
+      "summary": "3D GRMHD thermal visible-volume diagnostic; unit, electron-closure, and transfer promotion remain incomplete.",
       "requiresDiskHDF5": true,
       "defaultDiskHDF5": "data/grmhd/SANE_a0_torus.out0.05010.h5",
       "args": ["--source-model", "grmhd-temperature-flow-diagnostic"]
@@ -106,7 +142,7 @@
     {
       "id": "raw-like",
       "title": "Scientific RAW / Linear Audit",
-      "summary": "Identity linear preview plus ideal RGGB float32 CFA RAW sidecar."
+      "summary": "Presentation-only identity-linear audit plus ideal RGGB float32 CFA RAW sidecar; it does not promote the selected source model."
     },
     {
       "id": "rendered",
@@ -117,6 +153,23 @@
       "id": "cinematic",
       "title": "Cinematic Grade",
       "summary": "Cinema profile, filmic look, flare, and optional depth of field."
+    }
+  ],
+  "scienceCertifications": [
+    {
+      "id": "off",
+      "title": "Off",
+      "admissionStatus": "not-requested",
+      "ledgerStatus": "NOT_REQUESTED",
+      "summary": "No scientific certification is requested. Camera output and source catalog status remain presentation and discovery metadata, not scientific promotion."
+    },
+    {
+      "id": "paper-grade-scoped",
+      "title": "Paper-grade scoped (blocked)",
+      "admissionStatus": "blocked",
+      "ledgerStatus": "BLOCKED",
+      "summary": "Fail-closed request for source-to-product scientific evidence. The tracked scientific-promotion ledger is currently BLOCKED and no scoped claim is admitted, so neither preview nor final commands are generated.",
+      "blocker": "Required promoted evidence is not yet complete across source physics, transfer/geodesics, observer/camera, and the exact Release renderer product. PreviewRelease is non-evidentiary."
     }
   ]
 }

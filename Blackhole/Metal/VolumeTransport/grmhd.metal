@@ -98,6 +98,7 @@ static inline float disk_grmhd_approx_gfactor(float r,
                                               float vR,
                                               float vPhi,
                                               float vZ,
+                                              KerrRayConstants rayConstants,
                                               constant Params& P)
 {
     float rObs = max(length(P.camPos), 1.0001 * P.rs);
@@ -116,12 +117,15 @@ static inline float disk_grmhd_approx_gfactor(float r,
     betaLos = clamp(betaLos, -0.999, 0.999);
     float gamma = 1.0 / sqrt(max(1.0 - betaMag * betaMag, 1e-12));
     float doppler = 1.0 / max(gamma * (1.0 - betaLos), 1e-8);
-    return clamp(gGrav * doppler, 1e-4, 1e4);
+    // This diagnostic proxy consumes the explicit Phase-1 dependency surface,
+    // although its Schwarzschild-style approximation is not yet a covariant
+    // signed-q_t transfer law (tracked as a Phase-2/GRRT blocker).
+    return clamp(gGrav * doppler * rayConstants.qObsOverZamo, 1e-4, 1e4);
 }
 
 static inline float disk_visible_kerr_ku_gfactor(float rEmit,
                                                  float segT,
-                                                 float LzConst,
+                                                 KerrRayConstants rayConstants,
                                                  float pr0,
                                                  float pr1,
                                                  constant Params& P)
@@ -131,9 +135,10 @@ static inline float disk_visible_kerr_ku_gfactor(float rEmit,
     float a = (FC_METRIC == 0) ? 0.0 : clamp(P.spin, -0.999, 0.999);
     float omega = 1.0 / max(pow_1p5(rM) + a, 1e-8);
     float drdt = 0.0;
-    float prRay = mix(pr0, pr1, clamp(segT, 0.0, 1.0));
+    float backwardQPrOverE = mix(pr0, pr1, clamp(segT, 0.0, 1.0));
     float g = 1.0;
-    if (!disk_kerr_flow_gfactor(rM, a, omega, drdt, LzConst, prRay, g)) return 1.0;
+    if (!disk_kerr_flow_gfactor(rM, a, omega, drdt, rayConstants,
+                                backwardQPrOverE, P, g)) return -1.0;
     return g;
 }
 
@@ -707,6 +712,18 @@ static inline float disk_compton_spectral_factor(float nu,
     return clamp(1.0 + tailAmplitude * tailShape, 1.0, 1.55);
 }
 
+// This historical visible-corona proxy has no physical column solver. Keep it
+// available only for explicitly uncalibrated/code-unit rendering. A claimed
+// physical calibration must fail closed to a unit Compton boost, including
+// malformed claims; the production caller separately rejects invalid claims.
+constant float GRMHD_LEGACY_COMPTON_SURROGATE_PATH_M = 0.5;
+
+static inline bool disk_grmhd_legacy_compton_surrogate_enabled(
+    constant GRMHDPhysicalUnitsV1& U)
+{
+    return !grmhd_physical_units_calibration_claimed(U);
+}
+
 static inline float disk_grmhd_weight_power(float w, float p)
 {
     if (!(p > 1e-6)) {
@@ -758,14 +775,17 @@ static inline float disk_cool_absorber_alpha(float rho,
                                              float thetae,
                                              float3 bVec,
                                              float nuComov,
-                                             constant Params& P)
+                                             constant Params& P,
+                                             constant GRMHDPhysicalUnitsV1& U)
 {
     if (P.coolAbsorptionMode == 0u) return 0.0;
     float rhoCode = max(rho * max(P.diskGrmhdDensityScale, 0.0), 0.0);
     if (!(rhoCode > 0.0) || !isfinite(rhoCode)) return 0.0;
 
-    // Bridge code-units to cgs for phenomenological cool-phase absorption.
-    float rhoCgs = clamp(rhoCode * 1.0e8, 1e-20, 1e2); // g cm^-3
+    // Strict calibration uses rho=rho_code*rho0.  The legacy 1e8 multiplier
+    // exists only inside grmhd_density_cgs_from_code for uncalibrated
+    // diagnostic compatibility.
+    float rhoCgs = clamp(grmhd_density_cgs_from_code(rhoCode, U), 1e-30, 1e20); // g cm^-3
     float teGas = max(disk_grmhd_thetae_kelvin(thetae), 10.0); // K
     float nu = max(nuComov, 1e9);
 
@@ -819,7 +839,8 @@ static inline GrmhdRtComponents disk_visible_rt_components(float rEmitM,
                                                            float vPhi,
                                                            float vZ,
                                                            float nuComov,
-                                                           constant Params& P)
+                                                           constant Params& P,
+                                                           constant GRMHDPhysicalUnitsV1& U)
 {
     GrmhdRtComponents c;
     c.epsAbs = 0.0;
@@ -839,15 +860,19 @@ static inline GrmhdRtComponents disk_visible_rt_components(float rEmitM,
     // Composition-informed opacity split:
     // - electron scattering (Thomson) ~ 0.2(1+X) cm^2/g
     // - free-free absorption ~ rho * T^{-3.5} with low-frequency enhancement.
-    // X=0.70, Z=0.02 are standard H/He/metal mass fractions for ionized disk plasma.
-    const float X = 0.70;
-    const float Z = 0.02;
+    // A calibrated sidecar supplies the fully-ionized H/He composition.  The
+    // uncalibrated diagnostic retains its historical solar-composition proxy.
+    float X = grmhd_physical_units_calibrated(U) ? U.inputs.w : 0.70;
+    float Z = grmhd_physical_units_calibrated(U) ? 0.0 : 0.02;
     float rhoCode = max(rho * max(P.diskGrmhdDensityScale, 0.0), 0.0);
 
-    // Bridge from code density to cgs scale; default keeps FM sample in a visible range.
-    float rhoCgs = clamp(rhoCode * 1.0e8, 1e-20, 1e2); // g cm^-3
+    float rhoCgs = clamp(grmhd_density_cgs_from_code(rhoCode, U), 1e-30, 1e20); // g cm^-3
 
-    float kappaEs = 0.2 * (1.0 + X); // cm^2 g^-1
+    // sigma_T/m_p = 0.3977264 cm^2 g^-1.  Divide by the supplied mean
+    // molecular weight per electron for the calibrated fully-ionized H/He gas.
+    float kappaEs = grmhd_physical_units_calibrated(U)
+        ? 0.3977264 / max(U.inputs.x, 1e-20)
+        : 0.2 * (1.0 + X); // cm^2 g^-1 legacy diagnostic approximation
     float kappaFf = 3.7e22 * (1.0 - Z) * (1.0 + X) * rhoCgs * pow(max(teK, 100.0), -3.5); // cm^2 g^-1
 
     // Free-free is stronger at long wavelength; keep smooth around visible pivot.
@@ -881,7 +906,7 @@ static inline GrmhdRtComponents disk_visible_rt_components(float rEmitM,
         : thermalization;
     c.aBase = max(P.diskGrmhdAbsorptionScale, 0.0) * alphaTot * kappaScale * opacityClosure;
     c.aCool = max(P.diskGrmhdAbsorptionScale, 0.0)
-            * disk_cool_absorber_alpha(rho, thetae, bVec, nuComov, P);
+            * disk_cool_absorber_alpha(rho, thetae, bVec, nuComov, P, U);
 
     // Thermal source. The blackbody GRMHD volume path intentionally uses an
     // LTE-like closure S_nu ~= B_nu(T) times a bounded GRMHD heating/filling
@@ -896,24 +921,26 @@ static inline GrmhdRtComponents disk_visible_rt_components(float rEmitM,
     c.sourceThermal = sourceClosure * bNu * sourceMod * dissipationMod;
     c.jThermal = max(P.diskGrmhdEmissionScale, 0.0) * c.aBase * c.sourceThermal;
 
-    // Inverse Compton boost in optically thin plasma (corona / transition layer).
+    // Legacy inverse-Compton visible surrogate for optically thin plasma.
     //
-    // Physical basis: when free-free opacity is small relative to electron scattering
-    // (c.epsAbs → 0), the medium is an electron-scattering-dominated atmosphere.
-    // Seed photons from the disk photosphere are Compton upscattered by hot electrons,
-    // producing a power-law spectrum above the blackbody peak.
-    //
-    // This is gated to zero in the optically thick disk body (c.epsAbs → 1, LTE) and
-    // peaks in the hot optically thin corona (c.epsAbs → 0, kT_e >> kT_disk).
-    if (FC_VISIBLE_EMISSION_MODE == 0u || FC_VISIBLE_EMISSION_MODE == 2u) {
+    // This proxy does not integrate an upstream scattering column and therefore
+    // cannot produce a calibrated local j'_nu or alpha'_nu. In a calibrated or
+    // calibration-claimed run the boost is exactly one. The fixed-path version
+    // remains only as an explicitly uncalibrated/code-unit visual surrogate.
+    if (disk_grmhd_legacy_compton_surrogate_enabled(U) &&
+        (FC_VISIBLE_EMISSION_MODE == 0u || FC_VISIBLE_EMISSION_MODE == 2u)) {
         float thinGate = clamp(1.0 - c.epsAbs, 0.0, 1.0);   // 1 in corona, 0 at midplane
         if (thinGate > 1e-4) {
             // Seed frequency: blackbody peak of the disk photosphere ≈ 2.82 kT_disk / h
             // Use teK as a proxy (slightly high in corona, but bounded by sourceMod weighting).
             float kB_over_h = 2.084e10; // k_B / h_Planck in Hz/K
             float nu_seed = max(2.82 * teK * kB_over_h, 1e10);
-            // Electron-scattering τ proxy from local opacity × a representative path (0.5 m).
-            float tau_es_proxy = clamp(c.aBase * 0.5 * kappaEs / max(kappaTot, 1e-30), 0.0, 2.0);
+            float tau_es_proxy = clamp(
+                c.aBase * GRMHD_LEGACY_COMPTON_SURROGATE_PATH_M
+                * kappaEs / max(kappaTot, 1e-30),
+                0.0,
+                2.0
+            );
             float comptonFactor = disk_compton_spectral_factor(nuComov, nu_seed, thetae, tau_es_proxy);
             // Blend: conservative 40 % maximum boost to avoid overwhelming the thermal floor.
             float boost = mix(1.0, max(comptonFactor, 1.0), 0.40 * thinGate);
@@ -949,10 +976,14 @@ static inline void disk_visible_rt_coeffs(float rEmitM,
                                           float3 bVec,
                                           float nuComov,
                                           constant Params& P,
+                                          constant GRMHDPhysicalUnitsV1& U,
                                           thread float& jNu,
                                           thread float& aNu)
 {
-    GrmhdRtComponents c = disk_visible_rt_components(rEmitM, rho, thetae, bVec, 0.0, 0.0, 0.0, nuComov, P);
+    GrmhdRtComponents c = disk_visible_rt_components(
+        rEmitM, rho, thetae, bVec, 0.0, 0.0, 0.0,
+        nuComov, P, U
+    );
     jNu = c.jTotal;
     aNu = c.aTotal;
 }
@@ -1009,6 +1040,426 @@ static inline void disk_grmhd_synch_coeffs(float rho,
     aNu = max(aCom, 0.0);
 }
 
+// Physical thermal Stokes-I coefficient used only by RT-COV-1b.  This is the
+// Dexter ultrarelativistic Maxwell-Juettner fit in the pinned IPOLE/Symphony source
+// (ipole 7f7a482c, src/symphony/maxwell_juettner_fits.c,
+// maxwell_juettner_dexter_I and I_I), including its +1 Hz nu_s floor and the
+// IPOLE Planck/Kirchhoff closure.  Inputs and outputs are cgs/per-frequency:
+//   ne [cm^-3], B [gauss], nu [Hz], j_nu [erg s^-1 cm^-3 sr^-1 Hz^-1],
+//   alpha_nu [cm^-1].
+// It deliberately consumes no renderer emissivity/absorptivity gain.
+//
+// Dexter (2016), Appendix A, defines
+//   nu_B = e B / (2 pi m_e c),
+//   nu_c = (3/2) nu_B sin(theta_B) Theta_e^2
+//        = 3 e B sin(theta_B) Theta_e^2 / (4 pi m_e c),
+// and x = nu/nu_c.  The published comparison with full Symphony coefficients
+// supports the declared hot-domain benchmark only for Theta_e>3 and
+// nu/nu_c>1.  The pinned code evaluates x with nu_s=nu_c+1 Hz; that numerical
+// floor is retained for coefficient equality but is not used to enlarge the
+// literature domain.
+constant uint RTCovariantThermalCoefficientInvalidV1 = 0u;
+constant uint RTCovariantThermalCoefficientEvaluatedV1 = 1u;
+constant uint RTCovariantThermalCoefficientDomainExcludedV1 = 2u;
+constant float RTCovariantDexterThetaeMinimumExclusiveV1 = 3.0;
+constant float RTCovariantDexterNuOverNuCriticalMinimumExclusiveV1 = 1.0;
+constant float RTCovariantGRMHDSigmaMaximumInclusiveV1 = 1.0;
+
+static inline uint disk_grmhd_thermal_synchrotron_dexter_i_cgs_v1(
+    float neCm3,
+    float bGauss,
+    float thetae,
+    float sinPitch,
+    float nuHz,
+    thread float& jNuCgs,
+    thread float& alphaNuCgs,
+    thread uint& failureStage)
+{
+    jNuCgs = 0.0;
+    alphaNuCgs = 0.0;
+    failureStage = 0u;
+    if (!isfinite(neCm3) || !isfinite(bGauss) || !isfinite(thetae) ||
+        !isfinite(sinPitch) || !isfinite(nuHz) ||
+        !(neCm3 >= 0.0) || !(bGauss >= 0.0) || !(thetae > 0.0) ||
+        !(sinPitch >= 0.0 && sinPitch <= 1.0) || !(nuHz > 0.0)) {
+        failureStage = 1u;
+        return RTCovariantThermalCoefficientInvalidV1;
+    }
+    // Exact zero-density/field/pitch limits have no synchrotron support and do
+    // not evaluate the fit.  They remain valid zero boundaries rather than
+    // numerical failures or artificial temperature clamps.
+    if (neCm3 == 0.0 || bGauss == 0.0 || sinPitch == 0.0) {
+        return RTCovariantThermalCoefficientEvaluatedV1;
+    }
+    if (!(thetae > RTCovariantDexterThetaeMinimumExclusiveV1)) {
+        return RTCovariantThermalCoefficientDomainExcludedV1;
+    }
+
+    const float electronChargeStatC = 4.80320680e-10;
+    const float speedLightCmS = 2.99792458e10;
+    const float electronMassG = 9.1093826e-28;
+    const float planckErgS = 6.6260693e-27;
+    const float sqrtThree = 1.7320508075688772;
+    const float fourPi = 12.566370614359172;
+    const float minimumNormal = 1.1754943508222875e-38;
+    const float logMinimumNormal = -87.3365447505531;
+    const float logMaximumFinite = 88.72283905206835;
+
+    // Authoritative dimensionless synchrotron frequency.  First try a
+    // range-stable product tree whose leading scale is O(10^6), rather than
+    // the pinned tree below which starts with e*B*sin(theta) and can make a
+    // subnormal that is later amplified by Theta_e^2.  Every product must be
+    // finite normal before this tree is trusted.  Otherwise retain the fully
+    // separated logarithmic fallback; no temperature cap or coefficient clamp
+    // is introduced.
+    float nuCriticalScaleNumerator = 3.0 * electronChargeStatC;
+    float nuCriticalScaleDenominator =
+        (fourPi * electronMassG) * speedLightCmS;
+    float nuCriticalScale =
+        nuCriticalScaleNumerator / nuCriticalScaleDenominator;
+    float nuCriticalScaledField = nuCriticalScale * bGauss;
+    float nuCriticalScaledPitch = nuCriticalScaledField * sinPitch;
+    float nuCriticalScaledTheta = nuCriticalScaledPitch * thetae;
+    float nuCriticalHzRangeStable = nuCriticalScaledTheta * thetae;
+    bool nuCriticalRangeStableConditioned =
+        isfinite(nuCriticalScaleNumerator) &&
+            nuCriticalScaleNumerator >= minimumNormal &&
+        isfinite(nuCriticalScaleDenominator) &&
+            nuCriticalScaleDenominator >= minimumNormal &&
+        isfinite(nuCriticalScale) && nuCriticalScale >= minimumNormal &&
+        isfinite(nuCriticalScaledField) &&
+            nuCriticalScaledField >= minimumNormal &&
+        isfinite(nuCriticalScaledPitch) &&
+            nuCriticalScaledPitch >= minimumNormal &&
+        isfinite(nuCriticalScaledTheta) &&
+            nuCriticalScaledTheta >= minimumNormal &&
+        isfinite(nuCriticalHzRangeStable) &&
+            nuCriticalHzRangeStable >= minimumNormal;
+    float logNuCriticalSeparated = precise::log(3.0) +
+        precise::log(electronChargeStatC) + precise::log(bGauss) +
+        precise::log(sinPitch) + 2.0 * precise::log(thetae) -
+        precise::log(fourPi) - precise::log(electronMassG) -
+        precise::log(speedLightCmS);
+    float logNuCritical = nuCriticalRangeStableConditioned
+        ? precise::log(nuCriticalHzRangeStable)
+        : logNuCriticalSeparated;
+    float logNuSMax = max(0.0, logNuCritical);
+    float logNuS = logNuSMax + precise::log(
+        precise::exp(-logNuSMax) +
+        precise::exp(logNuCritical - logNuSMax)
+    );
+    float logX = precise::log(nuHz) - logNuS;
+    float logX13 = logX / 3.0;
+    float x13Log = precise::exp(logX13);
+    if (!all(isfinite(float4(logNuCritical, logNuS, logX, logX13))) ||
+        !(x13Log > 0.0) || !isfinite(x13Log)) {
+        failureStage = 2u;
+        return RTCovariantThermalCoefficientInvalidV1;
+    }
+    float logPhysicalNuRatio = precise::log(nuHz) - logNuCritical;
+    if (!(logPhysicalNuRatio > precise::log(
+            RTCovariantDexterNuOverNuCriticalMinimumExclusiveV1))) {
+        return RTCovariantThermalCoefficientDomainExcludedV1;
+    }
+
+    float theta2 = thetae * thetae;
+    float synchNumeratorCharge = 3.0 * electronChargeStatC;
+    float synchNumeratorField = synchNumeratorCharge * bGauss;
+    float synchNumeratorPitch = synchNumeratorField * sinPitch;
+    float synchNumerator = synchNumeratorPitch * theta2;
+    float synchDenominatorMass = fourPi * electronMassG;
+    float synchDenominator = synchDenominatorMass * speedLightCmS;
+    float nuCriticalHz = synchNumerator / synchDenominator;
+    float nuS = nuCriticalHz + 1.0;
+    float x = nuHz / nuS;
+    float x13 = pow(x, 1.0 / 3.0);
+    bool synchFrequencyArithmeticConditioned =
+        isfinite(theta2) && theta2 >= minimumNormal &&
+        isfinite(synchNumeratorCharge) &&
+            synchNumeratorCharge >= minimumNormal &&
+        isfinite(synchNumeratorField) &&
+            synchNumeratorField >= minimumNormal &&
+        isfinite(synchNumeratorPitch) &&
+            synchNumeratorPitch >= minimumNormal &&
+        isfinite(synchNumerator) && synchNumerator >= minimumNormal &&
+        isfinite(synchDenominatorMass) &&
+            synchDenominatorMass >= minimumNormal &&
+        isfinite(synchDenominator) && synchDenominator >= minimumNormal &&
+        isfinite(nuCriticalHz) && nuCriticalHz >= minimumNormal &&
+        isfinite(nuS) && nuS >= minimumNormal &&
+        isfinite(x) && x >= minimumNormal &&
+        isfinite(x13) && x13 >= minimumNormal;
+
+    // Preserve the pinned direct operation path whenever both coefficients
+    // are normal binary32 values.  If the exponential tail or Planck factor
+    // falls below that range, reconstruct log(j_nu) and log(alpha_nu)
+    // independently.  This is essential: at high frequency B_nu can fall
+    // faster than j_nu, so underflow of j_nu never by itself proves that
+    // absorption is also negligible.
+    float invX13 = 1.0 / x13;
+    float fitPolynomial =
+        1.0 + 1.92 * invX13 + 0.9977 * invX13 * invX13;
+    float fitExponential = precise::exp(-1.8899 * x13);
+    float iFit = 2.5651 * fitPolynomial * fitExponential;
+
+    float chargeSquared = electronChargeStatC * electronChargeStatC;
+    float densityChargeSquared = neCm3 * chargeSquared;
+    float jNumerator = densityChargeSquared * nuHz;
+    float jDenominatorBase = 2.0 * sqrtThree * speedLightCmS;
+    float jDenominator = jDenominatorBase * theta2;
+    float jPrefactor = jNumerator / jDenominator;
+    float jNu = jPrefactor * iFit;
+
+    float planckNumerator = planckErgS * nuHz;
+    float electronRestEnergy =
+        electronMassG * speedLightCmS * speedLightCmS;
+    float planckDenominator = electronRestEnergy * thetae;
+    float planckX = planckNumerator / planckDenominator;
+    // Collapse the fixed h/(m_e c^2) scale before taking its logarithm.  This
+    // avoids summing several O(10-100) logs when only log(nu/Theta_e) varies.
+    float planckEnergyScale = planckErgS / electronRestEnergy;
+    float logPlanckX = precise::log(planckEnergyScale) +
+        (precise::log(nuHz) - precise::log(thetae));
+    if (!isfinite(logPlanckX) || logPlanckX > logMaximumFinite) {
+        failureStage = 8u;
+        return RTCovariantThermalCoefficientInvalidV1;
+    }
+    bool planckXArithmeticConditioned =
+        isfinite(planckNumerator) && planckNumerator >= minimumNormal &&
+        isfinite(electronRestEnergy) &&
+            electronRestEnergy >= minimumNormal &&
+        isfinite(planckDenominator) &&
+            planckDenominator >= minimumNormal &&
+        isfinite(planckX) && planckX >= minimumNormal;
+    bool planckXBelowNormal = logPlanckX < logMinimumNormal;
+    // The small-x log branch below needs -log(x), not a materialized x.
+    // When x is below FLT_MIN, zero is an exact binary32 sentinel for the
+    // O(x) polynomial correction while logPlanckX retains the full leading
+    // Rayleigh-Jeans factor. This avoids a device-dependent subnormal exp and
+    // does not clamp the physical exponent used by the coefficient logs.
+    float planckXLog = planckXArithmeticConditioned
+        ? planckX
+        : (planckXBelowNormal ? 0.0 : precise::exp(logPlanckX));
+    if ((!planckXBelowNormal && !(planckXLog > 0.0)) ||
+        !isfinite(planckXLog)) {
+        failureStage = 8u;
+        return RTCovariantThermalCoefficientInvalidV1;
+    }
+    float invExpm1 = 0.0;
+    bool planckEvaluationConditioned = planckXArithmeticConditioned;
+    if (planckEvaluationConditioned && planckX < 2.0e-3) {
+        // IPOLE radiation.c Bnu_inv Taylor branch, rearranged as 1/expm1(x).
+        float taylorLeading = planckX / 24.0;
+        float denom = taylorLeading *
+            (24.0 + planckX * (12.0 + planckX * (4.0 + planckX)));
+        if (denom > 0.0 && isfinite(denom)) {
+            invExpm1 = 1.0 / denom;
+        } else {
+            planckEvaluationConditioned = false;
+        }
+        planckEvaluationConditioned =
+            planckEvaluationConditioned &&
+            isfinite(taylorLeading) && taylorLeading >= minimumNormal &&
+            isfinite(denom) && denom >= minimumNormal;
+    } else if (planckEvaluationConditioned && planckX < 40.0) {
+        float denom = precise::exp(planckX) - 1.0;
+        if (denom > 0.0 && isfinite(denom)) {
+            invExpm1 = 1.0 / denom;
+        } else {
+            planckEvaluationConditioned = false;
+        }
+    } else if (planckEvaluationConditioned) {
+        float expMinus = precise::exp(-planckX);
+        if (!isfinite(expMinus) || expMinus < 0.0 || expMinus >= 1.0) {
+            planckEvaluationConditioned = false;
+        } else if (expMinus > 0.0) {
+            invExpm1 = expMinus / (1.0 - expMinus);
+        } else {
+            invExpm1 = 0.0;
+        }
+    }
+
+    // Independent log Planck factor.  In particular the small-x branch does
+    // not take log of `(x/24)*poly`: x/24 may be subnormal even though the
+    // final inverse and B_nu are normal after later multiplication.
+    float logInvExpm1 = 0.0;
+    if (planckXLog < 2.0e-3) {
+        float seriesPolynomial = 24.0 + planckXLog *
+            (12.0 + planckXLog * (4.0 + planckXLog));
+        if (!(seriesPolynomial > 0.0) || !isfinite(seriesPolynomial)) {
+            failureStage = 9u;
+            return RTCovariantThermalCoefficientInvalidV1;
+        }
+        logInvExpm1 = -logPlanckX + precise::log(24.0) -
+                      precise::log(seriesPolynomial);
+    } else if (planckXLog < 40.0) {
+        float stableDenom = precise::exp(planckXLog) - 1.0;
+        if (!(stableDenom > 0.0) || !isfinite(stableDenom)) {
+            failureStage = 10u;
+            return RTCovariantThermalCoefficientInvalidV1;
+        }
+        logInvExpm1 = -precise::log(stableDenom);
+    } else {
+        float stableExpMinus = precise::exp(-planckXLog);
+        if (!isfinite(stableExpMinus) || stableExpMinus < 0.0 ||
+            stableExpMinus >= 1.0) {
+            failureStage = 11u;
+            return RTCovariantThermalCoefficientInvalidV1;
+        }
+        logInvExpm1 = stableExpMinus > 0.0
+            ? -planckXLog - precise::log(1.0 - stableExpMinus)
+            : -planckXLog;
+    }
+    // Algebraically 2 h nu^3/c^2/expm1(x), ordered to stay representable in
+    // binary32 over the radio-to-visible frequency range.
+    float nuOverC = nuHz / speedLightCmS;
+    float nuOverCSquared = nuOverC * nuOverC;
+    float twoHNu = 2.0 * planckNumerator;
+    float planckSpectralPrefactor = twoHNu * nuOverCSquared;
+    float bNu = planckSpectralPrefactor * invExpm1;
+    float alphaNu = jNu / bNu;
+
+    // A normal final coefficient is not enough to certify this direct path:
+    // a subnormal exponential/prefactor can be quantized and later amplified
+    // back into the normal range.  Require every multiplicative intermediate
+    // that can carry coefficient significance to be a finite normal float.
+    // Otherwise the independent log reconstruction below is authoritative.
+    bool directIntermediatesConditioned =
+        synchFrequencyArithmeticConditioned &&
+        isfinite(invX13) && invX13 >= minimumNormal &&
+        isfinite(fitPolynomial) && fitPolynomial >= minimumNormal &&
+        isfinite(fitExponential) && fitExponential >= minimumNormal &&
+        isfinite(iFit) && iFit >= minimumNormal &&
+        isfinite(chargeSquared) && chargeSquared >= minimumNormal &&
+        isfinite(densityChargeSquared) && densityChargeSquared >= minimumNormal &&
+        isfinite(jNumerator) && jNumerator >= minimumNormal &&
+        isfinite(jDenominatorBase) && jDenominatorBase >= minimumNormal &&
+        isfinite(jDenominator) && jDenominator >= minimumNormal &&
+        isfinite(jPrefactor) && jPrefactor >= minimumNormal &&
+        isfinite(planckNumerator) && planckNumerator >= minimumNormal &&
+        isfinite(electronRestEnergy) && electronRestEnergy >= minimumNormal &&
+        isfinite(planckDenominator) && planckDenominator >= minimumNormal &&
+        isfinite(planckX) && planckX >= minimumNormal &&
+        planckEvaluationConditioned &&
+        isfinite(invExpm1) && invExpm1 >= minimumNormal &&
+        isfinite(nuOverC) && nuOverC >= minimumNormal &&
+        isfinite(nuOverCSquared) && nuOverCSquared >= minimumNormal &&
+        isfinite(twoHNu) && twoHNu >= minimumNormal &&
+        isfinite(planckSpectralPrefactor) &&
+            planckSpectralPrefactor >= minimumNormal &&
+        isfinite(bNu) && bNu >= minimumNormal;
+    bool directJResolved = isfinite(jNu) && jNu >= minimumNormal;
+    bool directAlphaResolved = isfinite(alphaNu) && alphaNu >= minimumNormal;
+    if (directIntermediatesConditioned &&
+        directJResolved && directAlphaResolved) {
+        jNuCgs = jNu;
+        alphaNuCgs = alphaNu;
+        return RTCovariantThermalCoefficientEvaluatedV1;
+    }
+
+    // Stable log-sum-exp for the Dexter polynomial. This also handles a very
+    // small positive x without overflowing invX13^2.
+    // Reuse the pinned direct dimensionless x^(1/3) only when every
+    // operation that formed it is a finite normal float.  This avoids the
+    // cancellation error of a long log-constant sum without ever reusing a
+    // subnormal Dexter exponential or coefficient partial product.
+    float x13ForCoefficient = synchFrequencyArithmeticConditioned
+        ? x13
+        : x13Log;
+    float logInvX13 = synchFrequencyArithmeticConditioned
+        ? -precise::log(x13)
+        : -logX13;
+    float logTerm1 = 0.0;
+    float logTerm2 = precise::log(1.92) + logInvX13;
+    float logTerm3 = precise::log(0.9977) + 2.0 * logInvX13;
+    float logTermMax = max(logTerm1, max(logTerm2, logTerm3));
+    float logFitPolynomial = logTermMax + precise::log(
+        precise::exp(logTerm1 - logTermMax) +
+        precise::exp(logTerm2 - logTermMax) +
+        precise::exp(logTerm3 - logTermMax)
+    );
+    float logIFit = precise::log(2.5651) + logFitPolynomial -
+                    1.8899 * x13ForCoefficient;
+    float emissivityScale = chargeSquared /
+        (2.0 * sqrtThree * speedLightCmS);
+    float logJNu =
+        (precise::log(neCm3) - 2.0 * precise::log(thetae)) +
+        (precise::log(nuHz) + logIFit) +
+        precise::log(emissivityScale);
+    // Keep every positive factor separate: forming 2*h*nu or nu/c before
+    // taking the logarithm would reintroduce the very underflow this branch
+    // exists to avoid at broad-domain test frequencies.
+    float logBNu = precise::log(2.0) + precise::log(planckErgS) +
+                   3.0 * precise::log(nuHz) -
+                   2.0 * precise::log(speedLightCmS) + logInvExpm1;
+    // Form alpha independently instead of subtracting two already-rounded
+    // broad-dynamic-range logarithms.  The expanded expression is exactly
+    // log(j_nu/B_nu), but it cancels the common frequency/light-speed terms
+    // symbolically before binary32 rounding.  This matters in the valid
+    // pure-absorption tail, where both j_nu and B_nu are individually below
+    // FLT_MIN while their ratio remains a normal coefficient.
+    float absorptionScale =
+        (chargeSquared * speedLightCmS) /
+        (4.0 * sqrtThree * planckErgS);
+    float logAlphaNu =
+        (precise::log(neCm3) - 2.0 * precise::log(thetae)) +
+        ((logIFit - 2.0 * precise::log(nuHz)) - logInvExpm1) +
+        precise::log(absorptionScale);
+    if (!all(isfinite(float4(logIFit, logJNu, logBNu, logAlphaNu)))) {
+        failureStage = 14u;
+        return RTCovariantThermalCoefficientInvalidV1;
+    }
+    if (logJNu > logMaximumFinite || logAlphaNu > logMaximumFinite) {
+        // A positive coefficient above binary32 cannot be safely consumed by
+        // the scalar transfer ABI. Do not clamp a physically opaque sample.
+        failureStage = 15u;
+        return RTCovariantThermalCoefficientInvalidV1;
+    }
+
+    bool jRepresentable = logJNu >= logMinimumNormal;
+    bool alphaRepresentable = logAlphaNu >= logMinimumNormal;
+    float jRecovered = jRepresentable ? precise::exp(logJNu) : 0.0;
+    float alphaRecovered = alphaRepresentable ? precise::exp(logAlphaNu) : 0.0;
+    if ((jRepresentable && (!(jRecovered >= minimumNormal) || !isfinite(jRecovered))) ||
+        (alphaRepresentable &&
+         (!(alphaRecovered >= minimumNormal) || !isfinite(alphaRecovered)))) {
+        failureStage = 16u;
+        return RTCovariantThermalCoefficientInvalidV1;
+    }
+
+    jNuCgs = jRecovered;
+    alphaNuCgs = alphaRecovered;
+    if (!jRepresentable && !alphaRepresentable) {
+        failureStage = 100u; // certified two-coefficient zero tail
+    } else if (!jRepresentable) {
+        failureStage = 101u; // pure-absorption representable tail
+    } else if (!alphaRepresentable) {
+        failureStage = 102u; // pure-emission representable tail
+    } else {
+        failureStage = 103u; // both coefficients recovered in log domain
+    }
+    return RTCovariantThermalCoefficientEvaluatedV1;
+}
+
+// Stable coefficient API used by validation probes that need only the
+// evaluated/domain/invalid classification. Production RT-COV-1b additionally
+// consumes the stage overload above for fail-closed first-failure telemetry.
+static inline uint disk_grmhd_thermal_synchrotron_dexter_i_cgs_v1(
+    float neCm3,
+    float bGauss,
+    float thetae,
+    float sinPitch,
+    float nuHz,
+    thread float& jNuCgs,
+    thread float& alphaNuCgs)
+{
+    uint ignoredFailureStage = 0u;
+    return disk_grmhd_thermal_synchrotron_dexter_i_cgs_v1(
+        neCm3, bGauss, thetae, sinPitch, nuHz,
+        jNuCgs, alphaNuCgs, ignoredFailureStage
+    );
+}
+
 
 static inline bool volume_commit_grmhd_visible_surface_hit(float3 pos,
                                                            float3 obs,
@@ -1021,7 +1472,7 @@ static inline bool volume_commit_grmhd_visible_surface_hit(float3 pos,
                                                            float rhoThreshold,
                                                            float rho,
                                                            float vR,
-                                                           float LzConst,
+                                                           KerrRayConstants rayConstants,
                                                            float pr0,
                                                            float pr1,
                                                            constant Params& P,
@@ -1112,11 +1563,18 @@ static inline bool volume_commit_grmhd_visible_surface_hit(float3 pos,
         bContrast = length(bVecHit) / max(bAvg, 1e-30);
     }
 
-    float g = disk_grmhd_approx_gfactor(rHit, phiHit, obs, vol0Hit.z, vol0Hit.w, vol1Hit.x, P);
-    if (FC_METRIC != 0) {
-        g = disk_visible_kerr_ku_gfactor(rHit, tHit, LzConst, pr0, pr1, P);
+    float g = disk_grmhd_approx_gfactor(rHit, phiHit, obs, vol0Hit.z, vol0Hit.w, vol1Hit.x,
+                                        rayConstants, P);
+    if (!metric_uses_schwarzschild_chart(P)) {
+        g = disk_visible_kerr_ku_gfactor(rHit, tHit, rayConstants, pr0, pr1, P);
     }
-    if (!isfinite(g)) g = 1.0;
+    if (!(g > 0.0) || !isfinite(g)) {
+        havePrevVisibleSample = true;
+        prevRho = rho;
+        prevPos = pos;
+        prevT = t;
+        return false;
+    }
 
     float teff = disk_grmhd_visible_temperature(rHit, rhoHit, thetaeHit, bVecHit, P);
     if (!(teff > 1.0) || !isfinite(teff)) {
@@ -1151,7 +1609,8 @@ static inline bool volume_commit_grmhd_visible_surface_hit(float3 pos,
     A.surfaceHit = 1u;
     A.w = 1.0;
     A.I = 1e-20;
-    A.temp4 = pow(max(teff, 1.0), 4.0);
+    A.tempScaleK = max(teff, 1.0);
+    A.temp4Scaled = 1.0;
     A.g = clamp(g, 1e-4, 1e4);
     A.r = rHit;
     A.vr = vRHit;

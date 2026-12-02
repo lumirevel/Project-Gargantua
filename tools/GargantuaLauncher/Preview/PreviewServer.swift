@@ -10,6 +10,11 @@ struct PreviewPipelineInvocation: Sendable {
     let environment: [String: String]
 }
 
+struct PreviewCommandResult: Sendable {
+    let command: [String]?
+    let diagnostic: String
+}
+
 /// Manages a persistent "warm" `Blackhole --serve` process so the interactive
 /// preview reuses the same renderer as the final output without paying the
 /// pipeline/atlas setup cost on every frame.
@@ -27,11 +32,19 @@ final class PreviewServer {
 
     /// Called on the main actor with each freshly rendered frame.
     var onFrame: ((NSImage) -> Void)?
+    /// Called when a current renderer failure makes the previously published
+    /// image unsafe to present as evidence for the active request/setup.
+    var onFrameInvalidated: ((String) -> Void)?
     /// Called with short status strings for the HUD.
     var onStatus: ((Bool, String) -> Void)?
     /// Called after a reconfig's frame has been delivered — the model uses it to
     /// ladder-refine the (deliberately low-res, fast-profile) adjusted view.
     var onReconfigApplied: (() -> Void)?
+    /// Called only when the renderer acknowledges the matching atlas-time
+    /// request. The phase/quality binding lets the model refine after a paused
+    /// full-profile frame without mistaking an older coalesced Play frame for
+    /// the requested settle point.
+    var onAtlasTimeApplied: ((Double, Bool) -> Void)?
 
     private var process: Process?
     private var stdinHandle: FileHandle?
@@ -42,7 +55,10 @@ final class PreviewServer {
     private var launchGeneration = 0
 
     private var latestCamera: (pose: String, fast: Bool)?  // most recent requested pose
+    private var pendingAtlasTime: (phase: Double, fast: Bool)?
     private var sentCamera: String?       // pose/command key currently being rendered
+    private var sentSequence: Int?
+    private var sentAtlasTime: (phase: Double, fast: Bool)?
     private var pendingReconfig: QueuedReconfig?  // argv file for an interpreter-only recompose
     private var sentReconfig: QueuedReconfig?
     private var seq = 0
@@ -56,7 +72,10 @@ final class PreviewServer {
         setupToken == token && canReconfigure
     }
     private var lineBuffer = ""
+    private var diagnosticTail = ""
     private var firstFrameDeadline = Date.distantFuture
+    private var receivedFirstFrame = false
+    private var firstFrameWarning: DispatchWorkItem?
 
     /// PATH the launcher uses for child processes.
     private static let pathValue: String = {
@@ -71,7 +90,7 @@ final class PreviewServer {
     /// run_pipeline.sh BH_PRINT_CMD); `imageOut` is where each frame is written.
     func configure(token newToken: String,
                    imageOut: String,
-                   commandProvider: @escaping @Sendable () -> [String]?) {
+                   commandProvider: @escaping @Sendable () -> PreviewCommandResult) {
         // Same setup already running or being launched -> reuse it.
         if newToken == token && (process != nil || launching) { return }
         token = newToken
@@ -85,6 +104,15 @@ final class PreviewServer {
     /// ladder-top frame always renders full quality.
     func render(camera: String, fast: Bool = false) {
         latestCamera = (pose: camera, fast: fast)
+        pumpIfIdle()
+    }
+
+    func renderAtlasTime(_ phase: Double, fast: Bool = false, certifiedRadiativeTeff: Bool) {
+        guard certifiedRadiativeTeff else {
+            onStatus?(false, "MRI time render rejected: source has no certified radiative T_eff.")
+            return
+        }
+        pendingAtlasTime = (phase: phase, fast: fast)
         pumpIfIdle()
     }
 
@@ -119,11 +147,21 @@ final class PreviewServer {
         process = nil
         stdinHandle = nil
         ready = false
+        latestCamera = nil
+        pendingAtlasTime = nil
+        sentCamera = nil
+        sentSequence = nil
+        sentAtlasTime = nil
+        lineBuffer = ""
+        diagnosticTail = ""
+        receivedFirstFrame = false
+        firstFrameWarning?.cancel()
+        firstFrameWarning = nil
     }
 
     // MARK: - Launch
 
-    private func relaunch(commandProvider: @escaping @Sendable () -> [String]?) {
+    private func relaunch(commandProvider: @escaping @Sendable () -> PreviewCommandResult) {
         shutdown()
         launching = true
         launchGeneration += 1
@@ -131,12 +169,14 @@ final class PreviewServer {
         onStatus?(true, "Starting renderer…")
 
         DispatchQueue.global(qos: .userInitiated).async {
-            let command = commandProvider()
+            let result = commandProvider()
             DispatchQueue.main.async {
                 guard generation == self.launchGeneration else { return }
                 self.launching = false
-                guard let command, command.count >= 2 else {
-                    self.onStatus?(false, "Renderer not built — run a Final Render once.")
+                guard let command = result.command, command.count >= 2 else {
+                    let detail = result.diagnostic.isEmpty ? "no command was produced" : result.diagnostic
+                    self.onFrameInvalidated?("renderer/source preparation failed")
+                    self.onStatus?(false, "Renderer/source preparation failed: \(detail)")
                     return
                 }
                 self.startProcess(command: command, generation: generation)
@@ -157,7 +197,11 @@ final class PreviewServer {
         process.environment = env
         process.standardInput = stdinPipe
         process.standardOutput = stdoutPipe
-        process.standardError = FileHandle.nullDevice
+        // Startup/configuration failures are commonly written to stderr. Merge
+        // it into the protocol pipe and retain a bounded tail so an unexpected
+        // renderer exit becomes an actionable GUI message instead of a preview
+        // that remains stuck on "Warming up…".
+        process.standardError = stdoutPipe
 
         let readHandle = stdoutPipe.fileHandleForReading
         readHandle.readabilityHandler = { handle in
@@ -168,8 +212,25 @@ final class PreviewServer {
                 self.ingest(text)
             }
         }
-        process.terminationHandler = { _ in
+        process.terminationHandler = { [weak self] terminated in
             readHandle.readabilityHandler = nil
+            Task { @MainActor [weak self] in
+                guard let self,
+                      generation == self.launchGeneration,
+                      self.process === terminated else { return }
+                self.process = nil
+                self.stdinHandle = nil
+                self.ready = false
+                self.sentCamera = nil
+                self.sentSequence = nil
+                self.sentAtlasTime = nil
+                self.finishSentReconfig()
+                let detail = self.lastRendererDiagnostic()
+                let suffix = detail.isEmpty ? "exit status \(terminated.terminationStatus)" : detail
+                try? FileManager.default.removeItem(atPath: self.imageOut)
+                self.onFrameInvalidated?("renderer stopped")
+                self.onStatus?(false, "Renderer stopped: \(suffix)")
+            }
         }
 
         do {
@@ -178,16 +239,56 @@ final class PreviewServer {
             self.stdinHandle = stdinPipe.fileHandleForWriting
             self.ready = false
             self.lineBuffer = ""
+            self.diagnosticTail = ""
             self.firstFrameDeadline = Date().addingTimeInterval(45)
+            self.receivedFirstFrame = false
+            let warning = DispatchWorkItem { [weak self, weak process] in
+                guard let self,
+                      let process,
+                      generation == self.launchGeneration,
+                      self.process === process,
+                      !self.receivedFirstFrame,
+                      Date() >= self.firstFrameDeadline else { return }
+                self.onStatus?(true, "First frame is still pending (Metal warm-up or a stall); preparation and renderer logs are captured.")
+            }
+            self.firstFrameWarning = warning
+            DispatchQueue.main.asyncAfter(deadline: .now() + 45, execute: warning)
             onStatus?(true, "Warming up…")
         } catch {
+            try? FileManager.default.removeItem(atPath: imageOut)
+            onFrameInvalidated?("renderer start failed")
             onStatus?(false, "Failed to start renderer: \(error.localizedDescription)")
         }
     }
 
     // MARK: - Protocol
 
+    /// The initial frame 0 is publishable only when no newer request is in
+    /// flight. Every requested frame must acknowledge the exact sent sequence.
+    /// Keep this pure decision separately executable in the protocol harness.
+    nonisolated static func shouldPublishFrame(
+        frameSequence: Int?,
+        sentSequence: Int?
+    ) -> Bool {
+        guard let frameSequence else { return false }
+        if frameSequence == 0 { return sentSequence == nil }
+        return frameSequence == sentSequence
+    }
+
+    /// A sequence-less error is process-wide. A sequenced error owns state only
+    /// when it matches the request currently in flight.
+    nonisolated static func shouldInvalidateFrameForError(
+        errorSequence: Int?,
+        sentSequence: Int?
+    ) -> Bool {
+        errorSequence == nil || errorSequence == sentSequence
+    }
+
     private func ingest(_ text: String) {
+        diagnosticTail += text
+        if diagnosticTail.count > 6000 {
+            diagnosticTail = String(diagnosticTail.suffix(6000))
+        }
         lineBuffer += text
         while let nl = lineBuffer.firstIndex(of: "\n") {
             let line = String(lineBuffer[..<nl])
@@ -197,21 +298,64 @@ final class PreviewServer {
     }
 
     private func handleLine(_ line: String) {
-        if line == "SERVE_READY" {
+        if line.hasPrefix("SERVE_READY") {
             ready = true
             onStatus?(true, "Renderer ready")
             pumpIfIdle()
         } else if line.hasPrefix("SERVE_FRAME") {
-            loadFrame()
+            let components = line.split(separator: " ")
+            let frameSequence = components.count >= 2 ? Int(components[1]) : nil
+            // Parse and bind the acknowledgement before touching imageOut. A
+            // mismatched frame may share the same output path with a newer
+            // request and must never republish stale pixels.
+            guard Self.shouldPublishFrame(
+                frameSequence: frameSequence,
+                sentSequence: sentSequence
+            ) else {
+                pumpIfIdle()
+                return
+            }
+            receivedFirstFrame = true
+            firstFrameWarning?.cancel()
+            firstFrameWarning = nil
+            let frameLoaded = loadFrame()
+            if !frameLoaded {
+                try? FileManager.default.removeItem(atPath: imageOut)
+                onFrameInvalidated?("renderer frame was missing or unreadable")
+                onStatus?(false, "Renderer error: frame was missing or unreadable")
+            }
             let wasReconfig = sentReconfig != nil
+            let appliedAtlasTime = sentAtlasTime
             finishSentReconfig()
             sentCamera = nil // free to render the next pose
-            if wasReconfig { onReconfigApplied?() }
+            sentSequence = nil
+            sentAtlasTime = nil
+            if frameLoaded && wasReconfig { onReconfigApplied?() }
+            if frameLoaded, let appliedAtlasTime {
+                onAtlasTimeApplied?(appliedAtlasTime.phase, appliedAtlasTime.fast)
+            }
             pumpIfIdle()
         } else if line.hasPrefix("SERVE_ERROR") {
+            let components = line.split(separator: " ")
+            let errorSequence = components.count >= 2 ? Int(components[1]) : nil
+            guard Self.shouldInvalidateFrameForError(
+                errorSequence: errorSequence,
+                sentSequence: sentSequence
+            ) else {
+                pumpIfIdle()
+                return
+            }
+            receivedFirstFrame = true
+            firstFrameWarning?.cancel()
+            firstFrameWarning = nil
             finishSentReconfig()
             sentCamera = nil
-            onStatus?(false, "Renderer error")
+            sentSequence = nil
+            sentAtlasTime = nil
+            try? FileManager.default.removeItem(atPath: imageOut)
+            onFrameInvalidated?("renderer request failed")
+            let detail = line.dropFirst("SERVE_ERROR".count).trimmingCharacters(in: .whitespaces)
+            onStatus?(false, detail.isEmpty ? "Renderer error" : "Renderer error: \(detail)")
             pumpIfIdle()
         }
     }
@@ -231,28 +375,47 @@ final class PreviewServer {
             sentReconfig = reconfig
             sentCamera = "reconfig"
             seq += 1
+            sentSequence = seq
+            sentAtlasTime = nil
             stdinHandle?.write(Data("reconfig \(reconfig.argvFile) \(seq) fast\n".utf8))
             onStatus?(true, "Adjusting…")
             return
         }
-        // Render only the newest pose; intermediate ones are skipped.
-        guard let camera = latestCamera else { return }
-        let key = camera.pose + (camera.fast ? " fast" : "")
-        guard key != sentCamera else { return }
-        latestCamera = nil
-        sentCamera = key
-        seq += 1
-        stdinHandle?.write(Data("\(camera.pose) \(seq)\(camera.fast ? " fast" : "")\n".utf8))
-        onStatus?(true, "Rendering…")
+        // Camera interaction wins over animation. Otherwise a continuously
+        // replenished 30 Hz atlas request can starve the queued orbit pose and
+        // make the preview feel frozen while Play is active. Intermediate pose
+        // and time requests are independently coalesced to their newest values.
+        if let camera = latestCamera {
+            let key = camera.pose + (camera.fast ? " fast" : "")
+            guard key != sentCamera else { return }
+            latestCamera = nil
+            sentCamera = key
+            seq += 1
+            sentSequence = seq
+            sentAtlasTime = nil
+            stdinHandle?.write(Data("\(camera.pose) \(seq)\(camera.fast ? " fast" : "")\n".utf8))
+            onStatus?(true, "Rendering…")
+            return
+        }
+        if let request = pendingAtlasTime {
+            pendingAtlasTime = nil
+            sentCamera = "time"
+            seq += 1
+            sentSequence = seq
+            sentAtlasTime = request
+            stdinHandle?.write(Data("time \(request.phase) \(seq)\(request.fast ? " fast" : "")\n".utf8))
+            onStatus?(true, "Interpolating MRI snapshot…")
+        }
     }
 
-    private func loadFrame() {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: imageOut)) else { return }
+    private func loadFrame() -> Bool {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: imageOut)) else { return false }
         // The warm renderer writes raw P6 PPM (see LauncherModel.previewOutputPath),
         // so decode the bytes directly — no PNG codec, no NSImage(data:) round-trip.
-        guard let image = Self.imageFromPPM(data) ?? NSImage(data: data) else { return }
+        guard let image = Self.imageFromPPM(data) ?? NSImage(data: data) else { return false }
         onFrame?(image)
         onStatus?(false, "Live")
+        return true
     }
 
     private func cleanupPendingReconfigs() {
@@ -275,6 +438,18 @@ final class PreviewServer {
 
     private func removeReconfigFile(_ path: String) {
         try? FileManager.default.removeItem(atPath: path)
+    }
+
+    private func lastRendererDiagnostic() -> String {
+        let lines = diagnosticTail
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        let preferred = lines.last {
+            let lower = $0.lowercased()
+            return lower.contains("error:") || lower.contains("fatal") || lower.hasPrefix("serve_error")
+        }
+        return String((preferred ?? lines.last ?? "").suffix(500))
     }
 
     /// Decode a binary P6 PPM ("P6\n<w> <h>\n<maxval>\n<raw RGB>") into an NSImage by

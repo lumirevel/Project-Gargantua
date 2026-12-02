@@ -121,6 +121,9 @@ python3 scripts/validate_transfer_gfactor_maps.py
 python3 scripts/validate_transfer_static_renderer_fixture.py
 python3 scripts/validate_transfer_raw_g_debug.py
 python3 scripts/validate_transfer_same_tetrad_renderer_fixture.py
+python3 scripts/validate_covariant_transfer_reference.py
+python3 scripts/validate_rt_covariant_metal_probe.py \
+  --out-dir /private/tmp/bh_rt_covariant_metal_probe
 ```
 
 The scalar baseline writes `/private/tmp/bh_transfer_scalar_baseline.json`. It
@@ -161,6 +164,24 @@ and reads `--realism-debug same-tetrad-g` from a float HDR32 intermediate. It
 gates the isolated local reference case `u_emit == u_obs`, where
 `(k_mu u_obs^mu) / (k_mu u_emit^mu) == 1`, without changing physical scene
 radiance or presentation output.
+
+The standalone covariant-transfer reference writes
+`/private/tmp/bh_covariant_transfer_reference/covariant_transfer_reference_metrics.json`.
+It fixes the positive source-to-observer invariant Stokes-I segment equation,
+units, frame transforms, analytic slab limits, and refinement behavior. It also
+compiles and executes the exact pinned IPOLE `approximate_solve` function for a
+constant-coefficient scalar matrix. This is a scoped external-function check,
+not production Metal, full IPOLE/grtrans, polarization, or image promotion;
+`RT-0` and `RT-1` remain blocked beyond that subdomain.
+
+The validation-only Metal bridge writes
+`/private/tmp/bh_rt_covariant_metal_probe/rt_covariant_metal_probe_report.json`.
+It executes the same scalar kinematic/path/transfer algebra on the GPU and
+requires a fresh pinned IPOLE reference plus binary64, unit, convergence,
+fail-closed, signed-`q_t`, and mutation gates. Its strongest allowed status is
+`PASS-SCOPED-RT-COV-1A-METAL`; it neither activates the production GRMHD lane
+nor promotes physical coefficient generation, images, polarization, or
+absolute flux.
 
 ## Phase 4: Source Model Registry
 

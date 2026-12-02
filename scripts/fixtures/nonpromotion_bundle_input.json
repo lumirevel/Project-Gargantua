@@ -1,0 +1,6 @@
+{
+  "attemptNetwork": true,
+  "expectedDerivedValue": "DEPENDENCY:DETERMINISTIC-INPUT-V1",
+  "payload": "deterministic-input-v1",
+  "schema": "blackhole-validator-bundle-nonpromotion-input-v1"
+}

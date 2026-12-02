@@ -1,0 +1,29 @@
+{
+  "argvSchemaID": "nonpromotion-execution-fixture-argv-v1",
+  "claimProfile": "nonpromotion-validator-execution-fixture-v1",
+  "dependencies": [
+    {
+      "kind": "python-source",
+      "mountPath": "fixture_dependency.py",
+      "name": "fixture_dependency",
+      "sourcePath": "scripts/fixtures/nonpromotion_bundle_dependency.py"
+    }
+  ],
+  "evidenceID": "NONPROMOTION_EXECUTION_FIXTURE",
+  "immutableInputs": [
+    {
+      "kind": "json",
+      "mountPath": "inputs/fixture_input.json",
+      "name": "fixture_input",
+      "sourcePath": "scripts/fixtures/nonpromotion_bundle_input.json"
+    }
+  ],
+  "purpose": "validator-execution-nonpromotion-fixture",
+  "schema": "blackhole-scientific-validator-execution-definition-v1",
+  "validator": {
+    "mountPath": "validator.py",
+    "name": "nonpromotion_bundle_validator.py",
+    "sourcePath": "scripts/fixtures/nonpromotion_bundle_validator.py",
+    "version": "nonpromotion-bundle-validator-v1"
+  }
+}

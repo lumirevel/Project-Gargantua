@@ -18,7 +18,7 @@ func diskInnerRadiusM(metric: Int32, spin: Double, rs: Double) -> Double {
     let massLen = 0.5 * rs
     let rI = diskKerrISCOM(spin) * massLen
     let rH = diskHorizonRadiusM(metric: metric, spin: spin, rs: rs)
-    return max(rI, rH * (1.0 + 16.0e-5))
+    return max(rI, rH * (1.0 + 32.0e-5))
 }
 
 @inline(__always)

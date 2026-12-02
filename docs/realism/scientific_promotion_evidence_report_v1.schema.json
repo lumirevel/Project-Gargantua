@@ -1,0 +1,140 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://blackhole.local/schemas/scientific_promotion_evidence_report_v1.schema.json",
+  "title": "Blackhole scoped-promotion evidence semantic report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "evidenceID",
+    "supportedEvidenceValidatorVersion",
+    "claimProfile",
+    "status",
+    "evidencePromotionPassed",
+    "scientificPromotionPassed",
+    "fullRendererPromotion",
+    "wholeRendererPromotionAllowed",
+    "bindings",
+    "gates",
+    "thresholds",
+    "results",
+    "mutationControls"
+  ],
+  "properties": {
+    "schema": {
+      "const": "blackhole-scientific-promotion-evidence-report-v1"
+    },
+    "evidenceID": {
+      "enum": [
+        "SCHWARZSCHILD_GEODESIC_REFERENCE",
+        "SCHWARZSCHILD_GEODESIC_CONVERGENCE",
+        "NULL_TERMINAL_LEDGER",
+        "NT_FLUX_SIM5",
+        "NT_LUMINOSITY_SIM5",
+        "NT_OBSERVER_SPECTRUM_EXTERNAL",
+        "INTRINSIC_SOURCE_OBSERVER_INDEPENDENCE",
+        "SCIENTIFIC_RAW_PURITY",
+        "NT_CORRECTION_DOMAIN_NO_FALLBACK",
+        "FINITE_ANNULUS_LIMB_LAW_REFERENCE",
+        "RELEASE_PRODUCT_REPRODUCIBILITY"
+      ]
+    },
+    "supportedEvidenceValidatorVersion": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,127}$"
+    },
+    "claimProfile": {
+      "const": "analytic-thin-schwarzschild-static-v1"
+    },
+    "status": {
+      "const": "PASS-SCOPED"
+    },
+    "evidencePromotionPassed": {
+      "const": true
+    },
+    "scientificPromotionPassed": {
+      "const": false
+    },
+    "fullRendererPromotion": {
+      "const": false
+    },
+    "wholeRendererPromotionAllowed": {
+      "const": false
+    },
+    "bindings": {
+      "$ref": "#/$defs/bindings"
+    },
+    "gates": {
+      "type": "object",
+      "minProperties": 2,
+      "maxProperties": 3,
+      "additionalProperties": {
+        "const": true
+      }
+    },
+    "thresholds": {
+      "type": "object",
+      "minProperties": 1
+    },
+    "results": {
+      "type": "object",
+      "minProperties": 1
+    },
+    "mutationControls": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Z0-9][A-Z0-9._-]{1,127}$"
+          },
+          "status": {
+            "const": "REJECTED"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "bindings": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "manifestSHA256",
+        "executableSHA256",
+        "metalLibrarySHA256",
+        "sourceAggregateSHA256",
+        "resolvedConfigSHA256"
+      ],
+      "properties": {
+        "manifestSHA256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "executableSHA256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "metalLibrarySHA256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "sourceAggregateSHA256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "resolvedConfigSHA256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    }
+  }
+}

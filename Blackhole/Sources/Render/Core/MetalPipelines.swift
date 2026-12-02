@@ -20,16 +20,53 @@ struct RenderPipelines {
     let lumHistLinearTileCloudPipeline: MTLComputePipelineState
     let solveCloudStatsPipeline: MTLComputePipelineState
     let solveExposurePipeline: MTLComputePipelineState
+    let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
 }
 
 enum MetalPipelines {
+    /// Match only the observed Apple compiler-service transport failure.  In
+    /// particular, do not key a retry on numeric code 141: the renderer also
+    /// owns an unrelated Blackhole-domain code 141.
+    static func isCompilerServiceUnavailable(_ error: Error) -> Bool {
+        var pending: [NSError] = [error as NSError]
+        var visited = Set<ObjectIdentifier>()
+        while let current = pending.popLast() {
+            let identity = ObjectIdentifier(current)
+            guard visited.insert(identity).inserted else { continue }
+
+            let text = [
+                current.domain,
+                current.localizedDescription,
+                current.localizedFailureReason ?? "",
+                current.localizedRecoverySuggestion ?? ""
+            ].joined(separator: " ").lowercased()
+            if text.contains("mtlcompilerservice")
+                && (text.contains("unable to reach")
+                    || text.contains("reentrancy avoided")) {
+                return true
+            }
+            if let underlying = current.userInfo[NSUnderlyingErrorKey] as? NSError {
+                pending.append(underlying)
+            }
+            for value in current.userInfo.values {
+                if let nested = value as? NSError {
+                    pending.append(nested)
+                } else if let nested = value as? [NSError] {
+                    pending.append(contentsOf: nested)
+                }
+            }
+        }
+        return false
+    }
+
     static func makeFunctionConstants(
         metric: Int32,
         physicsMode: UInt32,
         visibleMode: UInt32,
         traceDebugOff: UInt32,
         grmhdWeightMode: UInt32,
-        visibleEmissionMode: UInt32
+        visibleEmissionMode: UInt32,
+        covariantGRMHDRT: UInt32
     ) -> MTLFunctionConstantValues {
         let fc = MTLFunctionConstantValues()
         var m = metric
@@ -38,12 +75,14 @@ enum MetalPipelines {
         var d = traceDebugOff
         var w = grmhdWeightMode
         var e = visibleEmissionMode
+        var c = covariantGRMHDRT
         fc.setConstantValue(&m, type: .int, index: 0)
         fc.setConstantValue(&p, type: .uint, index: 1)
         fc.setConstantValue(&v, type: .uint, index: 2)
         fc.setConstantValue(&d, type: .uint, index: 3)
         fc.setConstantValue(&w, type: .uint, index: 4)
         fc.setConstantValue(&e, type: .uint, index: 5)
+        fc.setConstantValue(&c, type: .uint, index: 6)
         return fc
     }
 
@@ -51,6 +90,7 @@ enum MetalPipelines {
         device: MTLDevice,
         library: MTLLibrary,
         traceKernelName: String,
+        traceLinearKernelName: String,
         composeLinearTileKernelName: String,
         metric: Int32,
         physicsMode: UInt32,
@@ -58,70 +98,129 @@ enum MetalPipelines {
         traceDebugOff: UInt32,
         grmhdWeightMode: UInt32,
         visibleEmissionMode: UInt32,
+        covariantGRMHDRT: UInt32,
+        scientificLinearCompose: Bool = false,
+        mriPreviewEyeCompose: Bool = false,
+        normalizedCollisionDiagnosticCompose: Bool = false,
         compileCollisionCompose: Bool = true,
         compileCollisionFinalCompose: Bool = true,
-        compileBHLinearTileCompose: Bool = true
+        compileBHLinearTileCompose: Bool = true,
+        compileMRIAtlasSourceRefresh: Bool = false
     ) throws -> RenderPipelines {
-        let fc = makeFunctionConstants(
-            metric: metric,
-            physicsMode: physicsMode,
-            visibleMode: visibleMode,
-            traceDebugOff: traceDebugOff,
-            grmhdWeightMode: grmhdWeightMode,
-            visibleEmissionMode: visibleEmissionMode
-        )
-
         let tracePipelines = ProcessInfo.processInfo.environment["BH_TRACE_PIPELINES"] == "1"
-        let traceLiteName = traceKernelName.hasSuffix("Global") ? "renderBHClassicLiteGlobal" : "renderBHClassicLite"
+        let ksPrimaryCandidate =
+            traceKernelName.hasPrefix("renderBHKSCartesianPrimaryCandidate")
+        let traceLiteName: String
+        if ksPrimaryCandidate {
+            traceLiteName = traceKernelName.hasSuffix("Global")
+                ? "renderBHKSCartesianPrimaryCandidateLiteGlobal"
+                : "renderBHKSCartesianPrimaryCandidateLite"
+        } else {
+            traceLiteName = traceKernelName.hasSuffix("Global")
+                ? "renderBHClassicLiteGlobal" : "renderBHClassicLite"
+        }
 
         // Kernels to compile for this configuration. Disabled compose variants fall
         // back to an already-compiled pipeline below, so they are not listed here.
         // (The full collision compose kernel pulls in the entire legacy/material
         // shader surface; direct-linear HDR paths never call it, so it is only
         // compiled when the execution plan can actually reach it.)
+        let collisionFinalComposeName =
+            normalizedCollisionDiagnosticCompose
+            ? "composeBHNormalizedDiagnostic"
+            : (scientificLinearCompose
+                ? "composeBHScientificLinear" : "composeBH")
+        let linearFullFinalComposeName = scientificLinearCompose
+            ? "composeBHLinearScientificLinear"
+            : (mriPreviewEyeCompose
+                ? "composeBHLinearMRIPreviewEye" : "composeBHLinear")
+        let linearTileFinalComposeName = scientificLinearCompose
+            ? "composeBHLinearTileScientificLinear"
+            : (mriPreviewEyeCompose
+                ? "composeBHLinearTileMRIPreviewEye" : "composeBHLinearTile")
+
         var names: Set<String> = [
-            traceKernelName, traceLiteName, "renderBHLinearGlobal",
+            traceKernelName, traceLiteName, traceLinearKernelName,
             "composeLinearRGB", "composeLinearRGBLite",
             composeLinearTileKernelName, "composeLinearRGBTileLite",
-            "composeBHLinear",
+            linearFullFinalComposeName,
             "composeCloudHistLinear", "composeLumHistLinear", "composeLumHistLinearTileCloud",
             "composeSolveCloudStats", "composeSolveExposure"
         ]
-        if compileBHLinearTileCompose { names.insert("composeBHLinearTile") }
-        if compileCollisionFinalCompose { names.insert("composeBH") }
+        if compileBHLinearTileCompose { names.insert(linearTileFinalComposeName) }
+        if compileCollisionFinalCompose { names.insert(collisionFinalComposeName) }
         if compileCollisionCompose {
             names.insert("composeCloudHist")
             names.insert("composeCloudHistLite")
             names.insert("composeLumHist")
         }
+        if compileMRIAtlasSourceRefresh {
+            names.insert("refreshMRIAtlasSurfaceSource")
+        }
 
-        // Compile the unique kernels concurrently. Pipeline-state creation and
-        // library function specialisation are thread-safe, so fanning the ~17 serial
-        // compiles across cores cuts the dominant warm-up / serve-relaunch cost.
-        let nameList = Array(names)
+        // Compile the unique kernels concurrently. Each specialization receives
+        // its own immutable function-constant object. If and only if every
+        // observed failure is the identified MTLCompilerService transport error,
+        // discard the partial set and make one bounded serial attempt. This avoids
+        // turning source, ABI, or admission errors into apparently successful
+        // retries.
+        let nameList = names.sorted()
         var compiled = [String: MTLComputePipelineState]()
         let lock = NSLock()
-        var firstError: Error?
+        func compileOne(_ name: String, attempt: String) throws -> MTLComputePipelineState {
+            let pipelineStart = ProcessInfo.processInfo.systemUptime
+            if tracePipelines {
+                FileHandle.standardError.write(Data(
+                    "pipeline-start \(name) attempt=\(attempt)\n".utf8
+                ))
+            }
+            defer {
+                if tracePipelines {
+                    let elapsed = ProcessInfo.processInfo.systemUptime - pipelineStart
+                    let elapsedText = String(format: "%.6f", elapsed)
+                    FileHandle.standardError.write(Data(
+                        "pipeline-done \(name) attempt=\(attempt) seconds=\(elapsedText)\n".utf8
+                    ))
+                }
+            }
+            let constants = makeFunctionConstants(
+                metric: metric,
+                physicsMode: physicsMode,
+                visibleMode: visibleMode,
+                traceDebugOff: traceDebugOff,
+                grmhdWeightMode: grmhdWeightMode,
+                visibleEmissionMode: visibleEmissionMode,
+                covariantGRMHDRT: covariantGRMHDRT
+            )
+            let function = try library.makeFunction(
+                name: name,
+                constantValues: constants
+            )
+            return try device.makeComputePipelineState(function: function)
+        }
+
+        var concurrentErrors = [Error]()
         DispatchQueue.concurrentPerform(iterations: nameList.count) { idx in
             let name = nameList[idx]
-            if tracePipelines {
-                FileHandle.standardError.write(Data("pipeline-start \(name)\n".utf8))
-            }
             do {
-                guard let fn = try? library.makeFunction(name: name, constantValues: fc) else {
-                    throw NSError(domain: "Blackhole", code: 130, userInfo: [NSLocalizedDescriptionKey:
-                        "Metal function \(name) with function constants not found"])
-                }
-                let pipeline = try device.makeComputePipelineState(function: fn)
+                let pipeline = try compileOne(name, attempt: "concurrent")
                 lock.lock(); compiled[name] = pipeline; lock.unlock()
             } catch {
-                lock.lock(); if firstError == nil { firstError = error }; lock.unlock()
-            }
-            if tracePipelines {
-                FileHandle.standardError.write(Data("pipeline-done \(name)\n".utf8))
+                lock.lock(); concurrentErrors.append(error); lock.unlock()
             }
         }
-        if let firstError { throw firstError }
+        if !concurrentErrors.isEmpty {
+            let retryable = concurrentErrors.allSatisfy(isCompilerServiceUnavailable)
+            guard retryable else { throw concurrentErrors[0] }
+
+            FileHandle.standardError.write(Data(
+                "pipeline-retry mode=serial reason=MTLCompilerService-unavailable attempts=1\n".utf8
+            ))
+            compiled.removeAll(keepingCapacity: true)
+            for name in nameList {
+                compiled[name] = try compileOne(name, attempt: "serial-retry")
+            }
+        }
         func pipeline(_ name: String) -> MTLComputePipelineState {
             guard let p = compiled[name] else {
                 fail("Metal pipeline \(name) missing after concurrent compile")
@@ -131,20 +230,22 @@ enum MetalPipelines {
 
         let tracePipeline = pipeline(traceKernelName)
         let traceLitePipeline = pipeline(traceLiteName)
-        let traceLinearPipeline = pipeline("renderBHLinearGlobal")
+        let traceLinearPipeline = pipeline(traceLinearKernelName)
         let composeLinearPipeline = pipeline("composeLinearRGB")
         let composeLinearLitePipeline = pipeline("composeLinearRGBLite")
         let composeLinearTilePipeline = pipeline(composeLinearTileKernelName)
         let composeLinearTileLitePipeline = pipeline("composeLinearRGBTileLite")
-        let composeBHLinearPipeline = pipeline("composeBHLinear")
-        let composeBHLinearTilePipeline = compileBHLinearTileCompose ? pipeline("composeBHLinearTile") : composeBHLinearPipeline
+        let composeBHLinearPipeline = pipeline(linearFullFinalComposeName)
+        let composeBHLinearTilePipeline = compileBHLinearTileCompose
+            ? pipeline(linearTileFinalComposeName) : composeBHLinearPipeline
         let cloudHistLinearPipeline = pipeline("composeCloudHistLinear")
         let lumHistLinearPipeline = pipeline("composeLumHistLinear")
         let lumHistLinearTileCloudPipeline = pipeline("composeLumHistLinearTileCloud")
         let solveCloudStatsPipeline = pipeline("composeSolveCloudStats")
         let solveExposurePipeline = pipeline("composeSolveExposure")
 
-        let composePipeline = compileCollisionFinalCompose ? pipeline("composeBH") : composeBHLinearPipeline
+        let composePipeline = compileCollisionFinalCompose
+            ? pipeline(collisionFinalComposeName) : composeBHLinearPipeline
         let cloudHistPipeline = compileCollisionCompose ? pipeline("composeCloudHist") : cloudHistLinearPipeline
         let cloudHistLitePipeline = compileCollisionCompose ? pipeline("composeCloudHistLite") : cloudHistLinearPipeline
         let lumHistPipeline = compileCollisionCompose ? pipeline("composeLumHist") : lumHistLinearPipeline
@@ -167,7 +268,9 @@ enum MetalPipelines {
             lumHistLinearPipeline: lumHistLinearPipeline,
             lumHistLinearTileCloudPipeline: lumHistLinearTileCloudPipeline,
             solveCloudStatsPipeline: solveCloudStatsPipeline,
-            solveExposurePipeline: solveExposurePipeline
+            solveExposurePipeline: solveExposurePipeline,
+            mriAtlasSourceRefreshPipeline: compileMRIAtlasSourceRefresh
+                ? pipeline("refreshMRIAtlasSurfaceSource") : nil
         )
     }
 }

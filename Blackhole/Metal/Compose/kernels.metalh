@@ -1,8 +1,14 @@
+#if !defined(BH_COMPOSE_ONLY)
+
 static inline float4 renderBH_linear_from_collision(bool traced,
                                                     CollisionInfo rec,
                                                     constant Params& P,
                                                     constant ComposeParams& C)
 {
+    if (comp_ray_terminal_analysis_active(C)) {
+        return float4(comp_ray_terminal_analysis_raw(rec, C),
+                      comp_ray_terminal_analysis_alpha(rec, C));
+    }
     if (!traced || rec.hit == 0u) {
         if (C.analysisMode == 65u) {
             return float4(float3(0.0), 2.0);
@@ -44,10 +50,866 @@ static inline float4 renderBH_linear_from_collision(bool traced,
     return float4(rgbBase, cloudRaw);
 }
 
+// OBS-WORLDLINE-1 uses two additive buffers rather than expanding Params or
+// reinterpreting GRMHD buffer 5. Buffer 6 is the versioned schedule header;
+// buffer 7 is one bounded device-address-space schedule. Keeping the complete
+// rolling schedule in one buffer avoids square-tile shrinkage and makes every
+// dispatch use the same global row indexing.
+struct ObserverWorldlineHeaderV1 {
+    uint4 header;       // version, byteSize, flags, samplesPerRow
+    uint4 layout;       // totalSamples, rowCount, rowStride, sampleByteSize
+    float4 properTime;  // tauOpen/M, row-0 tauClose/M, rowDelay/M, duration/M
+    float4 diagnostics; // u norm, Gram, orientation drift, packed Gram
+};
+
+struct ObserverWorldlineSampleV1 {
+    ObserverStateV1 observer;
+    float4 timing; // tau/M, coordinate time/M, weight/M, normalized weight
+    uint4 indices; // row, sample, transport mode, flags
+};
+
+struct ObserverSlowLightRayRecordV1 {
+    float4 timing; // t_obs/M, signed Delta t_ray/M, t_emit/M, fixture gain
+    float4 hit;    // r_emit/M, theta_emit, phi_emit, g
+    uint4 indices; // pixel x/y, sample-in-row, terminal status
+};
+
+struct ObserverWorldlineReadbackV1 {
+    uint4 header;
+    uint4 layout;
+    float4 properTime;
+    float4 diagnostics;
+    float4 firstEvent;
+    float4 firstVelocity;
+    float4 firstRight;
+    float4 firstUp;
+    float4 firstBack;
+    float4 firstTiming;
+    float4 lastEvent;
+    float4 lastVelocity;
+    float4 lastRight;
+    float4 lastUp;
+    float4 lastBack;
+    float4 lastTiming;
+};
+
+// KS-OBS-WL-1c-METAL is an additive validation ABI. None of these types is
+// accepted by the V1 trace kernels above or bound at trace buffer 4/6/7.
+struct ObserverStateKSV2 {
+    uint4 header;
+    float4 eventKS;
+    float4 uKS;
+    float4 rightKS;
+    float4 upKS;
+    float4 backKS;
+    float4 scales;
+    float4 diagnostics;
+};
+
+struct ObserverWorldlineHeaderKSV2 {
+    uint4 header;
+    uint4 layout;
+    float4 properTime;
+    float4 diagnostics;
+};
+
+struct ObserverWorldlineSampleKSV2 {
+    ObserverStateKSV2 observer;
+    float4 timing;
+    uint4 indices;
+};
+
+struct ObserverWorldlineReadbackEventKSV2 {
+    uint4 header;
+    float4 eventKS;
+    float4 canonicalP;
+    float4 uKS;
+    float4 rightKS;
+    float4 upKS;
+    float4 backKS;
+    float4 invariants0;
+    float4 invariants1;
+    float4 timing;
+    uint4 indices;
+    uint4 sampleDigest;
+};
+
+static_assert(sizeof(ObserverStateKSV2) == 128,
+              "ObserverStateKSV2 must remain 128 bytes");
+static_assert(sizeof(ObserverWorldlineHeaderKSV2) == 64,
+              "ObserverWorldlineHeaderKSV2 must remain 64 bytes");
+static_assert(sizeof(ObserverWorldlineSampleKSV2) == 160,
+              "ObserverWorldlineSampleKSV2 must remain 160 bytes");
+static_assert(sizeof(ObserverWorldlineReadbackEventKSV2) == 192,
+              "ObserverWorldlineReadbackEventKSV2 must remain 192 bytes");
+
+constant uint ObserverWorldlineVersion = 1u;
+constant uint ObserverWorldlineHeaderBytes = 64u;
+constant uint ObserverWorldlineSampleBytes = 160u;
+constant uint ObserverWorldlineMaxEvents = 1677721u; // floor(256 MiB / 160 B)
+constant uint ObserverWorldlineFlagValid = 1u << 0;
+constant uint ObserverWorldlineFlagFastLight = 1u << 1;
+constant uint ObserverWorldlineFlagGlobal = 1u << 2;
+constant uint ObserverWorldlineFlagRolling = 1u << 3;
+constant uint ObserverWorldlineFlagInstantaneous = 1u << 4;
+constant uint ObserverWorldlineFlagPrimaryRetrace = 1u << 5;
+constant uint ObserverWorldlineFlagNoReorthonormalization = 1u << 6;
+constant uint ObserverWorldlineFlagSlowLight = 1u << 7;
+constant uint ObserverWorldlineFlagPeriodicTimeFixture = 1u << 8;
+constant uint ObserverWorldlineFlagSlowLightReadback = 1u << 9;
+constant float ObserverSlowLightPeriodicFixturePeriodM = 32.0;
+constant float ObserverSlowLightPeriodicFixtureEpsilon = 0.08;
+
+static inline bool observer_worldline_header_valid(
+    constant ObserverWorldlineHeaderV1& W,
+    constant Params& P)
+{
+    const uint required = ObserverWorldlineFlagValid |
+                          ObserverWorldlineFlagPrimaryRetrace |
+                          ObserverWorldlineFlagNoReorthonormalization;
+    const uint known = required |
+                       ObserverWorldlineFlagFastLight |
+                       ObserverWorldlineFlagGlobal |
+                       ObserverWorldlineFlagRolling |
+                       ObserverWorldlineFlagInstantaneous |
+                       ObserverWorldlineFlagSlowLight |
+                       ObserverWorldlineFlagPeriodicTimeFixture |
+                       ObserverWorldlineFlagSlowLightReadback;
+    bool fastLight = (W.header.z & ObserverWorldlineFlagFastLight) != 0u;
+    bool slowLight = (W.header.z & ObserverWorldlineFlagSlowLight) != 0u;
+    bool exactlyOneSourceTiming = fastLight != slowLight;
+    bool periodicFixtureValid =
+        (W.header.z & ObserverWorldlineFlagPeriodicTimeFixture) == 0u ||
+        slowLight;
+    bool timingReadbackValid =
+        (W.header.z & ObserverWorldlineFlagSlowLightReadback) == 0u ||
+        slowLight;
+    bool exactlyOneShutter = ((W.header.z & ObserverWorldlineFlagGlobal) != 0u) !=
+                             ((W.header.z & ObserverWorldlineFlagRolling) != 0u);
+    bool rowsValid = ((W.header.z & ObserverWorldlineFlagGlobal) != 0u)
+        ? W.layout.y == 1u
+        : W.layout.y == P.fullHeight;
+    bool instantaneous = (W.header.z & ObserverWorldlineFlagInstantaneous) != 0u;
+    bool timingValid = W.properTime.y >= W.properTime.x &&
+        W.properTime.z >= 0.0 && W.properTime.w >= 0.0 &&
+        abs((W.properTime.y - W.properTime.x) - W.properTime.w) <=
+            2.0e-5 * max(1.0, abs(W.properTime.w)) &&
+        (instantaneous
+            ? (W.header.w == 1u && W.properTime.w == 0.0)
+            : (W.properTime.w > 0.0));
+    bool diagnosticsValid = W.diagnostics.x >= 0.0 && W.diagnostics.x <= 2.0e-5 &&
+        W.diagnostics.y >= 0.0 && W.diagnostics.y <= 2.0e-5 &&
+        W.diagnostics.z >= 0.0 && W.diagnostics.z <= 2.0e-4 &&
+        W.diagnostics.w >= 0.0 && W.diagnostics.w <= 2.0e-4;
+    return W.header.x == ObserverWorldlineVersion &&
+           W.header.y == ObserverWorldlineHeaderBytes &&
+           (W.header.z & required) == required &&
+           (W.header.z & ~known) == 0u &&
+           exactlyOneSourceTiming && periodicFixtureValid &&
+           timingReadbackValid &&
+           exactlyOneShutter && rowsValid &&
+           W.header.w > 0u && W.header.w <= 16u &&
+           W.layout.x == W.layout.y * W.header.w &&
+           W.layout.x > 0u && W.layout.x <= ObserverWorldlineMaxEvents &&
+           W.layout.z == W.header.w &&
+           W.layout.w == ObserverWorldlineSampleBytes &&
+           all(isfinite(W.properTime)) && all(isfinite(W.diagnostics)) &&
+           timingValid && diagnosticsValid;
+}
+
+// CollisionInfo.ct is the signed coordinate-light-time offset accumulated by
+// the backward q=-k geodesic, in metres (c Delta t).  It is negative for an
+// ordinary past emission event. Never take abs(): doing so advances rather
+// than retards the source. ObserverStateV1.eventBL.x is the observation event
+// coordinate time in M, while 0.5*P.rs is one gravitational radius GM/c^2.
+static inline bool observer_slow_light_emission_time_m(
+    thread const CollisionInfo& rec,
+    ObserverStateV1 O,
+    constant Params& P,
+    thread float& deltaTRayM,
+    thread float& tEmitM)
+{
+    float massLength = 0.5 * P.rs;
+    if (!(massLength > 0.0) || !isfinite(massLength) ||
+        !isfinite(rec.ct) || !isfinite(O.eventBL.x)) {
+        deltaTRayM = 0.0;
+        tEmitM = 0.0;
+        return false;
+    }
+    deltaTRayM = rec.ct / massLength;
+    tEmitM = O.eventBL.x + deltaTRayM;
+    // A primary ray is integrated backward with q=-k. A disk emission event
+    // must therefore precede its observation event in this admitted route.
+    // Reject zero/future offsets per ray instead of allowing one negative ray
+    // elsewhere in the image to make the aggregate artifact look valid.
+    return isfinite(deltaTRayM) && deltaTRayM < 0.0 && isfinite(tEmitM);
+}
+
+// Validation-only source clock. It is spatially uniform and contains no
+// azimuth, radius, shear, eddy, or camera-direction term. Its sole purpose is
+// to make the signed retarded-time mapping observable in a regression render.
+static inline float observer_slow_light_periodic_fixture_gain(float tEmitM) {
+    float phase = (2.0 * M_PI / ObserverSlowLightPeriodicFixturePeriodM) * tEmitM;
+    return 1.0 - 0.5 * ObserverSlowLightPeriodicFixtureEpsilon *
+        (1.0 - cos(phase));
+}
+
+static inline float3 observer_worldline_event_cartesian_m(
+    ObserverStateV1 O,
+    constant Params& P)
+{
+    float radius = O.eventBL.y * (0.5 * P.rs);
+    float st = sin(O.eventBL.z);
+    float ct = cos(O.eventBL.z);
+    float sp = sin(O.eventBL.w);
+    float cp = cos(O.eventBL.w);
+    return radius * float3(st * cp, st * sp, ct);
+}
+
+// Return one stable terminal lane for every trace_single_ray invocation.
+// Unknown ABI values are numerical failures, and a radiative contribution is
+// only legal when the trace return value and CollisionInfo.hit agree. Volume
+// rays may legitimately retain hit=1 at a horizon/escape radial terminal.
+static inline uint trace_terminal_ledger_status(
+    bool traced,
+    thread const CollisionInfo& rec,
+    thread bool& consistencyFailure)
+{
+    consistencyFailure = false;
+    uint status = rec.terminalStatus;
+    if (status > RayTerminalStatusAdaptiveRejectLimit) {
+        consistencyFailure = true;
+        return RayTerminalStatusInvalidState;
+    }
+    bool hasContribution = rec.hit != 0u;
+    if (traced != hasContribution) consistencyFailure = true;
+    if (status == RayTerminalStatusDiskHit) {
+        if (!traced || !hasContribution) consistencyFailure = true;
+    } else if (status == RayTerminalStatusHorizonCapture ||
+               status == RayTerminalStatusOuterEscape) {
+        // Surface rays have no contribution; volume rays may have one.
+    } else if (traced || hasContribution) {
+        consistencyFailure = true;
+    }
+    return status;
+}
+
+// The legacy Schwarzschild trace accepted P.camPos because a single event was
+// assumed.  A moving shutter must instead launch from this sample's eventBL.
+// Kerr already initializes r/theta/phi from O; the host rejects the BL axis,
+// so its legacy P.camPos axis predicate cannot change the selected branch.
+static inline bool trace_observer_worldline_sample(
+    constant Params& P,
+    ObserverStateV1 O,
+    constant GRMHDPhysicalUnitsV1& U,
+    constant GRMHDNativeGridV1& N,
+    float x,
+    float y,
+    texture2d<float, access::sample> diskAtlasTex,
+    texture3d<float, access::sample> diskVol0Tex,
+    texture3d<float, access::sample> diskVol1Tex,
+    thread CollisionInfo& info)
+{
+    float3 dir = normalize(x * P.planeX + y * P.planeY - P.d * P.z);
+    init_collision_info(info);
+    if (!observer_state_v1_valid(O)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    if (trace_razor_thin_launch_is_exactly_coplanar(P, O, dir)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    info.direct_world = float4(-normalize(dir), 0.0);
+    if (!metric_uses_schwarzschild_chart(P)) {
+        return trace_kerr_ray(P, O, U, N, dir, diskAtlasTex, diskVol0Tex, diskVol1Tex, info);
+    }
+
+    float3 physicalBackwardDir = dir;
+    float observerEnergyScale = 0.0;
+    if (!observer_init_schwarzschild_backward(dir, P, O, physicalBackwardDir, observerEnergyScale)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    info.direct_world = float4(-physicalBackwardDir, 0.0);
+    float3 sampleCamPos = observer_worldline_event_cartesian_m(O, P);
+    float sampleRadius = length(sampleCamPos);
+    if (!(sampleRadius > 0.0) || !all(isfinite(sampleCamPos))) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    float3 newX = sampleCamPos / sampleRadius;
+    float3 planeNormal = cross(newX, physicalBackwardDir);
+    if (dot(planeNormal, planeNormal) < 1.0e-12) planeNormal = cross(newX, P.planeX);
+    float3 newZ = normalize(planeNormal);
+    float3 newY = cross(newZ, newX);
+    return trace_schwarzschild_ray(P, U, physicalBackwardDir, newX, newY, newZ,
+                                   sampleRadius, observerEnergyScale, false,
+                                   diskAtlasTex, diskVol0Tex, diskVol1Tex, info);
+}
+
+kernel void renderBHWorldlineLinearGlobal(
+    constant Params& P [[buffer(0)]],
+    constant ComposeParams& C [[buffer(1)]],
+    device float4* outLinear [[buffer(2)]],
+    device atomic_uint* outCounters [[buffer(3)]],
+    constant ObserverStateV1& fallbackObserver [[buffer(4)]],
+    constant GRMHDPhysicalUnitsV1& U [[buffer(5)]],
+    constant ObserverWorldlineHeaderV1& W [[buffer(6)]],
+    device const ObserverWorldlineSampleV1* samples [[buffer(7)]],
+    constant GRMHDNativeGridV1& N [[buffer(8)]],
+    device ObserverSlowLightRayRecordV1* timingReadback [[buffer(9)]],
+    texture2d<float, access::sample> diskAtlasTex [[texture(0)]],
+    texture3d<float, access::sample> diskVol0Tex [[texture(1)]],
+    texture3d<float, access::sample> diskVol1Tex [[texture(2)]],
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]],
+    uint2 tgSize [[threads_per_threadgroup]])
+{
+    (void)fallbackObserver;
+    threadgroup uint localHits[256];
+    // terminal[0...6] mirrors RayTerminalStatus; lane 7 counts pixels with
+    // malformed schedule data. Each thread owns one column until reduction,
+    // avoiding a global atomic for every shutter ray.
+    threadgroup uint localTerminal[8][256];
+    uint localIndex = tid.y * tgSize.x + tid.x;
+    localHits[localIndex] = 0u;
+    for (uint status = 0u; status < 8u; ++status) {
+        localTerminal[status][localIndex] = 0u;
+    }
+
+    if (gid.x < P.width && gid.y < P.height) {
+        uint gx = gid.x + P.offsetX;
+        uint gy = gid.y + P.offsetY;
+        if (gx < P.fullWidth && gy < P.fullHeight) {
+            uint gidx = gy * P.fullWidth + gx;
+            if (!observer_worldline_header_valid(W, P)) {
+                outLinear[gidx] = float4(1.0, 0.0, 1.0, -9.0);
+            } else {
+                bool rolling = (W.header.z & ObserverWorldlineFlagRolling) != 0u;
+                bool slowLight = (W.header.z & ObserverWorldlineFlagSlowLight) != 0u;
+                bool periodicTimeFixture =
+                    (W.header.z & ObserverWorldlineFlagPeriodicTimeFixture) != 0u;
+                bool exportSlowLightTiming =
+                    (W.header.z & ObserverWorldlineFlagSlowLightReadback) != 0u;
+                uint scheduleRow = rolling ? gy : 0u;
+                uint base = scheduleRow * W.layout.z;
+                float x = (float(gx) + 0.5) - float(P.fullWidth) * 0.5;
+                float y = (float(gy) + 0.5) - float(P.fullHeight) * 0.5;
+                float3 radiance = float3(0.0);
+                float weightSum = 0.0;
+                uint hitSamples = 0u;
+                bool scheduleValid = true;
+                bool rayFailure = false;
+                bool instantaneous = (W.header.z & ObserverWorldlineFlagInstantaneous) != 0u;
+                for (uint sampleIndex = 0u; sampleIndex < W.header.w; ++sampleIndex) {
+                    uint index = base + sampleIndex;
+                    device const ObserverWorldlineSampleV1& S = samples[index];
+                    ObserverStateV1 sampleObserver = S.observer;
+                    float expectedTau = W.properTime.x + float(scheduleRow) * W.properTime.z;
+                    if (!instantaneous) {
+                        expectedTau += (float(sampleIndex) + 0.5) *
+                            W.properTime.w / float(W.header.w);
+                    }
+                    float expectedWeight = instantaneous
+                        ? 0.0
+                        : W.properTime.w / float(W.header.w);
+                    float expectedNormalizedWeight = 1.0 / float(W.header.w);
+                    float timingScale = max(1.0, max(abs(expectedTau), abs(W.properTime.w)));
+                    bool sampleValid = index < W.layout.x &&
+                        S.indices.x == (rolling ? gy : 0u) && S.indices.y == sampleIndex &&
+                        (S.indices.z == 1u || S.indices.z == 2u) &&
+                        S.indices.w == 0u && all(isfinite(S.timing)) &&
+                        abs(S.timing.x - expectedTau) <= 3.0e-5 * timingScale &&
+                        abs(S.timing.y - sampleObserver.eventBL.x) <= 3.0e-5 * timingScale &&
+                        abs(S.timing.z - expectedWeight) <= 3.0e-5 * max(1.0, expectedWeight) &&
+                        abs(S.timing.w - expectedNormalizedWeight) <= 2.0e-6 &&
+                        abs(S.timing.x - sampleObserver.diagnostics.x) <= 3.0e-5 * timingScale &&
+                        observer_state_v1_valid(sampleObserver);
+                    if (!sampleValid) {
+                        scheduleValid = false;
+                        continue;
+                    }
+                    CollisionInfo rec;
+                    bool traced = trace_observer_worldline_sample(
+                        P, sampleObserver, U, N, x, y,
+                        diskAtlasTex, diskVol0Tex, diskVol1Tex, rec);
+                    float slowLightGain = 1.0;
+                    float deltaTRayM = 0.0;
+                    float tEmitM = 0.0;
+                    if (slowLight && traced && rec.hit != 0u) {
+                        if (!observer_slow_light_emission_time_m(
+                                rec, sampleObserver, P, deltaTRayM, tEmitM)) {
+                            traced = false;
+                            rec.hit = 0u;
+                            rec.terminalStatus = RayTerminalStatusInvalidState;
+                        } else if (periodicTimeFixture) {
+                            slowLightGain =
+                                observer_slow_light_periodic_fixture_gain(tEmitM);
+                            if (!(slowLightGain > 0.0) ||
+                                !isfinite(slowLightGain)) {
+                                traced = false;
+                                rec.hit = 0u;
+                                rec.terminalStatus =
+                                    RayTerminalStatusInvalidState;
+                            }
+                        }
+                    }
+                    bool terminalConsistencyFailure = false;
+                    uint terminal = trace_terminal_ledger_status(
+                        traced, rec, terminalConsistencyFailure);
+                    if (exportSlowLightTiming) {
+                        bool sourceEventValid =
+                            terminal == RayTerminalStatusDiskHit &&
+                            traced && rec.hit != 0u &&
+                            isfinite(deltaTRayM) && isfinite(tEmitM);
+                        ObserverSlowLightRayRecordV1 timingRecord;
+                        timingRecord.timing = float4(
+                            sampleObserver.eventBL.x,
+                            sourceEventValid ? deltaTRayM : 0.0,
+                            sourceEventValid ? tEmitM : 0.0,
+                            sourceEventValid ? slowLightGain : 1.0
+                        );
+                        timingRecord.hit = sourceEventValid
+                            ? float4(
+                                2.0 * rec.emit_r_norm,
+                                0.5 * M_PI,
+                                rec.emit_phi,
+                                rec.v_disk.x
+                              )
+                            : float4(0.0);
+                        timingRecord.indices = uint4(
+                            gx, gy, sampleIndex, terminal
+                        );
+                        uint timingIndex =
+                            (gidx * W.header.w) + sampleIndex;
+                        timingReadback[timingIndex] = timingRecord;
+                    }
+                    localTerminal[terminal][localIndex] += 1u;
+                    bool acceptedTerminal = terminal == RayTerminalStatusDiskHit ||
+                        terminal == RayTerminalStatusHorizonCapture ||
+                        terminal == RayTerminalStatusOuterEscape;
+                    if (terminalConsistencyFailure) {
+                        localTerminal[7][localIndex] += 1u;
+                    }
+                    if (!acceptedTerminal || terminalConsistencyFailure) {
+                        rayFailure = true;
+                        continue;
+                    }
+                    float3 sampleRadiance =
+                        renderBH_linear_from_collision(traced, rec, P, C).xyz;
+                    if (periodicTimeFixture && traced && rec.hit != 0u) {
+                        sampleRadiance *= slowLightGain;
+                    }
+                    radiance += S.timing.w * sampleRadiance;
+                    weightSum += S.timing.w;
+                    if (traced && rec.hit != 0u) hitSamples += 1u;
+                }
+                if (!scheduleValid) localTerminal[7][localIndex] = 1u;
+                if (!scheduleValid || rayFailure || !(weightSum > 0.0) ||
+                    !isfinite(weightSum) || abs(weightSum - 1.0) > 2.0e-5) {
+                    outLinear[gidx] = float4(1.0, 0.0, 1.0, -9.0);
+                } else {
+                    outLinear[gidx] = float4(radiance / weightSum,
+                                             hitSamples > 0u ? 2.0 : -2.0);
+                    if (hitSamples > 0u) localHits[localIndex] = 1u;
+                }
+            }
+        }
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (localIndex == 0u) {
+        // Non-uniform edge threadgroups need not have a power-of-two thread
+        // count. A halving reduction silently dropped lanes there, so the
+        // ledger uses one exact group-local serial fold after the barrier.
+        uint groupThreads = tgSize.x * tgSize.y;
+        uint groupHits = 0u;
+        uint groupTerminal[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        for (uint lane = 0u; lane < groupThreads; ++lane) {
+            groupHits += localHits[lane];
+            for (uint status = 0u; status < 8u; ++status) {
+                groupTerminal[status] += localTerminal[status][lane];
+            }
+        }
+        if (groupHits > 0u) {
+            atomic_fetch_add_explicit(&(outCounters[0]), groupHits, memory_order_relaxed);
+        }
+        for (uint status = 0u; status < 7u; ++status) {
+            if (groupTerminal[status] > 0u) {
+                atomic_fetch_add_explicit(&(outCounters[1u + status]),
+                                          groupTerminal[status],
+                                          memory_order_relaxed);
+            }
+        }
+        if (groupTerminal[7] > 0u) {
+            atomic_fetch_add_explicit(&(outCounters[8]), groupTerminal[7],
+                                      memory_order_relaxed);
+        }
+    }
+}
+
+kernel void readObserverWorldlineV1(
+    constant ObserverWorldlineHeaderV1& W [[buffer(0)]],
+    device const ObserverWorldlineSampleV1* samples [[buffer(1)]],
+    device ObserverWorldlineReadbackV1* output [[buffer(2)]],
+    device uint4* sampleDigests [[buffer(3)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid == 0u) {
+        ObserverWorldlineReadbackV1 value;
+        value.header = W.header;
+        value.layout = W.layout;
+        value.properTime = W.properTime;
+        value.diagnostics = W.diagnostics;
+        uint last = W.layout.x > 0u ? W.layout.x - 1u : 0u;
+        value.firstEvent = samples[0].observer.eventBL;
+        value.firstVelocity = samples[0].observer.uBL;
+        value.firstRight = samples[0].observer.eRightBL;
+        value.firstUp = samples[0].observer.eUpBL;
+        value.firstBack = samples[0].observer.eBackBL;
+        value.firstTiming = samples[0].timing;
+        value.lastEvent = samples[last].observer.eventBL;
+        value.lastVelocity = samples[last].observer.uBL;
+        value.lastRight = samples[last].observer.eRightBL;
+        value.lastUp = samples[last].observer.eUpBL;
+        value.lastBack = samples[last].observer.eBackBL;
+        value.lastTiming = samples[last].timing;
+        output[0] = value;
+    }
+    if (gid >= W.layout.x) return;
+
+    // Parallel, exact-bit digest of every 160-byte event. The host computes
+    // the identical digest over its upload bytes and compares every lane; this
+    // catches interior schedule corruption that first/last readback cannot.
+    device const ObserverWorldlineSampleV1& S = samples[gid];
+    uint4 blocks[10] = {
+        S.observer.header,
+        as_type<uint4>(S.observer.eventBL),
+        as_type<uint4>(S.observer.uBL),
+        as_type<uint4>(S.observer.eRightBL),
+        as_type<uint4>(S.observer.eUpBL),
+        as_type<uint4>(S.observer.eBackBL),
+        as_type<uint4>(S.observer.scales),
+        as_type<uint4>(S.observer.diagnostics),
+        as_type<uint4>(S.timing),
+        S.indices,
+    };
+    uint4 digest = uint4(2166136261u, 2246822519u, 3266489917u, 668265263u);
+    for (uint block = 0u; block < 10u; ++block) {
+        uint salt = 0x9e3779b9u * (block + 1u);
+        uint4 advanced = (digest ^ (blocks[block] ^ uint4(salt))) * uint4(16777619u);
+        digest = advanced ^ advanced.yzwx;
+    }
+    sampleDigests[gid] = digest;
+}
+
+static inline float ks_observer_metric_dot_v2(
+    KerrKSCartMetric metric,
+    float4 left,
+    float4 right)
+{
+    return left.x * dot(metric.cov0, right) +
+           left.y * dot(metric.cov1, right) +
+           left.z * dot(metric.cov2, right) +
+           left.w * dot(metric.cov3, right);
+}
+
+static inline uint4 ks_observer_sample_digest_v2(
+    thread const ObserverWorldlineSampleKSV2& sample)
+{
+    uint4 blocks[10] = {
+        sample.observer.header,
+        as_type<uint4>(sample.observer.eventKS),
+        as_type<uint4>(sample.observer.uKS),
+        as_type<uint4>(sample.observer.rightKS),
+        as_type<uint4>(sample.observer.upKS),
+        as_type<uint4>(sample.observer.backKS),
+        as_type<uint4>(sample.observer.scales),
+        as_type<uint4>(sample.observer.diagnostics),
+        as_type<uint4>(sample.timing),
+        sample.indices,
+    };
+    uint4 digest = uint4(
+        2166136261u, 2246822519u, 3266489917u, 668265263u
+    );
+    for (uint block = 0u; block < 10u; ++block) {
+        uint salt = 0x9e3779b9u * (block + 1u);
+        uint4 advanced =
+            (digest ^ (blocks[block] ^ uint4(salt))) * uint4(16777619u);
+        digest = advanced ^ advanced.yzwx;
+    }
+    return digest;
+}
+
+// One thread validates one member of the fixed host-generated corpus. The
+// kernel independently lowers packed u^mu with the Cartesian KS metric and
+// recomputes the timelike Hamiltonian, Killing data, tetrad Gram matrix,
+// orientation, and Eulerian future-slice gamma. It never launches a ray.
+kernel void readObserverWorldlineKSV2(
+    constant ObserverWorldlineHeaderKSV2& schedule [[buffer(0)]],
+    device const ObserverWorldlineSampleKSV2* samples [[buffer(1)]],
+    device ObserverWorldlineReadbackEventKSV2* outputs [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    ObserverWorldlineReadbackEventKSV2 value;
+    value.header = uint4(1u, 192u, gid, 1u);
+    value.eventKS = float4(0.0);
+    value.canonicalP = float4(0.0);
+    value.uKS = float4(0.0);
+    value.rightKS = float4(0.0);
+    value.upKS = float4(0.0);
+    value.backKS = float4(0.0);
+    value.invariants0 = float4(0.0);
+    value.invariants1 = float4(0.0);
+    value.timing = float4(0.0);
+    value.indices = uint4(0u);
+    value.sampleDigest = uint4(0u);
+
+    bool headerValid =
+        schedule.header.x == 2u &&
+        schedule.header.y == 64u &&
+        schedule.header.z == 0u &&
+        schedule.header.w == 0u &&
+        schedule.layout.x == 15u &&
+        schedule.layout.y == 5u &&
+        schedule.layout.z == 3u &&
+        schedule.layout.w == 160u &&
+        all(isfinite(schedule.properTime)) &&
+        all(isfinite(schedule.diagnostics)) &&
+        schedule.properTime.x == 0.0 &&
+        schedule.properTime.y > 0.0 &&
+        schedule.properTime.z == 0.0 &&
+        schedule.properTime.w == 0.0 &&
+        all(schedule.diagnostics >= float4(0.0));
+    if (!headerValid || gid >= schedule.layout.x) {
+        outputs[gid] = value;
+        return;
+    }
+
+    ObserverWorldlineSampleKSV2 sample = samples[gid];
+    value.eventKS = sample.observer.eventKS;
+    value.uKS = sample.observer.uKS;
+    value.rightKS = sample.observer.rightKS;
+    value.upKS = sample.observer.upKS;
+    value.backKS = sample.observer.backKS;
+    value.timing = sample.timing;
+    value.indices = sample.indices;
+    value.sampleDigest = ks_observer_sample_digest_v2(sample);
+
+    uint spinIndex = gid / 3u;
+    uint checkpointIndex = gid % 3u;
+    const float corpusSpins[5] = {
+        -0.998, -0.9, 0.0, 0.9, 0.998
+    };
+    bool sampleValid =
+        all(sample.observer.header == uint4(2u, 128u, 0u, 0u)) &&
+        all(isfinite(sample.observer.eventKS)) &&
+        all(isfinite(sample.observer.uKS)) &&
+        all(isfinite(sample.observer.rightKS)) &&
+        all(isfinite(sample.observer.upKS)) &&
+        all(isfinite(sample.observer.backKS)) &&
+        all(isfinite(sample.observer.scales)) &&
+        all(isfinite(sample.observer.diagnostics)) &&
+        all(isfinite(sample.timing)) &&
+        sample.observer.scales.x == 1.0 &&
+        sample.observer.scales.z == 1.0 &&
+        sample.observer.scales.w == 1.0 &&
+        sample.observer.scales.y == corpusSpins[spinIndex] &&
+        sample.observer.diagnostics.x == sample.timing.x &&
+        sample.observer.eventKS.x == sample.timing.y &&
+        sample.timing.z == 0.0 &&
+        sample.timing.w == 1.0 &&
+        all(sample.indices == uint4(spinIndex, checkpointIndex, 1u, 0u));
+    if (!sampleValid) {
+        value.header.w = 2u;
+        outputs[gid] = value;
+        return;
+    }
+
+    float a = sample.observer.scales.y;
+    KerrKSCartGeometry geometry;
+    if (!kerr_ks_cartesian_geometry(
+            sample.observer.eventKS.yzw, a, 1.0, geometry)) {
+        value.header.w = 3u;
+        outputs[gid] = value;
+        return;
+    }
+    KerrKSCartMetric metric = kerr_ks_cartesian_metric(geometry);
+    if (!kerr_ks_cartesian_metric_finite(metric)) {
+        value.header.w = 3u;
+        outputs[gid] = value;
+        return;
+    }
+
+    float4 u = sample.observer.uKS;
+    float4 canonicalP = float4(
+        dot(metric.cov0, u),
+        dot(metric.cov1, u),
+        dot(metric.cov2, u),
+        dot(metric.cov3, u)
+    );
+    KerrKSCartState canonicalState =
+        kerr_ks_cart_state(sample.observer.eventKS, canonicalP);
+    float twoHPlusOne =
+        kerr_ks_cartesian_two_hamiltonian(canonicalState, geometry) + 1.0;
+    float pTPlusOne = canonicalP.x + 1.0;
+    float lz = kerr_ks_cartesian_p_phi(canonicalState);
+    float uNormPlusOne =
+        ks_observer_metric_dot_v2(metric, u, u) + 1.0;
+
+    float4 basis[4] = {
+        u,
+        sample.observer.rightKS,
+        sample.observer.upKS,
+        sample.observer.backKS,
+    };
+    float gramMax = 0.0;
+    for (uint row = 0u; row < 4u; ++row) {
+        for (uint column = 0u; column < 4u; ++column) {
+            float expected = row == column
+                ? (row == 0u ? -1.0 : 1.0)
+                : 0.0;
+            gramMax = max(
+                gramMax,
+                abs(
+                    ks_observer_metric_dot_v2(
+                        metric, basis[row], basis[column]
+                    ) - expected
+                )
+            );
+        }
+    }
+    float handedness = determinant(float4x4(
+        basis[0], basis[1], basis[2], basis[3]
+    ));
+    float lapse = rsqrt(1.0 + geometry.f);
+    float futureSliceGamma = lapse * u.x;
+    value.canonicalP = canonicalP;
+    value.invariants0 = float4(
+        geometry.r, twoHPlusOne, pTPlusOne, lz
+    );
+    value.invariants1 = float4(
+        uNormPlusOne, gramMax, handedness, futureSliceGamma
+    );
+
+    float rPlus = 1.0 + sqrt(max(0.0, 1.0 - a * a));
+    float expectedRadius = checkpointIndex == 0u
+        ? 8.0
+        : (checkpointIndex == 1u ? rPlus : rPlus - 0.1);
+    bool checkpointValid =
+        abs(geometry.r - expectedRadius) <= 2.0e-4 &&
+        sample.timing.x >= 0.0 &&
+        (checkpointIndex == 0u
+            ? sample.timing.x == 0.0
+            : sample.timing.x > 0.0);
+    if (!checkpointValid) {
+        value.header.w = 5u;
+        outputs[gid] = value;
+        return;
+    }
+
+    bool invariantsValid =
+        all(isfinite(canonicalP)) &&
+        all(isfinite(value.invariants0)) &&
+        all(isfinite(value.invariants1)) &&
+        abs(twoHPlusOne) <= 3.0e-5 &&
+        abs(pTPlusOne) <= 3.0e-5 &&
+        abs(lz) <= 3.0e-5 &&
+        abs(uNormPlusOne) <= 3.0e-5 &&
+        gramMax <= 3.0e-5 &&
+        abs(handedness - 1.0) <= 3.0e-5 &&
+        futureSliceGamma > 0.0;
+    value.header.w = invariantsValid ? 0u : 4u;
+    outputs[gid] = value;
+}
+
+kernel void renderBHKSCartesianPrimaryCandidateLinearGlobal(
+    constant Params& P [[buffer(0)]],
+    constant ComposeParams& C [[buffer(1)]],
+    device float4* outLinear [[buffer(2)]],
+    device atomic_uint* outCounters [[buffer(3)]],
+    constant ObserverStateV1& O [[buffer(4)]],
+    uint2 gid [[thread_position_in_grid]],
+    uint2 tid [[thread_position_in_threadgroup]],
+    uint2 tgSize [[threads_per_threadgroup]])
+{
+    threadgroup uint localHits[256];
+    threadgroup uint localTerminal[8][256];
+    uint localIndex = tid.y * tgSize.x + tid.x;
+    localHits[localIndex] = 0u;
+    for (uint status = 0u; status < 8u; ++status) {
+        localTerminal[status][localIndex] = 0u;
+    }
+
+    if (gid.x < P.width && gid.y < P.height) {
+        uint gx = gid.x + P.offsetX;
+        uint gy = gid.y + P.offsetY;
+        if (gx < P.fullWidth && gy < P.fullHeight) {
+            uint gidx = gy * P.fullWidth + gx;
+            float x = (float(gx) + 0.5) -
+                float(P.fullWidth) * 0.5;
+            float y = (float(gy) + 0.5) -
+                float(P.fullHeight) * 0.5;
+            CollisionInfo rec;
+            bool traced = trace_ks_cartesian_primary_candidate_v1(
+                P, O, x, y, rec
+            );
+            bool terminalConsistencyFailure = false;
+            uint terminal = trace_terminal_ledger_status(
+                traced, rec, terminalConsistencyFailure
+            );
+            localTerminal[terminal][localIndex] += 1u;
+            if (terminalConsistencyFailure) {
+                localTerminal[7][localIndex] += 1u;
+            }
+            outLinear[gidx] =
+                renderBH_linear_from_collision(traced, rec, P, C);
+        }
+    }
+
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (localIndex == 0u) {
+        uint groupThreads = tgSize.x * tgSize.y;
+        uint groupHits = 0u;
+        uint groupTerminal[8] =
+            {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        for (uint lane = 0u; lane < groupThreads; ++lane) {
+            groupHits += localHits[lane];
+            for (uint status = 0u; status < 8u; ++status) {
+                groupTerminal[status] +=
+                    localTerminal[status][lane];
+            }
+        }
+        if (groupHits > 0u) {
+            atomic_fetch_add_explicit(
+                &(outCounters[0]), groupHits, memory_order_relaxed
+            );
+        }
+        for (uint status = 0u; status < 7u; ++status) {
+            if (groupTerminal[status] > 0u) {
+                atomic_fetch_add_explicit(
+                    &(outCounters[1u + status]),
+                    groupTerminal[status], memory_order_relaxed
+                );
+            }
+        }
+        if (groupTerminal[7] > 0u) {
+            atomic_fetch_add_explicit(
+                &(outCounters[8]), groupTerminal[7],
+                memory_order_relaxed
+            );
+        }
+    }
+}
+
 kernel void renderBHLinearGlobal(constant Params& P [[buffer(0)]],
                                  constant ComposeParams& C [[buffer(1)]],
                                  device float4* outLinear [[buffer(2)]],
-                                 device atomic_uint* outHitCount [[buffer(3)]],
+                                 device atomic_uint* outCounters [[buffer(3)]],
+                                 constant ObserverStateV1& O [[buffer(4)]],
+                                 constant GRMHDPhysicalUnitsV1& U [[buffer(5)]],
+                                 constant GRMHDNativeGridV1& N [[buffer(8)]],
                                  texture2d<float, access::sample> diskAtlasTex [[texture(0)]],
                                  texture3d<float, access::sample> diskVol0Tex [[texture(1)]],
                                  texture3d<float, access::sample> diskVol1Tex [[texture(2)]],
@@ -56,8 +918,12 @@ kernel void renderBHLinearGlobal(constant Params& P [[buffer(0)]],
                                  uint2 tgSize [[threads_per_threadgroup]])
 {
     threadgroup uint localHits[256];
+    threadgroup uint localTerminal[8][256];
     uint localIndex = tid.y * tgSize.x + tid.x;
     localHits[localIndex] = 0u;
+    for (uint status = 0u; status < 8u; ++status) {
+        localTerminal[status][localIndex] = 0u;
+    }
 
     if (gid.x < P.width && gid.y < P.height) {
         uint gx = gid.x + P.offsetX;
@@ -85,12 +951,29 @@ kernel void renderBHLinearGlobal(constant Params& P [[buffer(0)]],
                     CollisionInfo subRec;
                     init_collision_info(subRec);
                     bool subTraced = trace_single_ray(P,
+                                                       O,
+                                                       U,
+                                                       N,
                                                        x + ssaaJitter[s].x,
                                                        y + ssaaJitter[s].y,
                                                        diskAtlasTex,
                                                        diskVol0Tex,
                                                        diskVol1Tex,
                                                        subRec);
+#if defined(BH_TERMINAL_LEDGER_TEST_INJECT_INVALID) && (BH_TERMINAL_LEDGER_TEST_INJECT_INVALID)
+                    if (gx == 0u && gy == 0u && s == 0u) {
+                        subTraced = false;
+                        subRec.hit = 0u;
+                        subRec.terminalStatus = RayTerminalStatusInvalidState;
+                    }
+#endif
+                    bool terminalConsistencyFailure = false;
+                    uint terminal = trace_terminal_ledger_status(
+                        subTraced, subRec, terminalConsistencyFailure);
+                    localTerminal[terminal][localIndex] += 1u;
+                    if (terminalConsistencyFailure) {
+                        localTerminal[7][localIndex] += 1u;
+                    }
                     if (subTraced && subRec.hit != 0u) {
                         // This path averages final source radiance per subray.
                         // The compose-time thin-reference coverage multiplier is
@@ -107,7 +990,21 @@ kernel void renderBHLinearGlobal(constant Params& P [[buffer(0)]],
                 }
             } else {
                 CollisionInfo rec;
-                bool traced = trace_single_ray(P, x, y, diskAtlasTex, diskVol0Tex, diskVol1Tex, rec);
+                bool traced = trace_single_ray(P, O, U, N, x, y, diskAtlasTex, diskVol0Tex, diskVol1Tex, rec);
+#if defined(BH_TERMINAL_LEDGER_TEST_INJECT_INVALID) && (BH_TERMINAL_LEDGER_TEST_INJECT_INVALID)
+                if (gx == 0u && gy == 0u) {
+                    traced = false;
+                    rec.hit = 0u;
+                    rec.terminalStatus = RayTerminalStatusInvalidState;
+                }
+#endif
+                bool terminalConsistencyFailure = false;
+                uint terminal = trace_terminal_ledger_status(
+                    traced, rec, terminalConsistencyFailure);
+                localTerminal[terminal][localIndex] += 1u;
+                if (terminalConsistencyFailure) {
+                    localTerminal[7][localIndex] += 1u;
+                }
                 float4 linearOut = renderBH_linear_from_collision(traced, rec, P, C);
                 outLinear[gidx] = linearOut;
                 if (traced && rec.hit != 0u) {
@@ -118,16 +1015,36 @@ kernel void renderBHLinearGlobal(constant Params& P [[buffer(0)]],
     }
 
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint offset = (tgSize.x * tgSize.y) >> 1; offset > 0u; offset >>= 1u) {
-        if (localIndex < offset) {
-            localHits[localIndex] += localHits[localIndex + offset];
+    if (localIndex == 0u) {
+        uint groupThreads = tgSize.x * tgSize.y;
+        uint groupHits = 0u;
+        uint groupTerminal[8] = {0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+        for (uint lane = 0u; lane < groupThreads; ++lane) {
+            groupHits += localHits[lane];
+            for (uint status = 0u; status < 8u; ++status) {
+                groupTerminal[status] += localTerminal[status][lane];
+            }
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-    if (localIndex == 0u && localHits[0] > 0u) {
-        atomic_fetch_add_explicit(&(outHitCount[0]), localHits[0], memory_order_relaxed);
+        if (groupHits > 0u) {
+            atomic_fetch_add_explicit(&(outCounters[0]), groupHits, memory_order_relaxed);
+        }
+        for (uint status = 0u; status < 7u; ++status) {
+            if (groupTerminal[status] > 0u) {
+                atomic_fetch_add_explicit(&(outCounters[1u + status]),
+                                          groupTerminal[status],
+                                          memory_order_relaxed);
+            }
+        }
+        if (groupTerminal[7] > 0u) {
+            atomic_fetch_add_explicit(&(outCounters[8]), groupTerminal[7],
+                                      memory_order_relaxed);
+        }
     }
 }
+
+#endif // !defined(BH_COMPOSE_ONLY)
+
+#if !defined(BH_TRACE_ONLY)
 
 kernel void composeLinearRGB(constant Params& P [[buffer(0)]],
                              constant ComposeParams& C [[buffer(1)]],
@@ -146,6 +1063,11 @@ kernel void composeLinearRGB(constant Params& P [[buffer(0)]],
     uint gidx = gy * C.fullInputWidth + gx;
 
     CollisionInfo rec = inInfo[gid];
+    if (comp_ray_terminal_analysis_active(C)) {
+        outLinear[gidx] = float4(comp_ray_terminal_analysis_raw(rec, C),
+                                 comp_ray_terminal_analysis_alpha(rec, C));
+        return;
+    }
     if (rec.hit == 0u) {
         if (C.analysisMode == 65u) {
             outLinear[gidx] = float4(float3(0.0), 2.0);
@@ -205,6 +1127,11 @@ kernel void composeLinearRGBLite(constant Params& P [[buffer(0)]],
     uint gidx = gy * C.fullInputWidth + gx;
 
     CollisionInfo rec = unpack_collision_lite32(inInfo[gidx]);
+    if (comp_ray_terminal_analysis_active(C)) {
+        outLinear[gidx] = float4(comp_ray_terminal_analysis_raw(rec, C),
+                                 comp_ray_terminal_analysis_alpha(rec, C));
+        return;
+    }
     if (rec.hit == 0u) {
         if (C.analysisMode == 65u) {
             outLinear[gidx] = float4(float3(0.0), 2.0);
@@ -249,6 +1176,11 @@ kernel void composeLinearRGBTile(constant Params& P [[buffer(0)]],
     uint count = C.tileWidth * C.tileHeight;
     if (gid >= count) return;
     CollisionInfo rec = inInfo[gid];
+    if (comp_ray_terminal_analysis_active(C)) {
+        outLinear[gid] = float4(comp_ray_terminal_analysis_raw(rec, C),
+                                comp_ray_terminal_analysis_alpha(rec, C));
+        return;
+    }
     if (rec.hit == 0u) {
         if (C.analysisMode == 65u) {
             outLinear[gid] = float4(float3(0.0), 2.0);
@@ -300,6 +1232,11 @@ kernel void composeLinearRGBTileLite(constant Params& P [[buffer(0)]],
     uint count = C.tileWidth * C.tileHeight;
     if (gid >= count) return;
     CollisionInfo rec = unpack_collision_lite32(inInfo[gid]);
+    if (comp_ray_terminal_analysis_active(C)) {
+        outLinear[gid] = float4(comp_ray_terminal_analysis_raw(rec, C),
+                                comp_ray_terminal_analysis_alpha(rec, C));
+        return;
+    }
     if (rec.hit == 0u) {
         if (C.analysisMode == 65u) {
             outLinear[gid] = float4(float3(0.0), 2.0);
@@ -555,6 +1492,609 @@ kernel void composeSolveExposure(constant ComposeSolveParams& S [[buffer(0)]],
     outResult[0] = R;
 }
 
+// Audit-only display transform for the strictly validated scientific/linear
+// presentation contract (look=none, analysis=off, ideal camera, no PSF,
+// dither, sensor noise, flare, or diffraction).  Keep this path deliberately
+// small: raw linear radiance and the exposure solve are unchanged; only the
+// same neutral luminance clip and display gamma used by comp_shade_linear are
+// applied.  The host selects these kernels only after checking that contract.
+static inline float3 comp_scientific_linear_display(float3 rgb,
+                                                    constant ComposeParams& C)
+{
+    float3 rgbExp = rgb * max(C.exposure, 1.0e-30);
+    float lum = dot(rgbExp, float3(0.2126, 0.7152, 0.0722));
+    float lumTm = clamp(lum, 0.0, 1.0);
+    float3 rgbTm = rgbExp * (lumTm / max(lum, 1.0e-12));
+    return precise::pow(clamp(rgbTm, 0.0, 1.0), float3(1.0 / 2.2));
+}
+
+static inline uchar4 comp_scientific_pack_rgba8(float3 color)
+{
+    uchar4 pix;
+    pix.x = uchar(clamp(color.x * 255.0 + 0.5, 0.0, 255.0));
+    pix.y = uchar(clamp(color.y * 255.0 + 0.5, 0.0, 255.0));
+    pix.z = uchar(clamp(color.z * 255.0 + 0.5, 0.0, 255.0));
+    pix.w = 255u;
+    return pix;
+}
+
+// Profile-7 MRI activity is already a normalized, display-domain diagnostic.
+// Keep this collision-ABI kernel intentionally smaller than composeBH: no
+// PSF, exposure, tone map, display gamma, dither, sensor response, or camera
+// noise may alter the hash-bound atlas value.  The host selects it only for
+// the exact profile-7/activity/background-off contract.
+kernel void composeBHNormalizedDiagnostic(
+    constant Params& P [[buffer(0)]],
+    constant ComposeParams& C [[buffer(1)]],
+    device const CollisionInfo* inInfo [[buffer(2)]],
+    device uchar4* outRGBA [[buffer(3)]],
+    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
+
+    uint globalOutX = C.outOffsetX + gid.x;
+    uint globalOutY = C.outOffsetY + gid.y;
+    uint ds = max(C.downsample, 1u);
+    float3 acc = float3(0.0);
+    uint count = 0u;
+    for (uint sy = 0u; sy < ds; ++sy) {
+        for (uint sx = 0u; sx < ds; ++sx) {
+            uint srcX = globalOutX * ds + sx;
+            uint srcY =
+                C.fullInputHeight - 1u - (globalOutY * ds + sy);
+            if (srcX < C.srcOffsetX ||
+                srcX >= C.srcOffsetX + C.tileWidth) continue;
+            if (srcY < C.srcOffsetY ||
+                srcY >= C.srcOffsetY + C.tileHeight) continue;
+            uint lx = srcX - C.srcOffsetX;
+            uint ly = srcY - C.srcOffsetY;
+            acc += clamp(
+                comp_collision_tile_rgb(inInfo, lx, ly, P, C),
+                0.0, 1.0
+            );
+            count += 1u;
+        }
+    }
+    float3 color =
+        count > 0u ? acc / float(count) : float3(0.0);
+    outRGBA[gid.y * C.outTileWidth + gid.x] =
+        comp_scientific_pack_rgba8(clamp(color, 0.0, 1.0));
+}
+
+kernel void composeBHScientificLinear(constant Params& P [[buffer(0)]],
+                                      constant ComposeParams& C [[buffer(1)]],
+                                      device const CollisionInfo* inInfo [[buffer(2)]],
+                                      device uchar4* outRGBA [[buffer(3)]],
+                                      uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
+
+    uint globalOutX = C.outOffsetX + gid.x;
+    uint globalOutY = C.outOffsetY + gid.y;
+    uint ds = max(C.downsample, 1u);
+    float3 acc = float3(0.0);
+    uint count = 0u;
+    for (uint sy = 0u; sy < ds; ++sy) {
+        for (uint sx = 0u; sx < ds; ++sx) {
+            uint srcX = globalOutX * ds + sx;
+            uint srcY = C.fullInputHeight - 1u - (globalOutY * ds + sy);
+            if (srcX < C.srcOffsetX || srcX >= C.srcOffsetX + C.tileWidth) continue;
+            if (srcY < C.srcOffsetY || srcY >= C.srcOffsetY + C.tileHeight) continue;
+            uint lx = srcX - C.srcOffsetX;
+            uint ly = srcY - C.srcOffsetY;
+            acc += comp_scientific_linear_display(
+                comp_collision_tile_rgb(inInfo, lx, ly, P, C), C
+            );
+            count += 1u;
+        }
+    }
+    float3 color = (count > 0u) ? acc / float(count) : float3(0.0);
+    outRGBA[gid.y * C.outTileWidth + gid.x] =
+        comp_scientific_pack_rgba8(color);
+}
+
+kernel void composeBHLinearScientificLinear(constant ComposeParams& C [[buffer(0)]],
+                                            device const float4* inLinear [[buffer(1)]],
+                                            device uchar4* outRGBA [[buffer(2)]],
+                                            uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
+
+    uint globalOutX = C.outOffsetX + gid.x;
+    uint globalOutY = C.outOffsetY + gid.y;
+    uint ds = max(C.downsample, 1u);
+    float3 acc = float3(0.0);
+    uint count = 0u;
+    for (uint sy = 0u; sy < ds; ++sy) {
+        for (uint sx = 0u; sx < ds; ++sx) {
+            uint srcX = globalOutX * ds + sx;
+            uint srcY = C.fullInputHeight - 1u - (globalOutY * ds + sy);
+            if (srcX >= C.fullInputWidth || srcY >= C.fullInputHeight) continue;
+            float3 rgb = inLinear[srcY * C.fullInputWidth + srcX].xyz;
+            acc += comp_scientific_linear_display(rgb, C);
+            count += 1u;
+        }
+    }
+    float3 color = (count > 0u) ? acc / float(count) : float3(0.0);
+    outRGBA[gid.y * C.outTileWidth + gid.x] =
+        comp_scientific_pack_rgba8(color);
+}
+
+kernel void composeBHLinearTileScientificLinear(constant ComposeParams& C [[buffer(0)]],
+                                                device const float4* inLinear [[buffer(1)]],
+                                                device uchar4* outRGBA [[buffer(2)]],
+                                                uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
+
+    uint globalOutX = C.outOffsetX + gid.x;
+    uint globalOutY = C.outOffsetY + gid.y;
+    uint ds = max(C.downsample, 1u);
+    float3 acc = float3(0.0);
+    uint count = 0u;
+    for (uint sy = 0u; sy < ds; ++sy) {
+        for (uint sx = 0u; sx < ds; ++sx) {
+            uint srcX = globalOutX * ds + sx;
+            uint srcY = C.fullInputHeight - 1u - (globalOutY * ds + sy);
+            if (srcX < C.srcOffsetX || srcX >= C.srcOffsetX + C.tileWidth) continue;
+            if (srcY < C.srcOffsetY || srcY >= C.srcOffsetY + C.tileHeight) continue;
+            uint lx = srcX - C.srcOffsetX;
+            uint ly = srcY - C.srcOffsetY;
+            float3 rgb = inLinear[ly * C.tileWidth + lx].xyz;
+            acc += comp_scientific_linear_display(rgb, C);
+            count += 1u;
+        }
+    }
+    float3 color = (count > 0u) ? acc / float(count) : float3(0.0);
+    outRGBA[gid.y * C.outTileWidth + gid.x] =
+        comp_scientific_pack_rgba8(color);
+}
+
+// PreviewRelease specialization for the GUI's fixed MRI shearing-box eye
+// presentation. The generic composeBHLinear kernel supports every analysis,
+// camera, source, DoF, diffraction, noise, and flare branch at run time. Metal
+// can take minutes to optimize that complete graph on a cold machine. The host
+// selects this kernel only after validating the exact fixed contract:
+//
+//   thin/profile-7 final-linear source, analysis=off, eye camera + ideal
+//   calibration, physiological eye enabled, PSF=0.38, and zero DoF,
+//   diffraction, photon/sensor noise, vignette, and cinematic flare.
+//
+// The active PSF, ocular bright-pass wing, scene/glare adaptation, physiological
+// display transform, local adaptation, dither, and packing retain the generic
+// kernel's formula and operation order. This is an output-equivalent compiler
+// specialization, not a different MRI morphology or camera model.
+static inline float3 comp_mri_preview_eye_full_rgb(device const float4* inLinear,
+                                                   uint srcX,
+                                                   uint srcY,
+                                                   constant ComposeParams& C)
+{
+    float4 rgbw = inLinear[srcY * C.fullInputWidth + srcX];
+    if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0);
+    if (rgbw.w < 0.0) return float3(0.0);
+    // Profile 7 + analysis=off is formed upstream as final linear radiance and
+    // carries the same w=2 sentinel consumed by comp_linear_full_rgb.
+    return max(rgbw.xyz, 0.0);
+}
+
+static inline float3 comp_mri_preview_eye_tile_rgb(device const float4* inLinear,
+                                                   uint lx,
+                                                   uint ly,
+                                                   constant ComposeParams& C)
+{
+    float4 rgbw = inLinear[ly * C.tileWidth + lx];
+    if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0);
+    if (rgbw.w < 0.0) return float3(0.0);
+    return max(rgbw.xyz, 0.0);
+}
+
+static inline float3 comp_mri_preview_eye_full_bilinear(device const float4* inLinear,
+                                                        float2 pos,
+                                                        constant ComposeParams& C)
+{
+    float fx = clamp(pos.x, 0.0, float(C.fullInputWidth - 1u));
+    float fy = clamp(pos.y, 0.0, float(C.fullInputHeight - 1u));
+    uint x0 = uint(floor(fx));
+    uint y0 = uint(floor(fy));
+    uint x1 = min(x0 + 1u, C.fullInputWidth - 1u);
+    uint y1 = min(y0 + 1u, C.fullInputHeight - 1u);
+    float tx = fx - float(x0);
+    float ty = fy - float(y0);
+    float3 c00 = comp_mri_preview_eye_full_rgb(inLinear, x0, y0, C);
+    float3 c10 = comp_mri_preview_eye_full_rgb(inLinear, x1, y0, C);
+    float3 c01 = comp_mri_preview_eye_full_rgb(inLinear, x0, y1, C);
+    float3 c11 = comp_mri_preview_eye_full_rgb(inLinear, x1, y1, C);
+    return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+}
+
+static inline float3 comp_mri_preview_eye_tile_bilinear(device const float4* inLinear,
+                                                        float2 pos,
+                                                        constant ComposeParams& C)
+{
+    float fx = clamp(pos.x, 0.0, float(C.tileWidth - 1u));
+    float fy = clamp(pos.y, 0.0, float(C.tileHeight - 1u));
+    uint x0 = uint(floor(fx));
+    uint y0 = uint(floor(fy));
+    uint x1 = min(x0 + 1u, C.tileWidth - 1u);
+    uint y1 = min(y0 + 1u, C.tileHeight - 1u);
+    float tx = fx - float(x0);
+    float ty = fy - float(y0);
+    float3 c00 = comp_mri_preview_eye_tile_rgb(inLinear, x0, y0, C);
+    float3 c10 = comp_mri_preview_eye_tile_rgb(inLinear, x1, y0, C);
+    float3 c01 = comp_mri_preview_eye_tile_rgb(inLinear, x0, y1, C);
+    float3 c11 = comp_mri_preview_eye_tile_rgb(inLinear, x1, y1, C);
+    return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+}
+
+static inline float3 comp_mri_preview_eye_psf_full(device const float4* inLinear,
+                                                   uint srcX,
+                                                   uint srcY,
+                                                   constant ComposeParams& C)
+{
+    float3 center = comp_mri_preview_eye_full_rgb(inLinear, srcX, srcY, C);
+    float sigma = max(C.cameraPsfSigmaPx, 1e-3);
+    float inv2s2 = 0.5 / max(sigma * sigma, 1e-6);
+    float w0 = 1.0;
+    float w1 = exp(-1.0 * inv2s2);
+    float w2 = exp(-2.0 * inv2s2);
+
+    uint xL = (srcX > 0u) ? (srcX - 1u) : 0u;
+    uint xR = min(srcX + 1u, C.fullInputWidth - 1u);
+    uint yD = (srcY > 0u) ? (srcY - 1u) : 0u;
+    uint yU = min(srcY + 1u, C.fullInputHeight - 1u);
+    float3 cL = comp_mri_preview_eye_full_rgb(inLinear, xL, srcY, C);
+    float3 cR = comp_mri_preview_eye_full_rgb(inLinear, xR, srcY, C);
+    float3 cD = comp_mri_preview_eye_full_rgb(inLinear, srcX, yD, C);
+    float3 cU = comp_mri_preview_eye_full_rgb(inLinear, srcX, yU, C);
+    float3 cLD = comp_mri_preview_eye_full_rgb(inLinear, xL, yD, C);
+    float3 cLU = comp_mri_preview_eye_full_rgb(inLinear, xL, yU, C);
+    float3 cRD = comp_mri_preview_eye_full_rgb(inLinear, xR, yD, C);
+    float3 cRU = comp_mri_preview_eye_full_rgb(inLinear, xR, yU, C);
+    center = comp_eye_caustic_spike_filter(center, cL, cR, cD, cU,
+                                           cLD, cLU, cRD, cRU, C);
+
+    float3 sum = center * w0;
+    float wSum = w0;
+    sum += (cL + cR + cD + cU) * w1;
+    wSum += 4.0 * w1;
+    sum += (cLD + cLU + cRD + cRU) * w2;
+    wSum += 4.0 * w2;
+    float3 out = sum / max(wSum, 1e-8);
+
+    float wing = comp_psf_wing_strength(4u, C);
+    float rA = 1.8 + 2.2 * sigma;
+    float rB = 4.0 + 4.8 * sigma;
+    float sx = float(srcX);
+    float sy = float(srcY);
+    float3 hAXp = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx + rA, sy), C), C);
+    float3 hAXm = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx - rA, sy), C), C);
+    float3 hAYp = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx, sy + rA), C), C);
+    float3 hAYm = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx, sy - rA), C), C);
+    float d = 0.70710678 * rB;
+    float3 hBDp = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx + d, sy + d), C), C);
+    float3 hBDm = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx - d, sy + d), C), C);
+    float3 hBCp = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx + d, sy - d), C), C);
+    float3 hBCm = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx - d, sy - d), C), C);
+    float3 haloA = (hAXp + hAXm + hAYp + hAYm) * 0.25;
+    float3 haloB = (hBDp + hBDm + hBCp + hBCm) * 0.25;
+    float3 halo = 0.68 * haloA + 0.32 * haloB;
+    return out + wing * halo;
+}
+
+static inline float3 comp_mri_preview_eye_psf_tile(device const float4* inLinear,
+                                                   uint lx,
+                                                   uint ly,
+                                                   constant ComposeParams& C)
+{
+    float3 center = comp_mri_preview_eye_tile_rgb(inLinear, lx, ly, C);
+    float sigma = max(C.cameraPsfSigmaPx, 1e-3);
+    float inv2s2 = 0.5 / max(sigma * sigma, 1e-6);
+    float w0 = 1.0;
+    float w1 = exp(-1.0 * inv2s2);
+    float w2 = exp(-2.0 * inv2s2);
+
+    uint xL = (lx > 0u) ? (lx - 1u) : 0u;
+    uint xR = min(lx + 1u, C.tileWidth - 1u);
+    uint yD = (ly > 0u) ? (ly - 1u) : 0u;
+    uint yU = min(ly + 1u, C.tileHeight - 1u);
+    float3 cL = comp_mri_preview_eye_tile_rgb(inLinear, xL, ly, C);
+    float3 cR = comp_mri_preview_eye_tile_rgb(inLinear, xR, ly, C);
+    float3 cD = comp_mri_preview_eye_tile_rgb(inLinear, lx, yD, C);
+    float3 cU = comp_mri_preview_eye_tile_rgb(inLinear, lx, yU, C);
+    float3 cLD = comp_mri_preview_eye_tile_rgb(inLinear, xL, yD, C);
+    float3 cLU = comp_mri_preview_eye_tile_rgb(inLinear, xL, yU, C);
+    float3 cRD = comp_mri_preview_eye_tile_rgb(inLinear, xR, yD, C);
+    float3 cRU = comp_mri_preview_eye_tile_rgb(inLinear, xR, yU, C);
+    center = comp_eye_caustic_spike_filter(center, cL, cR, cD, cU,
+                                           cLD, cLU, cRD, cRU, C);
+
+    float3 sum = center * w0;
+    float wSum = w0;
+    sum += (cL + cR + cD + cU) * w1;
+    wSum += 4.0 * w1;
+    sum += (cLD + cLU + cRD + cRU) * w2;
+    wSum += 4.0 * w2;
+    float3 out = sum / max(wSum, 1e-8);
+
+    float wing = comp_psf_wing_strength(4u, C);
+    float rA = 1.8 + 2.2 * sigma;
+    float rB = 4.0 + 4.8 * sigma;
+    float sx = float(lx);
+    float sy = float(ly);
+    float3 hAXp = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx + rA, sy), C), C);
+    float3 hAXm = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx - rA, sy), C), C);
+    float3 hAYp = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx, sy + rA), C), C);
+    float3 hAYm = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx, sy - rA), C), C);
+    float d = 0.70710678 * rB;
+    float3 hBDp = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx + d, sy + d), C), C);
+    float3 hBDm = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx - d, sy + d), C), C);
+    float3 hBCp = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx + d, sy - d), C), C);
+    float3 hBCm = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx - d, sy - d), C), C);
+    float3 haloA = (hAXp + hAXm + hAYp + hAYm) * 0.25;
+    float3 haloB = (hBDp + hBDm + hBCp + hBCm) * 0.25;
+    float3 halo = 0.68 * haloA + 0.32 * haloB;
+    return out + wing * halo;
+}
+
+static inline float3 comp_mri_preview_eye_shade(float3 rgb,
+                                                constant ComposeParams& C)
+{
+    float3 rgbExp = rgb * max(C.exposure, 1e-30);
+    // Exact active ideal-calibration branch of comp_apply_camera_scene_response.
+    float3 out = comp_mul_rows(max(rgbExp, 0.0),
+                               C.cameraSceneR, C.cameraSceneG, C.cameraSceneB);
+    out = max(out * max(C.cameraSensorParams.x, 0.0), 0.0);
+    out = max(out - max(C.cameraSensorParams.w, 0.0), 0.0);
+    return comp_eye_physiological_display(out, C);
+}
+
+static inline float comp_mri_preview_eye_glare_source_y(float3 sceneRgb,
+                                                        constant ComposeParams& C)
+{
+    return dot(max(comp_flare_bright_pass_scene(sceneRgb, C), 0.0),
+               float3(0.2126, 0.7152, 0.0722));
+}
+
+static inline float comp_mri_preview_eye_scene_surround_full(device const float4* inLinear,
+                                                             uint srcX,
+                                                             uint srcY,
+                                                             constant ComposeParams& C)
+{
+    int ix = int(srcX), iy = int(srcY);
+    int maxX = int(max(C.fullInputWidth, 1u)) - 1;
+    int maxY = int(max(C.fullInputHeight, 1u)) - 1;
+    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
+    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
+    const float3 lumaW = float3(0.2126, 0.7152, 0.0722);
+    float y = 0.0;
+    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), 0.0), lumaW);
+    return y / 6.0;
+}
+
+static inline float comp_mri_preview_eye_scene_surround_tile(device const float4* inLinear,
+                                                             uint lx,
+                                                             uint ly,
+                                                             constant ComposeParams& C)
+{
+    int ix = int(lx), iy = int(ly);
+    int maxX = int(max(C.tileWidth, 1u)) - 1;
+    int maxY = int(max(C.tileHeight, 1u)) - 1;
+    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
+    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
+    const float3 lumaW = float3(0.2126, 0.7152, 0.0722);
+    float y = 0.0;
+    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), 0.0), lumaW);
+    return y / 6.0;
+}
+
+static inline float comp_mri_preview_eye_scene_glare_full(device const float4* inLinear,
+                                                          uint srcX,
+                                                          uint srcY,
+                                                          constant ComposeParams& C)
+{
+    int ix = int(srcX), iy = int(srcY);
+    int maxX = int(max(C.fullInputWidth, 1u)) - 1;
+    int maxY = int(max(C.fullInputHeight, 1u)) - 1;
+    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
+    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
+    float nearW = 1.0;
+    float nearDiagW = comp_eye_glare_weight(float(rNear) * 1.41421356, float(rNear), C);
+    float farW = comp_eye_glare_weight(float(rFar), float(rNear), C);
+    float farDiagW = comp_eye_glare_weight(float(rFar) * 1.41421356, float(rNear), C);
+    float y = 0.0, yMax = 0.0;
+#define MRI_EYE_GLARE_FULL(DX, DY, W) do { \
+    float s = comp_mri_preview_eye_glare_source_y( \
+        comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + (DX), 0, maxX)), uint(clamp(iy + (DY), 0, maxY)), C), C); \
+    y += (W) * s; yMax = max(yMax, (W) * s); \
+} while (0)
+    MRI_EYE_GLARE_FULL(-rNear, 0, nearW);
+    MRI_EYE_GLARE_FULL( rNear, 0, nearW);
+    MRI_EYE_GLARE_FULL(0, -rNear, nearW);
+    MRI_EYE_GLARE_FULL(0,  rNear, nearW);
+    MRI_EYE_GLARE_FULL(-rNear, -rNear, nearDiagW);
+    MRI_EYE_GLARE_FULL( rNear, -rNear, nearDiagW);
+    MRI_EYE_GLARE_FULL(-rNear,  rNear, nearDiagW);
+    MRI_EYE_GLARE_FULL( rNear,  rNear, nearDiagW);
+    MRI_EYE_GLARE_FULL(-rFar, 0, farW);
+    MRI_EYE_GLARE_FULL( rFar, 0, farW);
+    MRI_EYE_GLARE_FULL(0, -rFar, farW);
+    MRI_EYE_GLARE_FULL(0,  rFar, farW);
+    MRI_EYE_GLARE_FULL(-rFar, -rFar, farDiagW);
+    MRI_EYE_GLARE_FULL( rFar, -rFar, farDiagW);
+    MRI_EYE_GLARE_FULL(-rFar,  rFar, farDiagW);
+    MRI_EYE_GLARE_FULL( rFar,  rFar, farDiagW);
+#undef MRI_EYE_GLARE_FULL
+    float yAvg = y / max(4.0 * nearW + 4.0 * nearDiagW + 4.0 * farW + 4.0 * farDiagW, 1e-6);
+    float maxMix = clamp((C.cameraGlareParams.w > 1e-6) ? C.cameraGlareParams.w : 0.55, 0.0, 0.85);
+    return max(yAvg, maxMix * yMax);
+}
+
+static inline float comp_mri_preview_eye_scene_glare_tile(device const float4* inLinear,
+                                                          uint lx,
+                                                          uint ly,
+                                                          constant ComposeParams& C)
+{
+    int ix = int(lx), iy = int(ly);
+    int maxX = int(max(C.tileWidth, 1u)) - 1;
+    int maxY = int(max(C.tileHeight, 1u)) - 1;
+    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
+    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
+    float nearW = 1.0;
+    float nearDiagW = comp_eye_glare_weight(float(rNear) * 1.41421356, float(rNear), C);
+    float farW = comp_eye_glare_weight(float(rFar), float(rNear), C);
+    float farDiagW = comp_eye_glare_weight(float(rFar) * 1.41421356, float(rNear), C);
+    float y = 0.0, yMax = 0.0;
+#define MRI_EYE_GLARE_TILE(DX, DY, W) do { \
+    float s = comp_mri_preview_eye_glare_source_y( \
+        comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + (DX), 0, maxX)), uint(clamp(iy + (DY), 0, maxY)), C), C); \
+    y += (W) * s; yMax = max(yMax, (W) * s); \
+} while (0)
+    MRI_EYE_GLARE_TILE(-rNear, 0, nearW);
+    MRI_EYE_GLARE_TILE( rNear, 0, nearW);
+    MRI_EYE_GLARE_TILE(0, -rNear, nearW);
+    MRI_EYE_GLARE_TILE(0,  rNear, nearW);
+    MRI_EYE_GLARE_TILE(-rNear, -rNear, nearDiagW);
+    MRI_EYE_GLARE_TILE( rNear, -rNear, nearDiagW);
+    MRI_EYE_GLARE_TILE(-rNear,  rNear, nearDiagW);
+    MRI_EYE_GLARE_TILE( rNear,  rNear, nearDiagW);
+    MRI_EYE_GLARE_TILE(-rFar, 0, farW);
+    MRI_EYE_GLARE_TILE( rFar, 0, farW);
+    MRI_EYE_GLARE_TILE(0, -rFar, farW);
+    MRI_EYE_GLARE_TILE(0,  rFar, farW);
+    MRI_EYE_GLARE_TILE(-rFar, -rFar, farDiagW);
+    MRI_EYE_GLARE_TILE( rFar, -rFar, farDiagW);
+    MRI_EYE_GLARE_TILE(-rFar,  rFar, farDiagW);
+    MRI_EYE_GLARE_TILE( rFar,  rFar, farDiagW);
+#undef MRI_EYE_GLARE_TILE
+    float yAvg = y / max(4.0 * nearW + 4.0 * nearDiagW + 4.0 * farW + 4.0 * farDiagW, 1e-6);
+    float maxMix = clamp((C.cameraGlareParams.w > 1e-6) ? C.cameraGlareParams.w : 0.55, 0.0, 0.85);
+    return max(yAvg, maxMix * yMax);
+}
+
+static inline float3 comp_mri_preview_eye_surround_full(device const float4* inLinear,
+                                                        uint srcX,
+                                                        uint srcY,
+                                                        constant ComposeParams& C)
+{
+    int ix = int(srcX), iy = int(srcY);
+    int maxX = int(max(C.fullInputWidth, 1u)) - 1;
+    int maxY = int(max(C.fullInputHeight, 1u)) - 1;
+    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
+    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
+    float3 acc = float3(0.0);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), C);
+    return acc / 6.0;
+}
+
+static inline float3 comp_mri_preview_eye_surround_tile(device const float4* inLinear,
+                                                        uint lx,
+                                                        uint ly,
+                                                        constant ComposeParams& C)
+{
+    int ix = int(lx), iy = int(ly);
+    int maxX = int(max(C.tileWidth, 1u)) - 1;
+    int maxY = int(max(C.tileHeight, 1u)) - 1;
+    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
+    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
+    float3 acc = float3(0.0);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), C);
+    return acc / 6.0;
+}
+
+kernel void composeBHLinearMRIPreviewEye(constant ComposeParams& C [[buffer(0)]],
+                                         device const float4* inLinear [[buffer(1)]],
+                                         device uchar4* outRGBA [[buffer(2)]],
+                                         uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
+    uint globalOutX = C.outOffsetX + gid.x;
+    uint globalOutY = C.outOffsetY + gid.y;
+    uint ds = max(C.downsample, 1u);
+    float3 acc = float3(0.0);
+    uint cnt = 0u;
+    for (uint sy = 0u; sy < ds; ++sy) {
+        for (uint sx = 0u; sx < ds; ++sx) {
+            uint srcX = globalOutX * ds + sx;
+            uint srcY = C.fullInputHeight - 1u - (globalOutY * ds + sy);
+            if (srcX < C.srcOffsetX || srcX >= C.srcOffsetX + C.tileWidth) continue;
+            if (srcY < C.srcOffsetY || srcY >= C.srcOffsetY + C.tileHeight) continue;
+            float3 rgb = comp_mri_preview_eye_psf_full(inLinear, srcX, srcY, C);
+            rgb = comp_eye_scene_adapt_rgb(
+                rgb,
+                comp_mri_preview_eye_scene_surround_full(inLinear, srcX, srcY, C),
+                comp_mri_preview_eye_scene_glare_full(inLinear, srcX, srcY, C),
+                C);
+            float3 shaded = comp_mri_preview_eye_shade(rgb, C);
+            shaded = comp_eye_local_adaptation_apply(
+                shaded, comp_mri_preview_eye_surround_full(inLinear, srcX, srcY, C));
+            acc += shaded;
+            cnt += 1u;
+        }
+    }
+    float3 color = (cnt > 0u) ? (acc / float(cnt)) : float3(0.0);
+    float d = comp_bayer8(globalOutX, globalOutY) * (C.dither / 255.0);
+    color = clamp(color + float3(d), 0.0, 1.0);
+    outRGBA[gid.y * C.outTileWidth + gid.x] = comp_scientific_pack_rgba8(color);
+}
+
+kernel void composeBHLinearTileMRIPreviewEye(constant ComposeParams& C [[buffer(0)]],
+                                             device const float4* inLinear [[buffer(1)]],
+                                             device uchar4* outRGBA [[buffer(2)]],
+                                             uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
+    uint globalOutX = C.outOffsetX + gid.x;
+    uint globalOutY = C.outOffsetY + gid.y;
+    uint ds = max(C.downsample, 1u);
+    float3 acc = float3(0.0);
+    uint cnt = 0u;
+    for (uint sy = 0u; sy < ds; ++sy) {
+        for (uint sx = 0u; sx < ds; ++sx) {
+            uint srcX = globalOutX * ds + sx;
+            uint srcY = C.fullInputHeight - 1u - (globalOutY * ds + sy);
+            if (srcX < C.srcOffsetX || srcX >= C.srcOffsetX + C.tileWidth) continue;
+            if (srcY < C.srcOffsetY || srcY >= C.srcOffsetY + C.tileHeight) continue;
+            uint lx = srcX - C.srcOffsetX;
+            uint ly = srcY - C.srcOffsetY;
+            float3 rgb = comp_mri_preview_eye_psf_tile(inLinear, lx, ly, C);
+            rgb = comp_eye_scene_adapt_rgb(
+                rgb,
+                comp_mri_preview_eye_scene_surround_tile(inLinear, lx, ly, C),
+                comp_mri_preview_eye_scene_glare_tile(inLinear, lx, ly, C),
+                C);
+            float3 shaded = comp_mri_preview_eye_shade(rgb, C);
+            shaded = comp_eye_local_adaptation_apply(
+                shaded, comp_mri_preview_eye_surround_tile(inLinear, lx, ly, C));
+            acc += shaded;
+            cnt += 1u;
+        }
+    }
+    float3 color = (cnt > 0u) ? (acc / float(cnt)) : float3(0.0);
+    float d = comp_bayer8(globalOutX, globalOutY) * (C.dither / 255.0);
+    color = clamp(color + float3(d), 0.0, 1.0);
+    outRGBA[gid.y * C.outTileWidth + gid.x] = comp_scientific_pack_rgba8(color);
+}
+
 kernel void composeBH(constant Params& P [[buffer(0)]],
                       constant ComposeParams& C [[buffer(1)]],
                       device const CollisionInfo* inInfo [[buffer(2)]],
@@ -705,3 +2245,5 @@ kernel void composeBHLinearTile(constant ComposeParams& C [[buffer(0)]],
     pix.w = 255u;
     outRGBA[gid.y * C.outTileWidth + gid.x] = pix;
 }
+
+#endif // !defined(BH_TRACE_ONLY)

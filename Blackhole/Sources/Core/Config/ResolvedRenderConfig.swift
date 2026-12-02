@@ -10,6 +10,18 @@ struct ResolvedRenderConfig {
     var composeHDRInputPath: String = ""
     var composeExternalHDRInput: Bool = false
     var imageOutPath: String = ""
+    // The three fields above remain the signed, user-requested logical output
+    // names. Paper-grade execution attaches a host-only transaction after
+    // admission and writes only to these derived staging paths.
+    var executionOutPath: String {
+        scientificOutputTransaction?.executionPaths.collision64 ?? outPath
+    }
+    var executionLinear32OutPath: String {
+        scientificOutputTransaction?.executionPaths.hdr32 ?? linear32OutPath
+    }
+    var executionImageOutPath: String {
+        scientificOutputTransaction?.executionPaths.image ?? imageOutPath
+    }
     var composeGPU: Bool = false
     var gpuFullCompose: Bool = false
     // Set by the warm `--serve` preview loop. Forces full-frame compose so the
@@ -26,6 +38,11 @@ struct ResolvedRenderConfig {
 
     var metricName: String = "schwarzschild"
     var metricArg: Int32 = 0
+    // Default renderer remains the established Schwarzschild/BL route.
+    // The Cartesian KS candidate is a source-free, terminal-map-only
+    // scientific admission path; it changes kernel selection, not Params ABI.
+    var geodesicIntegratorName: String = "legacy"
+    var ksPrimaryCandidateEnabled: Bool = false
     var spectralEncoding: String = "gfactor_v1"
     var spectralEncodingID: UInt32 = 1
 
@@ -34,6 +51,68 @@ struct ResolvedRenderConfig {
     var camZFactor: Double = 0.0
     var fovDeg: Double = 90.0
     var rollDeg: Double = 0.0
+    var observerFrameRequested: String = "legacy"
+    var observerFrameResolved: String = "static"
+    var observerBoostBase: String = "none"
+    var observerBetaR: Double = 0.0
+    var observerBetaTheta: Double = 0.0
+    var observerBetaPhi: Double = 0.0
+    var observerOrbitStability: String = "accelerated"
+    var observerStateV1: ObserverStateV1 = ObserverStateV1(
+        header: SIMD4<UInt32>(1, 128, ObserverFrameMode.staticCoordinate.rawValue,
+                             ObserverStateFlags.valid | ObserverStateFlags.boyerLindquist | ObserverStateFlags.legacyDefaultAdapter),
+        eventBL: .zero,
+        uBL: SIMD4<Float>(1, 0, 0, 0),
+        eRightBL: SIMD4<Float>(0, 0, 0, 1),
+        eUpBL: SIMD4<Float>(0, 0, -1, 0),
+        eBackBL: SIMD4<Float>(0, 1, 0, 0),
+        scales: .zero,
+        diagnostics: SIMD4<Float>(0, 0, 0, 1)
+    )
+    var observerWorldlineEnabled: Bool = false
+    var observerWorldlineMode: String = "off"
+    var observerWorldlineAttitude: String = "none"
+    var observerShutterMode: String = "instantaneous"
+    var observerSourceTiming: String = "fast-light"
+    var observerSlowLightPeriodicFixtureEnabled: Bool = false
+    var observerTauOpenSeconds: Double = 0.0
+    var observerTauCloseSeconds: Double = 0.0
+    var observerAcquisitionEndSeconds: Double = 0.0
+    var observerRollingRowDelaySeconds: Double = 0.0
+    var observerShutterSamplesPerRow: Int = 1
+    var observerWorldlineTransportSteps: Int = 0
+    var observerWorldlineTransportValidationSteps: Int = 0
+    var observerWorldlineTransportRefinementMax: Double = 0.0
+    var observerWorldlineScheduleBytes: Int = 0
+    var observerWorldlineMaxBatchBytes: Int = 0
+    var observerWorldlineHeaderV1: ObserverWorldlineHeaderV1 = ObserverWorldlineHeaderV1(
+        header: .zero, layout: .zero, properTime: .zero, diagnostics: .zero
+    )
+    var observerWorldlineSamplesV1: [ObserverWorldlineSampleV1] = []
+    var observerWorldlineAccelerationsBL: [SIMD4<Double>] = []
+    var observerApparentRotationV1: ObserverApparentRotationSummaryV1? = nil
+    var observerApparentRotationEventsV1: [ObserverApparentRotationSampleV1] = []
+    var observerWorldlineReadbackPath: String = ""
+    var observerWorldlineRadianceOutPath: String = ""
+    var observerSlowLightReadbackPath: String = ""
+    var observerSlowLightReadbackBytes: Int = 0
+    // Validation-only Cartesian ingoing Kerr--Schild schedule. This is never
+    // bound to the V1 trace buffers or selected by a normal render.
+    var ksObserverWorldlineDiagnosticEnabled: Bool = false
+    var ksObserverWorldlineReadbackPath: String = ""
+    var ksObserverWorldlineHeaderV2: ObserverWorldlineHeaderKSV2 =
+        ObserverWorldlineHeaderKSV2(
+            header: .zero, layout: .zero, properTime: .zero,
+            diagnostics: .zero
+        )
+    var ksObserverWorldlineSamplesV2: [ObserverWorldlineSampleKSV2] = []
+    var ksObserverWorldlineEvidenceV1:
+        [KSTimelikeWorldlineHostEvidenceV1] = []
+    var ksObserverWorldlineMaxHamiltonianDrift: Double = 0.0
+    var ksObserverWorldlineMaxGramDrift: Double = 0.0
+    var ksObserverWorldlineMaxOrientationDrift: Double = 0.0
+    var ksObserverWorldlineAcceptedSteps: Int = 0
+    var ksObserverWorldlineRejectedSteps: Int = 0
     var rcp: Double = 0.0
     var diskHFactor: Double = 0.0
     var maxStepsArg: Int = 0
@@ -93,6 +172,8 @@ struct ResolvedRenderConfig {
     var diskAtlasRMax: Double = 0.0
     var diskAtlasRWarp: Double = 1.0
     var diskAtlasData: Data = Data()
+    var diskAtlasStackFrames: [Data] = []
+    var diskAtlasStackTimes: [Double] = []
     var uploadedDiskAssetBytes: Int = 0
 
     var diskVolumeEnabled: Bool = false
@@ -115,6 +196,25 @@ struct ResolvedRenderConfig {
     var diskVolumePathArg: String = ""
     var diskVol0PathResolved: String = ""
     var diskVol1PathResolved: String = ""
+    var grmhdPhysicalUnitsV1: GRMHDPhysicalUnitsV1 = .diagnosticCodeUnitDefault
+    var grmhdNativeGridV1: GRMHDNativeGridV1 = .invalid
+    var grmhdRuntimeNativePrimitiveSampling: Bool = false
+    var grmhdPhysicalUnitsCalibrated: Bool = false
+    var grmhdExactPrimitiveVectors: Bool = false
+    var grmhdFinitePositiveThetaeField: Bool = false
+    var grmhdThetaeMinimum: Double = 0.0
+    var grmhdThetaeMaximum: Double = 0.0
+    var grmhdPhysicalUnitsSidecarRenderClassification: String = "not-applicable"
+    var grmhdPhysicalUnitsSidecarCalibrationScope: String = ""
+    var grmhdPhysicalUnitsMetadataSHA256: String = ""
+    var grmhdNativeRendererSourceFileCount: Int = 0
+    var grmhdNativeRendererSourceAggregateSHA256: String = ""
+    var grmhdPhysicalUnitsStatus: String = "not-applicable"
+    var grmhdAbsoluteFluxClaimAllowed: Bool = false
+    var grmhdUnitsReadbackPath: String = ""
+    var grmhdCovariantTransferRequested: String = "auto"
+    var grmhdCovariantTransferEnabled: Bool = false
+    var grmhdCovariantTransferStatus: String = "auto-off: not resolved"
 
     var diskNuObsHzArg: Double = 0.0
     var diskGrmhdDensityScaleArg: Double = 0.0
@@ -292,4 +392,12 @@ struct ResolvedRenderConfig {
     var renderConfigLine: String = ""
     var grmhdConfigLine: String = ""
     var visibleConfigLine: String = ""
+
+    // Host-only scientific admission evidence. This deliberately stays out of
+    // PackedParams so the GPU ABI and physical inputs remain unchanged.
+    var scientificAdmission: ScientificAdmissionMetadata = .notRequested
+    // SCI-OUT-STAGE-1 is also host-only and intentionally excluded from the
+    // resolved-config claim vector. It changes custody paths, never physics,
+    // requested path identity, or PackedParams.
+    var scientificOutputTransaction: ScientificOutputTransaction? = nil
 }

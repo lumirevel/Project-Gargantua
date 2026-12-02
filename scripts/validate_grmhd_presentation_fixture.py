@@ -11,6 +11,7 @@ source.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -39,8 +40,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--quality", default="preview", choices=["preview", "hq"])
     p.add_argument("--no-build", action="store_true")
     p.add_argument("--require-data", action="store_true")
-    p.add_argument("--suite", action="store_true", help="run a data-backed fixture suite instead of one snapshot")
-    p.add_argument("--suite-disk-hdf5", action="append", default=[], help="extra HDF5 snapshot for --suite")
+    p.add_argument("--suite", action="store_true", help="run a data-backed HDF5 input suite instead of one input")
+    p.add_argument("--suite-disk-hdf5", action="append", default=[], help="extra distinct HDF5 input for --suite")
     p.add_argument("--suite-min-count", type=int, default=2)
     return p.parse_args()
 
@@ -65,10 +66,30 @@ def safe_label(path: Path) -> str:
     return stem[:96] or "snapshot"
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def hdf5_scalar(group: Any, name: str) -> Any:
+    if name not in group:
+        return None
+    value = group[name][()]
+    if hasattr(value, "item"):
+        value = value.item()
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    return value
+
+
 def hdf5_summary(path: Path) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "path": str(path),
         "byte_count": path.stat().st_size if path.exists() else 0,
+        "sha256": sha256_file(path),
     }
     try:
         import h5py  # type: ignore
@@ -79,11 +100,34 @@ def hdf5_summary(path: Path) -> dict[str, Any]:
             if "prims" in h5:
                 summary["schema_hint"] = "iharm-prims"
                 summary["primary_shape"] = list(h5["prims"].shape)
+                header = h5.get("header")
+                summary["simulation_time_code_m"] = (
+                    hdf5_scalar(header, "t") if header is not None else None
+                )
+                summary["dump_index"] = (
+                    hdf5_scalar(header, "n_dump") if header is not None else None
+                )
+                summary["input_role"] = (
+                    "evolved-simulation-snapshot"
+                    if summary["simulation_time_code_m"] is not None
+                    and summary["dump_index"] is not None
+                    else "primitive-contract-fixture"
+                )
             elif "rho" in h5:
                 summary["schema_hint"] = "converted-fm-torus"
                 summary["primary_shape"] = list(h5["rho"].shape)
+                ic_model = h5.attrs.get("ic_model")
+                if isinstance(ic_model, bytes):
+                    ic_model = ic_model.decode("utf-8", errors="replace")
+                summary["initial_condition_model"] = ic_model
+                summary["input_role"] = (
+                    "analytic-initial-condition-fixture"
+                    if ic_model
+                    else "converted-volume-contract-fixture"
+                )
             else:
                 summary["schema_hint"] = "unknown"
+                summary["input_role"] = "unknown"
     except Exception as exc:  # pragma: no cover - optional metadata only
         summary["schema_hint"] = "unreadable"
         summary["summary_error"] = str(exc)
@@ -174,10 +218,10 @@ def main() -> None:
                 "phase": "Phase 6 GRMHD data-backed presentation fixture suite",
                 "passed": not args.require_data,
                 "skipped": True,
-                "skip_reason": f"need at least {args.suite_min_count} HDF5 snapshots, found {len(snapshots)}",
+                "skip_reason": f"need at least {args.suite_min_count} distinct HDF5 inputs, found {len(snapshots)}",
                 "available_snapshots": [str(p) for p in snapshots],
                 "contract_gaps": [
-                    "The suite gate requires multiple local GRMHD/HDF5 snapshots to prove more than one data-backed path.",
+                    "The suite gate requires multiple distinct local HDF5 inputs to prove more than one loading path.",
                 ],
             }
             report_path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
@@ -191,7 +235,18 @@ def main() -> None:
             for idx, snapshot in enumerate(snapshots)
         ]
         failures = [row["disk_hdf5"] for row in rows if not row.get("passed", False)]
+        content_hashes = [row.get("hdf5_summary", {}).get("sha256") for row in rows]
+        duplicate_content_hashes = sorted(
+            {
+                value
+                for value in content_hashes
+                if value is not None and content_hashes.count(value) > 1
+            }
+        )
+        if duplicate_content_hashes:
+            failures.append("duplicate-HDF5-content")
         schema_hints = sorted({row.get("hdf5_summary", {}).get("schema_hint", "unknown") for row in rows})
+        input_roles = sorted({row.get("hdf5_summary", {}).get("input_role", "unknown") for row in rows})
         report = {
             "phase": "Phase 6 GRMHD data-backed presentation fixture suite",
             "passed": not failures,
@@ -201,11 +256,15 @@ def main() -> None:
             "height": args.height,
             "quality": args.quality,
             "snapshot_count": len(rows),
+            "input_count": len(rows),
             "schema_hints": schema_hints,
+            "input_roles": input_roles,
+            "duplicate_content_hashes": duplicate_content_hashes,
             "failures": failures,
             "rows": rows,
             "contract_gaps": [
-                "This suite validates presentation isolation across local GRMHD/HDF5 fixtures; named paper-reference calibration remains future validation work.",
+                "This suite validates presentation isolation across distinct local HDF5 inputs; an analytic initial-condition fixture is not an evolved GRMHD snapshot.",
+                "Named paper-reference calibration and a multi-time evolved-snapshot corpus remain future validation work.",
             ],
         }
         report_path.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")

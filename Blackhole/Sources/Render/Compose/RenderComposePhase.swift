@@ -1,5 +1,31 @@
 import Foundation
 import Metal
+import Darwin
+
+func stableComposeReadHandle(
+    retainedHandle: FileHandle?,
+    fallbackURL: URL
+) throws -> FileHandle {
+    guard let retainedHandle else {
+        return try FileHandle(forReadingFrom: fallbackURL)
+    }
+    let descriptor = Darwin.fcntl(
+        retainedHandle.fileDescriptor,
+        F_DUPFD_CLOEXEC,
+        0
+    )
+    guard descriptor >= 0 else {
+        throw NSError(
+            domain: NSPOSIXErrorDomain,
+            code: Int(errno),
+            userInfo: [
+                NSLocalizedDescriptionKey:
+                    "failed to duplicate retained render-artifact descriptor",
+            ]
+        )
+    }
+    return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+}
 
 struct RenderComposePhaseInput {
     let config: ResolvedRenderConfig
@@ -17,6 +43,8 @@ struct RenderComposePhaseInput {
     let effectiveGpuFullCompose: Bool
     let effectiveUseLinear32Intermediate: Bool
     let effectiveUseInMemoryCollisions: Bool
+    let collisionInputHandle: FileHandle?
+    let linearInputHandle: FileHandle?
 }
 
 struct RenderComposePhaseResult {
@@ -37,15 +65,25 @@ enum RenderComposePhase {
 
         if composeGPU {
             if useLinear32Intermediate {
-                let linearSyncHandle = try FileHandle(forUpdating: input.frameResources.linearOutputURL)
-                try linearSyncHandle.synchronize()
-                try linearSyncHandle.close()
+                if let linearInputHandle = input.linearInputHandle {
+                    try linearInputHandle.synchronize()
+                } else {
+                    let linearSyncHandle = try FileHandle(
+                        forUpdating: input.frameResources.linearOutputURL
+                    )
+                    try linearSyncHandle.synchronize()
+                    try linearSyncHandle.close()
+                }
             } else if !input.effectiveUseInMemoryCollisions {
-                let url = input.frameResources.outputURL
-                if FileManager.default.fileExists(atPath: url.path) {
-                    let handle = try FileHandle(forUpdating: url)
-                    try handle.synchronize()
-                    try handle.close()
+                if let collisionInputHandle = input.collisionInputHandle {
+                    try collisionInputHandle.synchronize()
+                } else {
+                    let url = input.frameResources.outputURL
+                    if FileManager.default.fileExists(atPath: url.path) {
+                        let handle = try FileHandle(forUpdating: url)
+                        try handle.synchronize()
+                        try handle.close()
+                    }
                 }
             }
 
