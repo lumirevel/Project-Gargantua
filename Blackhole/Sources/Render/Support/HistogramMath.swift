@@ -76,7 +76,8 @@ func composeExposureSolveSettings(
     presentationModeID: UInt32,
     realismProfileID: UInt32,
     diskPhysicsModeID: UInt32,
-    diskVolumeEnabled: Bool
+    diskVolumeEnabled: Bool,
+    exposureCompensationEV: Double = 0.0
 ) -> ComposeExposureSolveSettings {
     var targetWhite = composeTargetWhite(
         lookID,
@@ -84,6 +85,11 @@ func composeExposureSolveSettings(
         realismProfileID: realismProfileID
     )
     if diskVolumeEnabled && diskPhysicsModeID != 3 { targetWhite *= 2.2 }
+    // Presentation-only exposure compensation for auto exposure (like a
+    // camera's EV dial): scale the solve targets by 2^EV.  Fixed/photographic
+    // modes already apply --exposure-ev in composeExposureBase.
+    let compensation = Float(pow(2.0, exposureCompensationEV.isFinite ? exposureCompensationEV : 0.0))
+    targetWhite *= compensation
 
     let pFloor: Float = (diskPhysicsModeID == 3) ? 1e-30 : 1e-12
     if diskPhysicsModeID == 3 && presentationModeID == 2 {
@@ -96,7 +102,7 @@ func composeExposureSolveSettings(
             highQuantile: 0.995,
             targetWhite: targetWhite,
             midQuantile: 0.88,
-            targetMid: 0.24,
+            targetMid: 0.24 * compensation,
             maxExposureBoost: (realismProfileID >= 2) ? 1.85 : 1.45,
             pFloor: pFloor
         )
@@ -110,7 +116,7 @@ func composeExposureSolveSettings(
             highQuantile: 0.94,
             targetWhite: targetWhite,
             midQuantile: 0.76,
-            targetMid: 0.22,
+            targetMid: 0.22 * compensation,
             maxExposureBoost: 64.0,
             pFloor: pFloor
         )

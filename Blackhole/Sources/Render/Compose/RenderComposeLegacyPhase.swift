@@ -68,7 +68,8 @@ enum RenderComposeLegacyPhase {
             presentationModeID: config.presentationModeID,
             realismProfileID: realismProfileID,
             diskPhysicsModeID: diskPhysicsModeID,
-            diskVolumeEnabled: diskVolumeEnabled
+            diskVolumeEnabled: diskVolumeEnabled,
+            exposureCompensationEV: config.autoExposureEnabled ? config.exposureEVArg : 0.0
         )
         let outWidth = policy.outWidth
         let outHeight = policy.outHeight

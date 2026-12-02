@@ -177,7 +177,8 @@ enum RenderComposeFullGPUPhase {
             presentationModeID: config.presentationModeID,
             realismProfileID: realismProfileID,
             diskPhysicsModeID: diskPhysicsModeID,
-            diskVolumeEnabled: diskVolumeEnabled
+            diskVolumeEnabled: diskVolumeEnabled,
+            exposureCompensationEV: config.autoExposureEnabled ? config.exposureEVArg : 0.0
         )
         var solveParams = ComposeSolveParams(
             cloudQuantileLow: 0.08,
