@@ -2416,18 +2416,15 @@ apply_science_regime_defaults() {
       append_swift_default --disk-precision-texture "0.0"
       append_swift_default --disk-cloud-coverage "0.0"
       append_swift_default --disk-cloud-optical-depth "0.0"
-      if [[ "$SCIENCE_CERTIFICATION_VALUE" == "paper-grade" ]]; then
-        # Parametric T0/r0/p are irrelevant to Page--Thorne/NT and the binary
-        # admission parser intentionally rejects inert, unsigned knobs.
-        append_swift_default --teff-model "nt"
-        append_swift_default --fcol "1.0"
-      else
-        append_swift_default --teff-model "grmhd-hybrid"
-        append_swift_default --teff-T0 "11500"
-        append_swift_default --teff-r0 "4.8"
-        append_swift_default --teff-p "0.72"
-        append_swift_default --fcol "1.35"
-      fi
+      # The thin reference always uses the physical Page--Thorne/NT effective
+      # temperature derived from --bh-mass, --disk-mdot-edd and
+      # --disk-radiative-efficiency (thin_teff in disk_models.metal).  The
+      # former non-paper-grade branch normalised the NT shape to a hand-set
+      # T0=11500 K with fcol=1.35, which made the disk colour a free look
+      # parameter instead of a physical output.  Parametric T0/r0/p are inert
+      # for NT and are therefore not appended.
+      append_swift_default --teff-model "nt"
+      append_swift_default --fcol "1.0"
       append_swift_default --background "off"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
