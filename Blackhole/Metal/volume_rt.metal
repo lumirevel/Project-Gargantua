@@ -3943,6 +3943,44 @@ static inline float trace_kerr_scaled_null_residual(
     return isfinite(raw) && isfinite(scale) ? abs(raw) / scale : 1.0e30;
 }
 
+// Null-constraint projection for accepted binary32 Boyer-Lindquist states.
+// The ray constants (p_t, p_phi) are exact; p_r and p_theta are integrated and
+// drift off H = 0 when a ray needs thousands of small steps near the polar
+// axis (and the coordinate-only axis clamp moves theta without adjusting the
+// momenta).  Once drifted, no smaller step can bring a trial back under the
+// production cap and the ray ends as InvalidState.  Two Newton steps along
+// grad_p H restore H = 0 with the minimal-norm change to (p_r, p_theta);
+// positions and (p_t, p_phi) are untouched.  (Rebuilding p_theta from the
+// launch Carter constant instead was tried and rejected: sqrt(Theta) pins
+// p_theta to zero at the polar turning point and the ray stalls.)  Applied
+// only inside the polar-axis neighbourhood (sin(theta) < 0.1) and only when
+// the drift exceeds a quarter of the cap; every other ray is bit-identical to
+// the unprojected integrator.
+static inline void trace_kerr_project_null_if_drifting(
+    thread KerrState& state,
+    float a,
+    KerrRayConstants rayConstants)
+{
+    if (!(abs(sin(state.theta)) < 0.1)) return;
+    float cap = trace_kerr_geodesic_scaled_null_cap_v1();
+    if (!(trace_kerr_scaled_null_residual(state, a, rayConstants) > 0.25 * cap)) return;
+    for (int iter = 0; iter < 2; ++iter) {
+        KerrInvMetric inv = kerr_inv_metric(state.r, state.theta, a);
+        float h = inv.gtt * rayConstants.qT * rayConstants.qT
+                + 2.0 * inv.gtphi * rayConstants.qT * rayConstants.qPhi
+                + inv.gphiphi * rayConstants.qPhi * rayConstants.qPhi
+                + inv.grr * state.pr * state.pr
+                + inv.gthetatheta * state.ptheta * state.ptheta;
+        float dR = 2.0 * inv.grr * state.pr;
+        float dTh = 2.0 * inv.gthetatheta * state.ptheta;
+        float g2 = dR * dR + dTh * dTh;
+        if (!(g2 > 1.0e-30) || !isfinite(h) || !isfinite(g2)) return;
+        float step = h / g2;
+        state.pr -= step * dR;
+        state.ptheta -= step * dTh;
+    }
+}
+
 static inline float trace_kerr_carter_q(thread const KerrState& state,
                                         float a,
                                         KerrRayConstants rayConstants) {
@@ -4611,13 +4649,20 @@ static inline bool trace_kerr_surface_legacy_thin_ray(constant Params& P,
             state = trial;
 
             float thetaMin = 1e-4;
+            // A ray that reaches the axis clamp passes over the pole: its
+            // remaining azimuthal swing (dphi/dlambda ~ L_z / sin^2 theta) is
+            // ~pi inside the clamp cap, so continue on the opposite meridian
+            // instead of mirror-reflecting back along the incoming one.
             if (state.theta < thetaMin) {
                 state.theta = thetaMin;
                 state.ptheta = abs(state.ptheta);
+                state.phi += M_PI;
             } else if (state.theta > M_PI - thetaMin) {
                 state.theta = M_PI - thetaMin;
                 state.ptheta = -abs(state.ptheta);
+                state.phi += M_PI;
             }
+            trace_kerr_project_null_if_drifting(state, a, rayConstants);
 
             state.phi = fmod(state.phi, 2.0 * M_PI);
             if (state.phi < 0.0) state.phi += 2.0 * M_PI;
@@ -4767,13 +4812,20 @@ static inline bool trace_kerr_surface_thick_ray(constant Params& P,
             );
 
             float thetaMin = 1e-4;
+            // A ray that reaches the axis clamp passes over the pole: its
+            // remaining azimuthal swing (dphi/dlambda ~ L_z / sin^2 theta) is
+            // ~pi inside the clamp cap, so continue on the opposite meridian
+            // instead of mirror-reflecting back along the incoming one.
             if (state.theta < thetaMin) {
                 state.theta = thetaMin;
                 state.ptheta = abs(state.ptheta);
+                state.phi += M_PI;
             } else if (state.theta > M_PI - thetaMin) {
                 state.theta = M_PI - thetaMin;
                 state.ptheta = -abs(state.ptheta);
+                state.phi += M_PI;
             }
+            trace_kerr_project_null_if_drifting(state, a, rayConstants);
             state.phi = fmod(state.phi, 2.0 * M_PI);
             if (state.phi < 0.0) state.phi += 2.0 * M_PI;
 
@@ -5985,13 +6037,20 @@ static inline bool trace_kerr_volume_ray(constant Params& P,
             );
 
             float thetaMin = 1e-4;
+            // A ray that reaches the axis clamp passes over the pole: its
+            // remaining azimuthal swing (dphi/dlambda ~ L_z / sin^2 theta) is
+            // ~pi inside the clamp cap, so continue on the opposite meridian
+            // instead of mirror-reflecting back along the incoming one.
             if (state.theta < thetaMin) {
                 state.theta = thetaMin;
                 state.ptheta = abs(state.ptheta);
+                state.phi += M_PI;
             } else if (state.theta > M_PI - thetaMin) {
                 state.theta = M_PI - thetaMin;
                 state.ptheta = -abs(state.ptheta);
+                state.phi += M_PI;
             }
+            trace_kerr_project_null_if_drifting(state, a, rayConstants);
 
             state.phi = fmod(state.phi, 2.0 * M_PI);
             if (state.phi < 0.0) state.phi += 2.0 * M_PI;
