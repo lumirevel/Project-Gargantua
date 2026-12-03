@@ -2463,6 +2463,13 @@ apply_science_regime_defaults() {
         SSAA=2
       fi
       append_swift_default --realism-profile "mri-eddy-thin-disk-v1"
+      # Visible limb law of the grey photosphere per wavelength
+      # (docs/realism/thin_limb_grey_eddington_mono_v1.md).  Not for
+      # certified runs: the reference benchmarks (KERRBB/Gyoto) declare the
+      # bolometric 0.5 + 0.75 mu law, which stays the Swift default.
+      if [[ "$SCIENCE_CERTIFICATION_VALUE" == "none" && "$PAPER_GRADE_ALIAS_COUNT" -eq 0 ]]; then
+        append_swift_default --thin-limb-law "grey-eddington-mono-v1"
+      fi
       append_swift_default --disk-model "flow"
       append_swift_default --disk-turbulence "0.8"
       append_swift_default --disk-precision-texture "0.0"
@@ -2490,6 +2497,7 @@ apply_science_regime_defaults() {
       fi
       append_swift_default --realism-profile "mri-eddy-thin-disk-v1"
       append_swift_default --disk-volume-ks-v1 "1"
+      append_swift_default --thin-limb-law "grey-eddington-mono-v1"
       append_swift_default --metric "kerr"
       append_swift_default --kerr-chart "ks"
       append_swift_default --disk-model "flow"
@@ -4024,7 +4032,7 @@ Visible GRMHD controls:
   --visible-emission-model {blackbody|synchrotron|hybrid}
   --thermal-transfer-mode {auto|volume|tau-surface}
   --thin-photosphere {auto|on|off}
-  --thin-limb-law {bolometric-linear-v1|grey-eddington-mono-v1}  (thin body visible limb law; default bolometric)
+  --thin-limb-law {bolometric-linear-v1|grey-eddington-mono-v1}  (thin body visible limb law; mri-eddy source models default to grey-eddington-mono-v1, everything else bolometric)
   --corona-layer {auto|on|off}
   --grmhd-branch-isolation {off|smooth|cloud|body|skin|corona}
 
