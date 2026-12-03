@@ -37,10 +37,14 @@ copied into a versioned evidence directory or immutable artifact store.
 Kerr razor-thin surface renders now default to the outgoing Cartesian KS
 chart (`--kerr-chart auto`), with a certified-by-DP5 plane event and the
 shared BL emission commit; see `kerr_ks_production_thin_surface_v1.md`.
-Status: `RENDER-DEFAULT / FAIL-PROMOTION`.  Evidence is a BL-vs-KS
-cross-check (terminal class and `g` agreement, BL pole speckles removed),
-not an external comparator; paper-grade admission, observer worldlines and
-volume sources stay on BL.
+Status: `RENDER-DEFAULT / FAIL-PROMOTION`.  Evidence: a BL-vs-KS
+cross-check, an independent binary64 Mino-time reference
+(`validate_kerr_thin_surface_mino_reference.py`, `PASS-SCOPED` for six KS
+cases including a=0.998 and near pole-on; 100% terminal-class agreement, p99
+relative `g` error <= 1.2e-5), and the pinned-SIM5 NT source benchmark
+(`PASS-SCOPED`).  No external geodesic comparator (Blacklight/Gyoto/SIM5) has
+been run on the KS disk path yet; paper-grade admission, observer worldlines
+and volume sources stay on BL.
 
 ## Current default-off KS event integration (2026-07-28)
 

@@ -98,6 +98,37 @@ Render metadata records `kerrChart`.
   a = -0.99 and a near pole-on a = 0.99 view at 300x300 render with 0 failed
   rays.
 
+## Independent reference checks (2026-12-03)
+
+`scripts/validate_kerr_thin_surface_mino_reference.py` rebuilds each sampled
+pixel's launch covector in binary64 from the render metadata and integrates
+the Carter-separated BL equations in Mino time (second-order form, no
+turning-point bookkeeping, DP5 at `1e-11`), then compares terminal class,
+disk radius, `g` and `mu` with the CollisionInfo64 dump.  It is an
+independent formulation written for this repository, not an external code.
+Gates: class agreement >= 99.9%, p99 relative `|dr|`, `|dg|` and p99
+`|d mu|` <= 1e-4, max relative `|dg|` <= 1e-3.
+
+300x300 camera-rendered NT reference, stride 4 (5625 rays each):
+
+| case | chart | class agreement | rel dr p99 | rel dg p99 | rel dg max | dmu p99 | gates |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| a=0.92 | KS | 1.00000 | 5.3e-6 | 4.6e-6 | 1.7e-5 | 1.4e-6 | pass |
+| a=0.99 | KS | 1.00000 | 6.3e-6 | 9.9e-6 | 7.2e-5 | 1.7e-6 | pass |
+| a=0.998 | KS | 1.00000 | 6.7e-6 | 1.2e-5 | 5.1e-5 | 2.1e-6 | pass |
+| a=-0.9 | KS | 1.00000 | 1.5e-5 | 4.2e-6 | 1.3e-5 | 2.0e-6 | pass |
+| a=0.92 near pole-on | KS | 1.00000 | 1.5e-6 | 1.1e-6 | 2.7e-6 | 8.2e-7 | pass |
+| a=0.99 near pole-on | KS | 1.00000 | 1.6e-6 | 1.6e-6 | 5.6e-6 | 8.0e-7 | pass |
+| a=0.92 | BL | 1.00000 | 2.4e-5 | 1.6e-5 | 1.7e-4 | 7.4e-6 | pass |
+| a=-0.9 | BL | 1.00000 | 5.6e-5 | 1.4e-5 | 6.3e-4 | 7.0e-6 | pass |
+| a=0.92 near pole-on | BL | 1.00000 | 3.8e-6 | 2.2e-6 | 4.9e-2 | 3.4e-6 | **fail** |
+
+The BL failure is the near-axis error the KS chart removes.  External code:
+`benchmark_nt_flux_sim5.py` (pinned SIM5, spins -0.998...0.998) passes for
+the Page--Thorne source with max float relative error 5.0e-6 above its flux
+gate.  The Blacklight (Docker image), Gyoto and SIM5-geodesic comparisons of
+the KS disk path have not been run.
+
 ## Resolved issues
 
 - a >= ~0.943: source radii were floored at `r_s = 2M` (the Schwarzschild
