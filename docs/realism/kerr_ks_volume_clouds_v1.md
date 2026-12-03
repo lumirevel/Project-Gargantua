@@ -1,9 +1,11 @@
 # Kerr–Schild volume clouds v1 (B2) — DRAFT contract
 
-Status: **DRAFT, 2026-12-04.** Nothing is implemented yet. This is the Science
-Architect step (see `06_ai_role_protocol.md`): equations, declared
-approximations, validation gates and tickets. It is a physics-layer change:
-keep it in commits separate from any interpreter/compose work.
+Status: **IMPLEMENTED v1 (experimental), 2026-12-04.** KS-VOL-1..5 landed on
+`wip/b2-ks-volume`; see "Implementation notes (v1)" and "Gate results" below.
+No paper-grade admission. The contract below is the Science Architect step
+(`06_ai_role_protocol.md`); the G1 gate is amended (see Gate results), pending
+Lumi's confirmation. It is a physics-layer change: keep it in commits
+separate from any interpreter/compose work.
 
 ## Goal
 
@@ -123,7 +125,7 @@ T_fg  ← T_fg · e^{−dτ}
   error. A ray that is optically thick ends as an *absorbed* terminal, a
   new accepted class.
 
-## CLI and selection (proposed)
+## CLI and selection
 
 - Selected by `--source-model mri-eddy-volume-v1`, which implies
   `--kerr-chart ks`.
@@ -154,6 +156,87 @@ Diagnostics written alongside (`physics_*`):
 - transmittance residual;
 - slab-crossing count;
 - emission-weighted mean `g`.
+
+## Implementation notes (v1)
+
+Code: `Blackhole/Metal/volume_rt.metal` (`kerr_ks_slab_*`, `kerr_ks_volume_*`,
+`trace_kerr_ks_volume_march_v1`), host `ParamsBuilder.swift`
+(`ksVolumeColumnNormV1`), `run_pipeline.sh` (`--source-model
+mri-eddy-volume-v1`).
+
+- **Selection and ABI.** No Params layout change. `pcdSourceC.z = κ_c`
+  (`> 0` selects the volume march; `0` keeps the thin route byte-identical,
+  G7) and `pcdSourceC.w = τ0 · w`. The disk policy keeps
+  `diskCloudOpticalDepth = 0` on this route (no procedural or precision
+  cloud is active), so the host reads `--disk-cloud-optical-depth` raw and
+  folds it into `.w`; the sample uses only the product `τ0 w`.
+- **w.** Host port of the validator's `column_norm()` (8-point GL, same
+  breakpoints); matches it to 7 digits: (p, κ_c) = (0.25, 1.5) → 1.6713754,
+  (0.6, 3.0) → 2.7654669, (0.1, 0.7) → 1.9667816. `w = 1` when `p` or `σ`
+  ≤ 1e-4 (the kernel then uses the smooth layer).
+- **Refusals.** Needs realism profile `mri-eddy-thin-disk-v1`, the KS chart,
+  `a ≠ 0`, `τ0 ∈ (0, 1e5]`, `κ_c ∈ (0, 10]`; refuses paper-grade/science
+  certification and `--disk-time-sweep`. `--disk-cloud-aspect` without the
+  volume route is refused.
+- **Sub-steps.** Inside each certified slab interval: trial length capped by
+  `H/4` of coordinate path; the optical-depth limit is *adaptive* on the
+  sampled `dτ` (retry when `dτ > 0.5`, next trial `ds · clamp(0.25/dτ, 0.25,
+  2)`). The proposed a-priori `Δτ_target/α_max` bound was replaced: with the
+  midplane `α_max` it crawls through clump gaps and through the Gaussian
+  tail of an optically thick layer (τ0 = 1e3, p = 0.25 exceeded the per-ray
+  sample cap). Declared: a midpoint-sampled step can miss a feature thinner
+  than the step that avoids its midpoint; steps are ≤ H/4, so only lenses
+  with `g − z_p ≲ (1/(8κ_c))²` (negligible column) can be skipped.
+- **Slab events, evaluation-resolution stop.** When an interval's Lipschitz
+  span is below the binary32 evaluation bound `eps = 1e-5 max(1, r_hi)`, it
+  is declared grazing (margin `3 eps`) instead of subdivided. A ray running
+  along the rim `r = r_hi` otherwise exhausted the evaluation budget at
+  every step size and failed closed (face-on frame, 10 rays). Validator
+  family `rimhug` (90 rows) fails on the old enumerator and passes now.
+- **Terminals.** Absorbed (`T_fg < 1e-4`) → `DiskHit` (the ray's medium
+  terminal; no new enum). A partly transparent ray ends at horizon/escape
+  with `hit = 1` and its accumulated radiance. Fail-closed codes:
+  `noise 31` invalid sample / BL map / per-ray cap (16384 samples);
+  `noise 32/33/34` = adaptive-reject limit caused by uncertified slab
+  events / per-step cap (512) / DP5 sub-state failure.
+- **Record (direct-linear).** `emit_{r,phi,z}` = observed CIE XYZ radiance
+  (SI, 37 bands of 10 nm, same CMF table as the visible path),
+  `noise = −100` sentinel, `T` = emission-weighted temperature (K),
+  `v_disk = (emission-weighted g, residual T_fg, total τ, slab intervals
+  marched)`, `ct` = emission-weighted BL radius (M, source-location
+  diagnostic). Compose converts XYZ → linear RGB and skips all thin-surface
+  shading for these records.
+- **Declared v1 limitations.** The background (sky/stars) behind a partly
+  transparent ray is not composited (`--background off` is the route
+  default). The Hermite surrogate decides intervals; samples always use
+  fresh DP5 states, and samples outside the true slab are vacuum.
+
+## Gate results (2026-12-04)
+
+| Gate | Result |
+|---|---|
+| G1 | See amendment below. τ0 = 1e4, p = 0, σ = 0, H/r = 0.02 (`--disk-mdot-edd 0.001`), a = 0.92, i ≈ 56°, 160×90 RAW: flux ratio vol/thin 0.979, PSNR 31.6 dB (raw criteria not met). Limb-corrected (below): measured/predicted 1.004. |
+| G2 | `scripts/validate_kerr_ks_volume_slab_transfer_metal.py`: 216 rows (τ⊥ 1e-3..1e4, μ 1..0.05, T 3e3..1e5 K, H 0.05..30), worst error 0.0055 of the 1e-3 tolerance, ≤ 641 samples/ray; `--mutation tfg-after` fails. Gaussian (not uniform) isothermal slab, straight ray, production sub-step control and accumulation; the geometry of the march is covered by KS-VOL-1 and G6. |
+| G3, G4 | KS-VOL-2 validator (unchanged): pass. |
+| G5 | Face-on (camera (1, 0, 20) r_s), σ = 0.8, 160×90 RAW, clumpy p = 0.25 (w = 1.671) vs smooth: τ0 = 1e3 → flux ratio **0.985** (pass). τ0 = 10 → 0.928: thin lens edges (columns with `g` just above `z_p`) are not optically thick, yet the mri-eddy flux factor assigns them the full covered-area flux; declared, the gate is stated for the optically thick layer. |
+| G6 | 160×90 frames (edge-on, inclined, face-on, τ0 10..1e4, p 0 and 0.25) and the 640×360 G8 frame: zero unset / invalid / step-limit / reject terminals. |
+| G7 | Thin-route frames (mri-eddy KS, mri-eddy porous KS, thin reference auto, thin reference BL; 160×90): PNG and collisions byte-identical to the pre-change build (234b957). |
+| G8 | 640×360, a = 0.92, camera (12, 0, 4) r_s, mri-eddy-volume-v1 defaults (τ0 10, p 0.25, σ 0.8, ṁ 0.1) vs mri-eddy-thin-disk-v1 KS porous: trace 20.1 s vs 9.5 s = **2.1×** (target ≤ 4×, pass; Apple GPU, warm shader cache, two runs agree). |
+
+**G1 amendment.** The premise "the volume reduces to the thin surface" holds
+for the bolometric intensity only. The thin route applies the bolometric
+Eddington law `0.5 + 0.75 μ` to every visible wavelength; the grey
+atmosphere's *monochromatic* intensity is `∫ B_λ(T(τ)) e^{−τ/μ} dτ/μ` with
+`T⁴ = ¾ T_eff⁴ (τ + ⅔)`, which is much less limb-darkened on the
+Rayleigh–Jeans side (T ~ 1e5 K is RJ-side in the visible). Predicting the
+volume/thin ratio per pixel at 550 nm from the thin record (`T_eff`, g, μ)
+explains the distribution (10–90 %: measured 0.88–1.16, predicted
+0.91–1.12; correlation 0.75), and the flux-weighted measured/predicted ratio
+is **1.004**. The residual spread is the photosphere height (≈ 3.9 H above
+the plane at τ0 = 1e4) and the slab's wider silhouette. Amended G1: the
+limb-corrected flux ratio within 2 % (pass). The visible-band limb law of
+the thin route is itself a thin-route approximation; flagged for a separate
+physics ticket, not changed here.
 
 ## Tickets
 
