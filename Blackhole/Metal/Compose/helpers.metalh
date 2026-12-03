@@ -2379,6 +2379,15 @@ static inline float3 comp_linear_rgb(const CollisionInfo rec,
 {
     if (comp_ray_terminal_analysis_active(C)) return comp_ray_terminal_analysis_raw(rec, C);
 
+    // mri-eddy-volume-v1 (KS-VOL-3): the tracer already integrated the
+    // transfer equation; emit_{r,phi,z} carry final observed linear XYZ.
+    // Only the selected route writes the sentinel (pcdSourceC.z = kappa_c).
+    if (FC_PHYSICS_MODE == 0u && P.pcdSourceC.z > 0.0 && rec.noise <= -50.0) {
+        float3 xyz = max(float3(rec.emit_r_norm, rec.emit_phi, rec.emit_z_norm),
+                         float3(0.0));
+        return max(comp_xyz_to_rgb(xyz), float3(0.0));
+    }
+
     // Strict FC0 choke point: the physical thin photosphere is the comoving
     // source.  Return its body radiance before any procedural cloud/noise,
     // atlas-material, rec.ct, or hybrid branch can alter brightness.  This is
