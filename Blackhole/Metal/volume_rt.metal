@@ -3983,6 +3983,42 @@ static inline void trace_kerr_project_null_if_drifting(
     }
 }
 
+// Near-axis flyby rescue for the binary32 Boyer-Lindquist chart.
+// A ray grazing the polar axis at polar distance delta has dphi/dlambda ~
+// L_z / sin^2(theta); within ~1e-4 rad of a pole binary32 cannot resolve
+// theta (ulp(pi) ~ 2.4e-7 against delta ~ 1e-4) and DP5 can exhaust hMin on
+// roundoff alone.  When a step is rejected at hMin inside the axis band, apply
+// the same pole-passage map as the axis clamp: stay at the same polar distance,
+// move to the opposite meridian (phi + pi) and point p_theta away from the
+// pole.  Every point within delta of the axis lies within delta*r of it, so
+// the spatial error of the map is bounded by 2*delta*r (<= 6e-4 r for the
+// 3e-4 band, i.e. <= 4e-3 M at r = 6 M, far below a pixel at production
+// fields of view).  A ray is rescued at most four times; after that it fails
+// closed with AdaptiveRejectLimit exactly as before.  Rays that never exhaust
+// hMin near the axis are untouched.
+static inline bool trace_kerr_axis_flyby_rescue(
+    thread KerrState& state,
+    float a,
+    KerrRayConstants rayConstants,
+    thread int& rescues)
+{
+    const float kAxisRescueBand = 3.0e-4;
+    if (rescues >= 4) return false;
+    if (state.theta < kAxisRescueBand) {
+        state.ptheta = abs(state.ptheta);
+    } else if (state.theta > M_PI - kAxisRescueBand) {
+        state.ptheta = -abs(state.ptheta);
+    } else {
+        return false;
+    }
+    state.phi += M_PI;
+    state.phi = fmod(state.phi, 2.0 * M_PI);
+    if (state.phi < 0.0) state.phi += 2.0 * M_PI;
+    rescues += 1;
+    trace_kerr_project_null_if_drifting(state, a, rayConstants);
+    return true;
+}
+
 static inline float trace_kerr_carter_q(thread const KerrState& state,
                                         float a,
                                         KerrRayConstants rayConstants) {
@@ -4532,6 +4568,7 @@ static inline bool trace_kerr_surface_legacy_thin_ray(constant Params& P,
     float3 world0 = conv(max(state.r, 0.0) * massLen,
                          state.theta, state.phi);
 
+    int axisRescues = 0;
     while (accepted < targetSteps && guard < targetSteps * 12) {
         // BL inverse-metric cancellation becomes ill-conditioned before the
         // mathematical horizon in binary32. Stop only at a fixed,
@@ -4567,6 +4604,12 @@ static inline bool trace_kerr_surface_legacy_thin_ray(constant Params& P,
         }
         if (stepResult == RayTerminalStatusUnset) {
             rejected += 1;
+            continue;
+        }
+        if (stepResult == RayTerminalStatusAdaptiveRejectLimit &&
+            trace_kerr_axis_flyby_rescue(state, a, rayConstants, axisRescues)) {
+            rejected += 1;
+            hStep = 16.0 * hMin;
             continue;
         }
         if (stepResult != RayTerminalStatusDiskHit) {
@@ -4752,6 +4795,7 @@ static inline bool trace_kerr_surface_thick_ray(constant Params& P,
     bool hasPrev = false;
     float3 world0 = float3(0.0);
 
+    int axisRescues = 0;
     while (accepted < targetSteps && guard < targetSteps * 12) {
         if (trace_kerr_certified_capture_excision(
                 state, a, rayConstants, carterQ, horizonGeom,
@@ -4781,6 +4825,12 @@ static inline bool trace_kerr_surface_thick_ray(constant Params& P,
         }
         if (stepResult == RayTerminalStatusUnset) {
             rejected += 1;
+            continue;
+        }
+        if (stepResult == RayTerminalStatusAdaptiveRejectLimit &&
+            trace_kerr_axis_flyby_rescue(state, a, rayConstants, axisRescues)) {
+            rejected += 1;
+            hStep = 16.0 * hMin;
             continue;
         }
         if (stepResult != RayTerminalStatusDiskHit) {
@@ -5870,6 +5920,7 @@ static inline bool trace_kerr_volume_ray(constant Params& P,
     bool firstVolumeFailureWitnessValid = false;
 #endif
 
+    int axisRescues = 0;
     while (accepted < targetSteps && guard < targetSteps * 12) {
         if (trace_kerr_certified_capture_excision(
                 state, a, rayConstants, carterQ, horizonGeom,
@@ -5909,6 +5960,12 @@ static inline bool trace_kerr_volume_ray(constant Params& P,
         }
         if (stepResult == RayTerminalStatusUnset) {
             rejected += 1;
+            continue;
+        }
+        if (stepResult == RayTerminalStatusAdaptiveRejectLimit &&
+            trace_kerr_axis_flyby_rescue(state, a, rayConstants, axisRescues)) {
+            rejected += 1;
+            hStep = 16.0 * hMin;
             continue;
         }
         if (stepResult != RayTerminalStatusDiskHit) {
