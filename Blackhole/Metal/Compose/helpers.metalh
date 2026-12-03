@@ -3632,7 +3632,10 @@ static inline float3 comp_sample_linear_psf_tile(device const float4* inLinear,
     return comp_add_cinematic_flare_tile(out, inLinear, float2(float(lx), float(ly)), C);
 }
 
-static inline float3 comp_collision_tile_rgb(device const CollisionInfo* inInfo,
+// noinline: the camera PSF/optics filters call this up to 9 times per pixel;
+// inlining 9 copies of the comp_linear_rgb material surface made the backend
+// compile of composeBH take > 1.5 h (3.4 s with this attribute).  Same math.
+static __attribute__((noinline)) float3 comp_collision_tile_rgb(device const CollisionInfo* inInfo,
                                              uint lx,
                                              uint ly,
                                              constant Params& P,
