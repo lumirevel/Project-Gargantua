@@ -2556,6 +2556,49 @@ static inline float3 comp_mul_rows(float3 v, float4 r0, float4 r1, float4 r2) {
     return float3(dot(v, r0.xyz), dot(v, r1.xyz), dot(v, r2.xyz));
 }
 
+// One hash-cell star layer drawn with a pixel-footprint PSF.
+// Each (u, v) cell holds at most one unresolved star. The old fixed angular
+// core was ~0.1 output pixel wide, so a ray almost never landed on it and the
+// stars vanished (only the nebula showed). The profile is now the camera
+// pixel footprint, sigma in OUTPUT pixels (independent of --ssaa), evaluated
+// in sky coordinates: lensed images that are magnified get larger and carry
+// more total flux, as they should. Neighbouring cells are visited so a star
+// near a cell edge is not clipped.
+static inline float3 comp_star_layer(float u, float v, float sinTheta,
+                                     float cellU, float vAspect, float pStar,
+                                     float pixRad, float sigmaPx, float haloSigmaPx,
+                                     float coreGain, float haloGain,
+                                     float brightBase, float brightSpan, float brightPow,
+                                     float salt, float3 colWarm, float3 colCool)
+{
+    float2 pp = float2(u * cellU, v * cellU * vAspect);
+    float2 id = floor(pp);
+    float2 f = pp - id;
+    float2 cellPx = float2(6.283185307179586 * max(sinTheta, 0.02) / cellU,
+                           3.141592653589793 / (cellU * vAspect)) / max(pixRad, 1e-9);
+    float minCell = max(min(cellPx.x, cellPx.y), 1e-3);
+    int reach = clamp(int(ceil(3.0 * haloSigmaPx / minCell)), 1, 2);
+    float inv2s2 = 0.5 / max(sigmaPx * sigmaPx, 1e-6);
+    float inv2h2 = 0.5 / max(haloSigmaPx * haloSigmaPx, 1e-6);
+    float3 sum = float3(0.0);
+    for (int oy = -reach; oy <= reach; ++oy) {
+        for (int ox = -reach; ox <= reach; ++ox) {
+            float2 cid = id + float2(float(ox), float(oy));
+            if (comp_hash13(float3(cid, salt)) >= pStar) continue;
+            float h1 = comp_hash13(float3(cid, salt + 72.18));
+            float h2 = comp_hash13(float3(cid, salt + 120.34));
+            float h3 = comp_hash13(float3(cid, salt + 204.64));
+            float h4 = comp_hash13(float3(cid, salt + 294.10));
+            float2 dPx = (f - float2(float(ox) + h1, float(oy) + h2)) * cellPx;
+            float r2 = dot(dPx, dPx);
+            float prof = coreGain * exp(-r2 * inv2s2) + haloGain * exp(-r2 * inv2h2);
+            float bright = brightBase + brightSpan * pow(h3, brightPow);
+            sum += prof * bright * mix(colWarm, colCool, h4);
+        }
+    }
+    return sum;
+}
+
 static inline float3 comp_background_starfield_display(float3 dir, constant ComposeParams& C) {
     if (C.backgroundMode == 0u) return float3(0.0);
 
@@ -2581,49 +2624,26 @@ static inline float3 comp_background_starfield_display(float3 dir, constant Comp
     float neb = nebula * (0.02 + 0.30 * band * lane);
     sky += neb * float3(1.0, 0.93, 0.84);
 
+    float sinTheta = sqrt(max(1.0 - n.z * n.z, 0.0));
+    float pixDegIn = (C.cameraGlareParams.x > 1e-6)
+        ? C.cameraGlareParams.x
+        : (60.0 / max(float(C.fullInputWidth), 1.0));
+    float pixRad = pixDegIn * float(max(C.downsample, 1u)) * 0.017453292519943295; // one output pixel
+
     // Star layer A: dense faint stars.
     float cellA = mix(540.0, 2200.0, clamp(density * 0.25, 0.0, 1.0));
-    float2 pA = float2(u * cellA, v * cellA * 0.62);
-    float2 idA = floor(pA);
-    float2 fA = fract(pA);
-    float hA0 = comp_hash13(float3(idA, 17.13));
-    float hA1 = comp_hash13(float3(idA, 89.31));
-    float hA2 = comp_hash13(float3(idA, 137.47));
-    float hA3 = comp_hash13(float3(idA, 221.77));
-    float hA4 = comp_hash13(float3(idA, 311.23));
     float pStarA = clamp(0.0010 + 0.0038 * density, 0.0, 0.03);
-    float onA = (hA0 < pStarA) ? 1.0 : 0.0;
-    float2 cA = float2(hA1, hA2);
-    float2 dA = fA - cA;
-    float r2A = dot(dA, dA);
-    float coreA = onA * exp(-r2A * (9000.0 + 12000.0 * hA1));
-    float haloA = onA * exp(-r2A * (650.0 + 900.0 * hA2));
-    float brightA = onA * (0.08 + 2.7 * pow(hA3, 9.0));
-    float3 colA = mix(float3(1.08, 0.86, 0.68), float3(0.70, 0.82, 1.10), hA4);
-    sky += strength * (1.8 * coreA + 0.12 * haloA) * brightA * colA;
+    sky += strength * comp_star_layer(u, v, sinTheta, cellA, 0.62, pStarA, pixRad,
+                                      0.60, 1.8, 1.8, 0.12, 0.08, 2.7, 9.0, 17.13,
+                                      float3(1.08, 0.86, 0.68), float3(0.70, 0.82, 1.10));
 
-    // Star layer B: sparse bright stars with weak diffraction-like spikes.
+    // Star layer B: sparse bright stars (diffraction spikes come from the
+    // camera's aperture-diffraction PSF, not from the sky).
     float cellB = mix(150.0, 540.0, clamp(density * 0.25, 0.0, 1.0));
-    float2 pB = float2(u * cellB, v * cellB * 0.85);
-    float2 idB = floor(pB);
-    float2 fB = fract(pB);
-    float hB0 = comp_hash13(float3(idB, 12.71));
-    float hB1 = comp_hash13(float3(idB, 44.93));
-    float hB2 = comp_hash13(float3(idB, 98.51));
-    float hB3 = comp_hash13(float3(idB, 166.2));
-    float hB4 = comp_hash13(float3(idB, 255.8));
     float pStarB = clamp(0.00020 + 0.00090 * density, 0.0, 0.01);
-    float onB = (hB0 < pStarB) ? 1.0 : 0.0;
-    float2 cB = float2(hB1, hB2);
-    float2 dB = fB - cB;
-    float r2B = dot(dB, dB);
-    float coreB = onB * exp(-r2B * (22000.0 + 24000.0 * hB1));
-    float haloB = onB * exp(-r2B * (430.0 + 520.0 * hB2));
-    float spikeB = onB * (exp(-abs(dB.x) * 90.0) * exp(-abs(dB.y) * 3.5)
-                        + exp(-abs(dB.y) * 90.0) * exp(-abs(dB.x) * 3.5));
-    float brightB = onB * (0.4 + 5.5 * pow(hB3, 12.0));
-    float3 colB = mix(float3(1.10, 0.90, 0.74), float3(0.68, 0.80, 1.12), hB4);
-    sky += strength * ((2.8 * coreB + 0.09 * haloB + 0.018 * spikeB) * brightB) * colB;
+    sky += strength * comp_star_layer(u, v, sinTheta, cellB, 0.85, pStarB, pixRad,
+                                      0.70, 2.4, 2.8, 0.09, 0.4, 5.5, 12.0, 12.71,
+                                      float3(1.10, 0.90, 0.74), float3(0.68, 0.80, 1.12));
 
     return clamp(sky, 0.0, 4.0);
 }
