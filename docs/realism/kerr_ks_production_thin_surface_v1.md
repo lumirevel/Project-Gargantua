@@ -126,8 +126,28 @@ Gates: class agreement >= 99.9%, p99 relative `|dr|`, `|dg|` and p99
 The BL failure is the near-axis error the KS chart removes.  External code:
 `benchmark_nt_flux_sim5.py` (pinned SIM5, spins -0.998...0.998) passes for
 the Page--Thorne source with max float relative error 5.0e-6 above its flux
-gate.  The Blacklight (Docker image), Gyoto and SIM5-geodesic comparisons of
-the KS disk path have not been run.
+gate.
+
+`benchmark_kerr_thin_surface_sim5.py` traces the same sampled pixels with
+pinned SIM5's direct geodesic integrator (`sim5raytrace.c`, precision factor
+1e-3; the backward ray is run as its time reverse, Kerr a -> -a).  Stride 6
+(2500 rays per case), KS render vs SIM5:
+
+| case | rays with SIM5 Carter err < 1e-4 | class agreement there | rel dr median | rel dg median | rel dg p99 |
+| --- | --- | --- | --- | --- | --- |
+| a=0.92 | 2313 | 1.00000 | 2.7e-6 | 7.0e-7 | 4.5e-4 |
+| a=0.99 | 2355 | 1.00000 | 2.6e-6 | 7.4e-7 | 1.7e-3 |
+| a=0.998 | 2367 | 1.00000 | 2.9e-6 | 8.0e-7 | 2.3e-3 |
+| a=-0.9 | 2242 | 1.00000 | 1.5e-6 | 3.5e-7 | 2.2e-5 |
+| a=0.92 near pole-on | 2373 | 1.00000 | 8.6e-7 | 2.5e-7 | 2.0e-4 |
+| a=0.99 near pole-on | 2418 | 1.00000 | 9.1e-7 | 3.2e-7 | 4.4e-4 |
+
+All class disagreements over all rays are KS = horizon against SIM5 =
+escape/step limit, on rays where SIM5's own Carter constant has failed
+(its BL integrator cannot reach r_+).  The high-spin p99 tails are SIM5
+integration error: on the same rays the binary64 Mino reference agrees with
+KS to <= 7.2e-5 in g.  Blacklight (pinned Docker image) and Gyoto have not
+been run.
 
 ## Resolved issues
 
