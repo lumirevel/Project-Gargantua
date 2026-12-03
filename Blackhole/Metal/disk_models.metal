@@ -498,7 +498,7 @@ static inline float thin_teff(float r_norm, constant Params& P) {
     if (!(rr > rInNorm)) return 0.0;
 
     float eta = clamp(P.diskRadiativeEfficiency, 0.01, 0.42);
-    float mdotNorm = max(P.diskMdotEdd, 1e-5);
+    float mdotNorm = max(P.diskMdotEdd, 1e-10);
     float pref = (3.0 / 8.0) * (mdotNorm / eta) * (P.c * P.c * P.c) / max(kappaEs * rsSafe, 1e-20);
     float boundary = max(1.0 - sqrt(rInNorm / rr), 0.0);
     float flux = pref * pow(rr, -3.0) * boundary;
@@ -530,7 +530,7 @@ static inline float disk_teff_legacy(float rEmitM, float rInnerM, constant Param
     const float sigmaSB = 5.670374419e-8;
     const float kappaEs = 0.04;
     float eta = clamp(P.diskRadiativeEfficiency, 0.01, 0.42);
-    float mdotNorm = max(P.diskMdotEdd, 1e-5);
+    float mdotNorm = max(P.diskMdotEdd, 1e-10);
     float rsSafe = max(P.rs, 1e-6);
     float sourceFloor = disk_source_floor_norm(P);
     float rr = max(rEmitM / rsSafe, sourceFloor * (1.0 + 1e-6));
@@ -548,7 +548,7 @@ static inline float disk_teff_thin_nt(float rEmitM, float rInnerM, constant Para
     const float sigmaSB = 5.670374419e-8;
     const float kappaEs = 0.04;
     float eta = clamp(P.diskRadiativeEfficiency, 0.01, 0.42);
-    float mdotNorm = max(P.diskMdotEdd, 1e-5);
+    float mdotNorm = max(P.diskMdotEdd, 1e-10);
     float rsSafe = max(P.rs, 1e-6);
     float sourceFloor = disk_source_floor_norm(P);
     float rr = max(rEmitM / rsSafe, sourceFloor * (1.0 + 1e-6));
@@ -605,7 +605,7 @@ static inline float disk_teff_thick(float rEmitM, float rInnerM, constant Params
     const float sigmaSB = 5.670374419e-8;
     const float kappaEs = 0.04;
     float eta = clamp(P.diskRadiativeEfficiency, 0.01, 0.42);
-    float mdotNorm = max(P.diskMdotEdd, 1e-5);
+    float mdotNorm = max(P.diskMdotEdd, 1e-10);
     float rsSafe = max(P.rs, 1e-6);
     float sourceFloor = disk_source_floor_norm(P);
     float rr = max(rEmitM / rsSafe, sourceFloor * (1.0 + 1e-6));

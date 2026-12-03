@@ -157,8 +157,37 @@ enum ParamsBuilder {
             "warn: GRMHD volume tracing with maxSteps=\(maxStepsArg) may miss the emitting volume and render black; prefer the preset default or >=1000 for validation renders\n".utf8
         ))
     }
-    let diskMdotEddArg = max(1e-5, doubleArgAny(["--mdot-edd", "--disk-mdot-edd"], default: 0.1))
     let diskRadiativeEfficiencyArg = min(max(doubleArgAny(["--eta", "--disk-radiative-efficiency"], default: 0.1), 0.01), 0.42)
+    // --disk-peak-temperature K replaces --disk-mdot-edd: the accretion rate is
+    // solved so the Page--Thorne T_eff peak equals K (DiskPeakTemperature.swift).
+    let diskPeakTemperatureArg = doubleArg("--disk-peak-temperature", default: 0.0)
+    let diskMdotEddArg: Double
+    if diskPeakTemperatureArg > 0.0 {
+        if CommandLine.arguments.contains("--disk-mdot-edd") || CommandLine.arguments.contains("--mdot-edd") {
+            fail("--disk-peak-temperature and --disk-mdot-edd are mutually exclusive")
+        }
+        let peakMassKg = max(1e20, doubleArg("--bh-mass", default: 1.0e35))
+        guard let solved = diskMdotEddForPeakTemperature(
+            targetKelvin: diskPeakTemperatureArg,
+            massKg: peakMassKg,
+            metric: metricArg,
+            spin: spinArg,
+            radiativeEfficiency: diskRadiativeEfficiencyArg
+        ) else {
+            fail("--disk-peak-temperature \(diskPeakTemperatureArg): no positive accretion rate")
+        }
+        diskMdotEddArg = max(1e-10, solved.mdotEdd)
+        var note = String(format: "info: disk peak temperature %.0f K -> mdotEdd=%.4g (T_eff peak at r=%.3f M)",
+                          diskPeakTemperatureArg, diskMdotEddArg, solved.peakRadiusM)
+        if diskMdotEddArg < 1e-3 {
+            // A real disk this far below Eddington is expected to be
+            // radiatively inefficient (ADAF), not a thin Page--Thorne disk.
+            note += "; below ~1e-3 Eddington a real flow would not stay a thin disk"
+        }
+        FileHandle.standardError.write(Data((note + "\n").utf8))
+    } else {
+        diskMdotEddArg = max(1e-10, doubleArgAny(["--mdot-edd", "--disk-mdot-edd"], default: 0.1))
+    }
     let hasDiskVolumeArg = diskPhysicsSelection.hasDiskVolumeArg
     let diskPlungeFloorExplicit = cliArguments.contains("--disk-plunge-floor")
     let diskThickScaleExplicit = cliArguments.contains("--thick-scale") || cliArguments.contains("--disk-thick-scale")

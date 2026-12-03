@@ -983,7 +983,7 @@ static inline float comp_thin_alpha_opacity_proxy(float rNorm,
     // zero-torque inner-boundary behavior before turbulence is applied.
     const float alphaRef = 0.10;
     float eta = clamp(P.diskRadiativeEfficiency, 0.01, 0.42);
-    float mdot = max(P.diskMdotEdd, 1e-5);
+    float mdot = max(P.diskMdotEdd, 1e-10);
     float boundary = max(1.0 - sqrt(rInNorm / rr), 0.0);
     float innerGate = smoothstep(0.04, 0.90, dr);
     float mdotScale = pow(clamp(mdot / 0.10, 0.05, 30.0), 0.55);

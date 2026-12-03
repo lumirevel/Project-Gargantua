@@ -22,6 +22,7 @@ $(SRCROOT)/Blackhole/Sources/Core/Config/ResolvedRenderConfig.swift
 $(SRCROOT)/Blackhole/Sources/Core/Math/VectorMath.swift
 $(SRCROOT)/Blackhole/Sources/Core/Physics/AccretionModel.swift
 $(SRCROOT)/Blackhole/Sources/Core/Physics/DiskOrbit.swift
+$(SRCROOT)/Blackhole/Sources/Core/Physics/DiskPeakTemperature.swift
 $(SRCROOT)/Blackhole/Sources/Core/Physics/ReturningRadiation.swift
 $(SRCROOT)/Blackhole/Sources/Core/Physics/VisibleSpectrum.swift
 $(SRCROOT)/Blackhole/Sources/Diagnostics/Regression.swift

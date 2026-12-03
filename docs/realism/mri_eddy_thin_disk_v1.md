@@ -117,3 +117,35 @@ and `ct`, so the resource policy disables it for profile 8.
 Known issue (pre-existing, not specific to this model): `--exposure-mode fixed`
 stalls in the Swift stage. For video, use auto exposure and normalise exposure
 across frames afterwards, using `resolvedExposure` in `*.exposure_debug.json`.
+
+## Peak-temperature knob (2026-12-04)
+
+`--disk-peak-temperature K` replaces `--disk-mdot-edd`. The two flags are
+mutually exclusive.
+
+- **How it works:** the renderer solves the accretion rate so that the
+  hottest annulus of the Page–Thorne backbone has T_eff = K. The solver is in
+  `Sources/Core/Physics/DiskPeakTemperature.swift` and uses the same formula
+  as `thin_teff`.
+- **Why one knob is enough:** T_eff⁴ ∝ ṁ/M, and the image geometry is fixed
+  in units of M. So this single number sets the disk's colour, its contrast
+  and where it fades out.
+- **Verification:** at a = 0.92 and 30 000 K, the solver gives ṁ = 1.073e-4.
+  This matches an independent Python recomputation. The shader's maximum
+  per-pixel T_eff (from `--debug` collisions, thin-disk-visible-reference
+  source) is 30 000 K at r = 3.21 M, which is the predicted peak radius.
+- **Floor change:** the ṁ floor was lowered from 1e-5 to 1e-10 in Swift and
+  in five shader sites, so that cool disks can be reached. This changes no
+  existing configuration with ṁ ≥ 1e-5.
+- **Physical caveat:** below about 1e-3 Eddington, a real flow is expected to
+  become radiatively inefficient (an ADAF) rather than stay a thin disk. A
+  cool setting is a "what if this thin disk were this cold" render, the same
+  assumption Interstellar made. The renderer prints a note in that regime.
+- **Reference values** (10⁸ M☉, a = 0.92, η = 0.0572):
+
+  | Peak T_eff | ṁ |
+  |---|---|
+  | 5000 K | 8.3e-8 |
+  | 8000 K | 5.4e-7 |
+  | 15000 K | 6.7e-6 |
+  | 30000 K | 1.1e-4 |
