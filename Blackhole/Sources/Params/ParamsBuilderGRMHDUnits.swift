@@ -530,7 +530,18 @@ private struct GRMHDUnitsMetadataRoot: Decodable {
     let velocity: Velocity?
     let primitiveVectorTransform: PrimitiveVectorTransform?
     let sourceFidelity: SourceFidelity?
-    let thetaePrescription: PhysicalUnits.ElectronClosure?
+    /// Top-level electron prescription.  build_grmhd_volumes.py also writes
+    /// non-closure shapes here ({"type": "dataset" | "u_over_rho" |
+    /// "constant_floor", ...}); those decode to `closure == nil`, which the
+    /// calibrated path still refuses (it requires the eht-r-beta-v1 closure).
+    let thetaePrescription: LenientElectronClosure?
+
+    struct LenientElectronClosure: Decodable {
+        let closure: PhysicalUnits.ElectronClosure?
+        init(from decoder: Decoder) throws {
+            closure = try? PhysicalUnits.ElectronClosure(from: decoder)
+        }
+    }
     let ehtRBetaResamplingValidationV1: EHTRBetaResamplingValidation?
     let physicalUnitsV1: PhysicalUnits?
     let volumeProvenanceV1: VolumeProvenance?
@@ -686,7 +697,7 @@ enum ParamsBuilderGRMHDUnits {
               hydrogenFraction == 1.0,
               validateEHTRBetaClosure(
                 input.electronClosure,
-                topLevelClosure: root.thetaePrescription,
+                topLevelClosure: root.thetaePrescription?.closure,
                 exactPrimitiveVectors: primitiveClosureProven,
                 sourceFidelity: root.sourceFidelity,
                 resampling: root.ehtRBetaResamplingValidationV1
