@@ -213,6 +213,10 @@ mri-eddy-volume-v1`).
 
 ## Gate results (2026-12-04)
 
+Note (THIN-LIMB-1, 2026-12-04): mri-eddy source models now default to the
+grey-Eddington monochromatic limb law; with it G1 is raw 1.007 / 34.4 dB
+without a limb correction (docs/realism/thin_limb_grey_eddington_mono_v1.md).
+
 | Gate | Result |
 |---|---|
 | G1 | See amendment below. τ0 = 1e4, p = 0, σ = 0, H/r = 0.02 (`--disk-mdot-edd 0.001`), a = 0.92, i ≈ 56°, 160×90 RAW: flux ratio vol/thin 0.979, PSNR 31.6 dB (raw criteria not met). Limb-corrected (below): measured/predicted 1.004. |

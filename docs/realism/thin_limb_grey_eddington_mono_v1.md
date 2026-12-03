@@ -1,8 +1,12 @@
 # Thin-disk visible limb law: grey-Eddington monochromatic v1
 
-Status: implemented and validated as opt-in (`--thin-limb-law grey-eddington-mono-v1`);
-default unchanged (`bolometric-linear-v1`). Physics ticket; no interpreter
-change.
+Status: implemented and validated. Default for the `mri-eddy-thin-disk-v1`
+and `mri-eddy-volume-v1` source models (non-certified runs), adopted by Lumi
+2026-12-04. Everything else keeps `bolometric-linear-v1`: the Swift default,
+paper-grade/science-certified runs, and the reference routes
+(`thin-disk-visible-reference`, KERRBB/Gyoto benchmarks), whose external
+codes declare the bolometric 0.5 + 0.75 mu law. Physics ticket; no
+interpreter change.
 
 ## Problem
 
@@ -41,8 +45,9 @@ For thin-body records with `thinLimbLawMode = 1`:
   profile 5/6 skin normalisation (uses the bolometric factor for a luminance
   ratio), `FC_PHYSICS_MODE` 2 ((3/7)(1 + 2 mu), separate model), GRMHD and
   the KS volume route (which carries its own transfer).
-- Default `bolometric-linear-v1` must stay byte-identical (G7). Paper-grade
-  runs refuse the flag until it is adopted and baselines are rerecorded.
+- `bolometric-linear-v1` must stay byte-identical (G7). An explicit
+  `--thin-limb-law` is refused in paper-grade runs; the reference
+  benchmarks are defined against the bolometric law.
 
 ## Reference (binary64)
 
@@ -81,3 +86,8 @@ Monochromatic / bolometric-law ratio (lambda 550 nm):
 Visible-band flux is not conserved between the laws (only bolometric flux
 is): at the G1 view the mono law gives 0.972x the bolometric-law raw flux.
 Validator: `scripts/validate_thin_limb_grey_eddington_metal.py`.
+
+Default scope check (160x90): mri-eddy default == explicit mono; explicit
+bolometric == previous frame; thin-disk-visible-reference (KS and BL)
+byte-identical. Baseline manifest cases (perlin thin, GRMHD) use the Swift
+default, so their goldens are unchanged.
