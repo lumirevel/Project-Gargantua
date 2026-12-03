@@ -31,6 +31,15 @@ static inline float disk_horizon_radius_m(constant Params& P) {
     return max(rPlusM * massLen, 0.25 * P.rs);
 }
 
+// Smallest admissible source radius in units of r_s: the event horizon.
+// r_s = 2M is the Schwarzschild horizon only.  For prograde Kerr spins above
+// a ~ 0.943 the ISCO lies inside 2M, so flooring source radii at r_s silently
+// moved the inner edge outwards and returned T = 0 for every valid hit between
+// the ISCO and 2M.  Exactly 1 for Schwarzschild, so that route is unchanged.
+static inline float disk_source_floor_norm(constant Params& P) {
+    return disk_horizon_radius_m(P) / max(P.rs, 1e-6);
+}
+
 static inline float disk_emit_min_radius_m(constant Params& P) {
     float rIn = disk_inner_radius_m(P);
     if (FC_PHYSICS_MODE == 2u) {
@@ -467,7 +476,7 @@ static inline float disk_returning_rad_enhancement(float rEmitM, constant Params
 // heating/cooling law from presentation state.
 static inline float disk_thin_outer_flux_taper(float rNorm, constant Params& P) {
     float rs = max(P.rs, 1e-6);
-    float rInNorm = max(disk_inner_radius_m(P) / rs, 1.0001);
+    float rInNorm = max(disk_inner_radius_m(P) / rs, disk_source_floor_norm(P) * 1.0001);
     float rOutNorm = max(P.re / rs, rInNorm + 1e-4);
     float u = clamp((rNorm - rInNorm) / max(rOutNorm - rInNorm, 1e-4), 0.0, 1.0);
     float t = clamp((u - 0.80) / 0.20, 0.0, 1.0);
@@ -482,9 +491,10 @@ static inline float thin_teff(float r_norm, constant Params& P) {
     const float sigmaSB = 5.670374419e-8;
     const float kappaEs = 0.04;
 
-    float rr = max(r_norm, 1.0 + 1e-6);
+    float sourceFloor = disk_source_floor_norm(P);
+    float rr = max(r_norm, sourceFloor * (1.0 + 1e-6));
     float rsSafe = max(P.rs, 1e-6);
-    float rInNorm = max(disk_inner_radius_m(P) / rsSafe, 1.0 + 1e-6);
+    float rInNorm = max(disk_inner_radius_m(P) / rsSafe, sourceFloor * (1.0 + 1e-6));
     if (!(rr > rInNorm)) return 0.0;
 
     float eta = clamp(P.diskRadiativeEfficiency, 0.01, 0.42);
@@ -522,8 +532,9 @@ static inline float disk_teff_legacy(float rEmitM, float rInnerM, constant Param
     float eta = clamp(P.diskRadiativeEfficiency, 0.01, 0.42);
     float mdotNorm = max(P.diskMdotEdd, 1e-5);
     float rsSafe = max(P.rs, 1e-6);
-    float rr = max(rEmitM / rsSafe, 1.0 + 1e-6);
-    float rrIn = max(rInnerM / rsSafe, 1.0);
+    float sourceFloor = disk_source_floor_norm(P);
+    float rr = max(rEmitM / rsSafe, sourceFloor * (1.0 + 1e-6));
+    float rrIn = max(rInnerM / rsSafe, sourceFloor);
     float pref = (3.0 / 8.0) * (mdotNorm / eta) * (P.c * P.c * P.c) / max(kappaEs * rsSafe, 1e-20);
     if (!(rr > rrIn)) return 0.0;
     float boundary = max(1.0 - sqrt(rrIn / rr), 0.0);
@@ -539,8 +550,9 @@ static inline float disk_teff_thin_nt(float rEmitM, float rInnerM, constant Para
     float eta = clamp(P.diskRadiativeEfficiency, 0.01, 0.42);
     float mdotNorm = max(P.diskMdotEdd, 1e-5);
     float rsSafe = max(P.rs, 1e-6);
-    float rr = max(rEmitM / rsSafe, 1.0 + 1e-6);
-    float rrIn = max(rInnerM / rsSafe, 1.0);
+    float sourceFloor = disk_source_floor_norm(P);
+    float rr = max(rEmitM / rsSafe, sourceFloor * (1.0 + 1e-6));
+    float rrIn = max(rInnerM / rsSafe, sourceFloor);
     float pref = (3.0 / 8.0) * (mdotNorm / eta) * (P.c * P.c * P.c) / max(kappaEs * rsSafe, 1e-20);
     if (rr > rrIn) {
         // Thin NT profile opt-in path (keeps legacy precision behavior when
@@ -595,8 +607,9 @@ static inline float disk_teff_thick(float rEmitM, float rInnerM, constant Params
     float eta = clamp(P.diskRadiativeEfficiency, 0.01, 0.42);
     float mdotNorm = max(P.diskMdotEdd, 1e-5);
     float rsSafe = max(P.rs, 1e-6);
-    float rr = max(rEmitM / rsSafe, 1.0 + 1e-6);
-    float rrIn = max(rInnerM / rsSafe, 1.0);
+    float sourceFloor = disk_source_floor_norm(P);
+    float rr = max(rEmitM / rsSafe, sourceFloor * (1.0 + 1e-6));
+    float rrIn = max(rInnerM / rsSafe, sourceFloor);
     float pref = (3.0 / 8.0) * (mdotNorm / eta) * (P.c * P.c * P.c) / max(kappaEs * rsSafe, 1e-20);
 
     if (rr > rrIn) {
@@ -650,11 +663,12 @@ static inline float disk_effective_temperature(float rEmitM, float rInnerM, cons
 static inline float disk_visible_teff_base(float rEmitM, constant Params& P) {
     const float sigmaSB = 5.670374419e-8;
     float rsGeom = max(P.rs, 1e-6);
-    float r = max(rEmitM, rsGeom * 1.0001);
-    float rNorm = max(r / rsGeom, 1.0001);
-    float rInAuto = max(disk_inner_radius_m(P), rsGeom * 1.0001);
-    float rIn = (P.visibleRIn > 0.0) ? max(P.visibleRIn, rsGeom * 1.0001) : rInAuto;
-    float rInNorm = max(rIn / rsGeom, 1.0001);
+    float sourceFloor = disk_source_floor_norm(P);
+    float r = max(rEmitM, rsGeom * sourceFloor * 1.0001);
+    float rNorm = max(r / rsGeom, sourceFloor * 1.0001);
+    float rInAuto = max(disk_inner_radius_m(P), rsGeom * sourceFloor * 1.0001);
+    float rIn = (P.visibleRIn > 0.0) ? max(P.visibleRIn, rsGeom * sourceFloor * 1.0001) : rInAuto;
+    float rInNorm = max(rIn / rsGeom, sourceFloor * 1.0001);
 
     if (P.visibleTeffModel == 0u) {
         float t0 = max(P.visibleTeffT0, 100.0);
