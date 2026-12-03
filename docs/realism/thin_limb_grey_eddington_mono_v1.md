@@ -59,8 +59,8 @@ Monochromatic / bolometric-law ratio (lambda 550 nm):
 
 ## Gates
 
-- L1: kernel probe vs binary64 reference (lambda, T, mu grid): CIE XYZ rel
-  err <= 5e-4 (float32 plus 5 nm band sum; quadrature alone 1e-4).
+- L1: kernel probe vs binary64 reference (lambda, T, mu grid): I_lambda rel
+  err <= 5e-4 (float32; quadrature alone 1e-4).
 - L2: bolometric check: sum over nodes of w_i s(mu x_i)^4 = 0.5 + 0.75 mu to
   float32 precision (exact identity).
 - L3: G7 default byte-identical frames (four thin frames).
@@ -79,5 +79,5 @@ Monochromatic / bolometric-law ratio (lambda 550 nm):
 | L5 | 640x360 compose 0.1-0.3 s either law (trace 19-20 s); cost negligible |
 
 Visible-band flux is not conserved between the laws (only bolometric flux
-is): at the G1 view the mono law gives 1.029x the bolometric-law raw flux.
+is): at the G1 view the mono law gives 0.972x the bolometric-law raw flux.
 Validator: `scripts/validate_thin_limb_grey_eddington_metal.py`.
