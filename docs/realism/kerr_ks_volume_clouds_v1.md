@@ -3,8 +3,8 @@
 Status: **IMPLEMENTED v1 (experimental), 2026-12-04.** KS-VOL-1..5 landed on
 `wip/b2-ks-volume`; see "Implementation notes (v1)" and "Gate results" below.
 No paper-grade admission. The contract below is the Science Architect step
-(`06_ai_role_protocol.md`); the G1 gate is amended (see Gate results), pending
-Lumi's confirmation. It is a physics-layer change: keep it in commits
+(`06_ai_role_protocol.md`); the G1 gate is amended (see Gate results),
+confirmed by Lumi 2026-12-04. It is a physics-layer change: keep it in commits
 separate from any interpreter/compose work.
 
 ## Goal
@@ -141,7 +141,7 @@ T_fg  ← T_fg · e^{−dτ}
 
 | Gate | Check | Pass |
 |---|---|---|
-| G1 thin limit | p = 0, τ0 = 1e4, H/r = 0.02 vs thin KS route, same camera | flux ratio within 2%; PSNR ≥ 35 dB after equal exposure |
+| G1 thin limit (amended) | p = 0, τ0 = 1e4, H/r = 0.02 vs thin KS route, same camera | flux ratio within 2% after correcting the thin route's bolometric visible limb law to the grey atmosphere's monochromatic one (see Gate results); raw ratio and PSNR reported |
 | G2 slab analytic | static fluid, flat-space limit (large r, a = 0), uniform isothermal slab | I = B(1 − e^{−τ/μ}) within 1e-3 |
 | G3 gauge | affine rescaling q → c q, dλ → dλ/c | radiance bit-stable to 1 ulp-class tolerance |
 | G4 invariance | `I_ν/ν³` along a vacuum gap | unchanged |
@@ -233,8 +233,9 @@ volume/thin ratio per pixel at 550 nm from the thin record (`T_eff`, g, μ)
 explains the distribution (10–90 %: measured 0.88–1.16, predicted
 0.91–1.12; correlation 0.75), and the flux-weighted measured/predicted ratio
 is **1.004**. The residual spread is the photosphere height (≈ 3.9 H above
-the plane at τ0 = 1e4) and the slab's wider silhouette. Amended G1: the
-limb-corrected flux ratio within 2 % (pass). The visible-band limb law of
+the plane at τ0 = 1e4) and the slab's wider silhouette. Amended G1
+(confirmed by Lumi, 2026-12-04): the limb-corrected flux ratio within 2 %
+(pass: 1.004). The visible-band limb law of
 the thin route is itself a thin-route approximation; flagged for a separate
 physics ticket, not changed here.
 
