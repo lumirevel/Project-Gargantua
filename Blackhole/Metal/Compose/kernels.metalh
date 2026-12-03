@@ -1073,8 +1073,9 @@ kernel void composeLinearRGB(constant Params& P [[buffer(0)]],
             outLinear[gidx] = float4(float3(0.0), 2.0);
             return;
         }
-        float3 bg = comp_background_linear(rec.direct_world.xyz, C);
-        outLinear[gidx] = float4(bg, -2.0);
+        // Deferred sky: store the escape direction (w = -3) and evaluate the
+        // starfield after the exposure solve; C.exposure is not final here.
+        outLinear[gidx] = float4(rec.direct_world.xyz, -3.0);
         return;
     }
     if (comp_thin_physical_active(C) || comp_thin_hybrid_debug_active(C)) {
@@ -1137,8 +1138,9 @@ kernel void composeLinearRGBLite(constant Params& P [[buffer(0)]],
             outLinear[gidx] = float4(float3(0.0), 2.0);
             return;
         }
-        float3 bg = comp_background_linear(rec.direct_world.xyz, C);
-        outLinear[gidx] = float4(bg, -2.0);
+        // Deferred sky: store the escape direction (w = -3) and evaluate the
+        // starfield after the exposure solve; C.exposure is not final here.
+        outLinear[gidx] = float4(rec.direct_world.xyz, -3.0);
         return;
     }
     if (comp_thin_physical_active(C) || comp_thin_hybrid_debug_active(C)) {
@@ -1186,8 +1188,9 @@ kernel void composeLinearRGBTile(constant Params& P [[buffer(0)]],
             outLinear[gid] = float4(float3(0.0), 2.0);
             return;
         }
-        float3 bg = comp_background_linear(rec.direct_world.xyz, C);
-        outLinear[gid] = float4(bg, -2.0);
+        // Deferred sky: store the escape direction (w = -3) and evaluate the
+        // starfield after the exposure solve; C.exposure is not final here.
+        outLinear[gid] = float4(rec.direct_world.xyz, -3.0);
         return;
     }
     if (comp_thin_physical_active(C) || comp_thin_hybrid_debug_active(C)) {
@@ -1242,8 +1245,9 @@ kernel void composeLinearRGBTileLite(constant Params& P [[buffer(0)]],
             outLinear[gid] = float4(float3(0.0), 2.0);
             return;
         }
-        float3 bg = comp_background_linear(rec.direct_world.xyz, C);
-        outLinear[gid] = float4(bg, -2.0);
+        // Deferred sky: store the escape direction (w = -3) and evaluate the
+        // starfield after the exposure solve; C.exposure is not final here.
+        outLinear[gid] = float4(rec.direct_world.xyz, -3.0);
         return;
     }
     if (comp_thin_physical_active(C) || comp_thin_hybrid_debug_active(C)) {
@@ -1670,6 +1674,7 @@ static inline float3 comp_mri_preview_eye_full_rgb(device const float4* inLinear
                                                    constant ComposeParams& C)
 {
     float4 rgbw = inLinear[srcY * C.fullInputWidth + srcX];
+    if (rgbw.w <= -2.5) return comp_background_linear(rgbw.xyz, C); // deferred sky
     if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0);
     if (rgbw.w < 0.0) return float3(0.0);
     // Profile 7 + analysis=off is formed upstream as final linear radiance and
@@ -1683,6 +1688,7 @@ static inline float3 comp_mri_preview_eye_tile_rgb(device const float4* inLinear
                                                    constant ComposeParams& C)
 {
     float4 rgbw = inLinear[ly * C.tileWidth + lx];
+    if (rgbw.w <= -2.5) return comp_background_linear(rgbw.xyz, C); // deferred sky
     if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0);
     if (rgbw.w < 0.0) return float3(0.0);
     return max(rgbw.xyz, 0.0);

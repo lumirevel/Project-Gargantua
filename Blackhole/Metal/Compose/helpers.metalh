@@ -2910,6 +2910,7 @@ static inline float3 comp_linear_full_rgb(device const float4* inLinear,
 {
     uint gidx = srcY * C.fullInputWidth + srcX;
     float4 rgbw = inLinear[gidx];
+    if (rgbw.w <= -2.5) return comp_background_linear(rgbw.xyz, C); // deferred sky: final exposure
     if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0); // background sky sentinel
     if (rgbw.w < 0.0) return float3(0.0);
     if (comp_linear_rgb_is_final_sentinel(rgbw.w)) return max(rgbw.xyz, 0.0);
@@ -3221,6 +3222,7 @@ static inline float3 comp_linear_tile_rgb(device const float4* inLinear,
 {
     uint lidx = ly * C.tileWidth + lx;
     float4 rgbw = inLinear[lidx];
+    if (rgbw.w <= -2.5) return comp_background_linear(rgbw.xyz, C); // deferred sky: final exposure
     if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0); // background sky sentinel
     if (rgbw.w < 0.0) return float3(0.0);
     if (comp_linear_rgb_is_final_sentinel(rgbw.w)) return max(rgbw.xyz, 0.0);
@@ -3701,6 +3703,16 @@ static inline float3 comp_eye_physiological_display(float3 rgbExp,
     // normalized to unit Rec.709 luminance.
     const float3 rodTint = float3(0.7922, 0.9916, 1.6946);
     float3 outLin = mix(chroma * dispC, rodTint * dispR, wRod);
+    // Out-of-gamut highlights: clamping each channel separately clipped R,
+    // then G, of a saturated source and printed orange/yellow/white bands.
+    // Keep the luminance and blend toward its gray just enough that no
+    // channel exceeds 1, so bright regions desaturate smoothly to white.
+    float outY = clamp(dot(outLin, float3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    float outMax = max(outLin.x, max(outLin.y, outLin.z));
+    if (outMax > 1.0) {
+        float t = (outMax - 1.0) / max(outMax - outY, 1e-6);
+        outLin = mix(outLin, float3(outY), clamp(t, 0.0, 1.0));
+    }
     return precise::pow(clamp(outLin, 0.0, 1.0), float3(1.0 / 2.2));
 }
 
