@@ -1794,7 +1794,15 @@ static inline float3 comp_thin_physical_debug_rgb(const CollisionInfo rec,
         }
         return comp_debug_ramp(clamp(thin.skinRatio / 0.25, 0.0, 1.0));
     }
-    if (C.analysisMode == 38u) return thin.rgb * comp_canonical_abs_branch_debug_scale(); // absolute total radiance preview, pre-tone-map
+    if (C.analysisMode == 38u) {
+        // Pre-tone-map HDR luminance as a fixed log window over the SI visible
+        // range (Y = 1e2 .. 1e12 W m^-2 sr^-1, cf. composeLuminanceLogRange).
+        // The former linear preview used the pre-SI 6.8e-18 scale and rendered
+        // SI-normalised radiance as black.
+        float lum = dot(max(thin.rgb, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
+        if (!(lum > 0.0)) return float3(0.0);
+        return comp_debug_ramp(comp_grmhd_log_window_t(lum, 2.0, 12.0));
+    }
     if (C.analysisMode == 39u) {
         if (C.realismProfile == 6u) return comp_debug_ramp(thin.temperatureProxy);
         float lt = log(max(thin.tObserved, 1.0)) * 0.4342944819032518;
@@ -3655,9 +3663,13 @@ static inline float3 comp_shade(const CollisionInfo rec,
     }
     if (rec.hit == 0u) return float3(0.0);
     float3 rgb = comp_linear_rgb(rec, P, C);
+    if (C.analysisMode == 38u) {
+        // HDR log-luminance map is already display-mapped; skip tone mapping.
+        return clamp(rgb, 0.0, 1.0);
+    }
     if ((C.realismProfile == 5u || C.realismProfile == 6u) &&
         (C.analysisMode == 34u || C.analysisMode == 35u ||
-         C.analysisMode == 36u || C.analysisMode == 38u)) {
+         C.analysisMode == 36u)) {
         // Absolute canonical source radiance debug: output display-encoded
         // linear clamp. The fixed HDR preview scale is applied when forming the
         // branch debug radiance; avoid tone mapping, which inflates weak
@@ -3722,9 +3734,13 @@ static inline float3 comp_shade_linear(float3 rgb, constant ComposeParams& C)
     if (C.analysisMode == 75u) return comp_schwarzschild_invariants_display(rgb);
     bool physicalVolumeDebug = (FC_PHYSICS_MODE == 3u) ||
                                (FC_PHYSICS_MODE == 2u && C.analysisMode != 0u);
+    if (C.analysisMode == 38u) {
+        // HDR log-luminance map is already display-mapped; skip tone mapping.
+        return clamp(rgb, 0.0, 1.0);
+    }
     if ((C.realismProfile == 5u || C.realismProfile == 6u) &&
         (C.analysisMode == 34u || C.analysisMode == 35u ||
-         C.analysisMode == 36u || C.analysisMode == 38u)) {
+         C.analysisMode == 36u)) {
         // Absolute canonical source radiance debug: output display-encoded
         // linear clamp. The fixed HDR preview scale is applied when forming the
         // branch debug radiance; avoid tone mapping, which inflates weak
