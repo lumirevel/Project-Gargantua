@@ -3629,7 +3629,15 @@ static inline bool trace_schwarzschild_refine_horizon_event(thread const Schwarz
 // domain and the observer so a camera can never begin already escaped.
 static inline float trace_outer_escape_radius_for_observer_m(constant Params& P,
                                                               float observerRadius) {
-    float configured = max(P.kerrEscapeMult, 1.0) * max(P.re, P.rs);
+    // The multiplier is capped at re + max(2 rs, re/2): a wide disk (rcp 150 rs,
+    // re = 300 M) otherwise put the surface at 900 M, where the float32
+    // interval certificate could not resolve the crossing and grazing escape
+    // rays failed closed (Q=11).  Escape only has to enclose the source and
+    // the observer; for re <= ~20 M the observer margin dominates and the
+    // radius is unchanged.
+    float sourceOuter = max(P.re, P.rs);
+    float configured = min(max(P.kerrEscapeMult, 1.0) * sourceOuter,
+                           sourceOuter + max(2.0 * P.rs, 0.5 * sourceOuter));
     float observerMargin = max(2.0 * P.rs, 0.125 * observerRadius);
     return max(configured, observerRadius + observerMargin);
 }
@@ -10297,6 +10305,25 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         }
         if (!eventCertificateResolved || !directEventResolved ||
             !diskResolved) {
+            // Escape band.  Near the escape sphere the binary32 interval
+            // certificate can stay ambiguous for every step size: the ray
+            // creeps up to ~1e-4 M below R and fails closed (Q=11; seen for
+            // near-equatorial rays with rcp 150, R = 450 M).  A future-directed
+            // ray that is outgoing, beyond every source (r > r_out) and within
+            // the band below R cannot meet anything before R, so it escapes
+            // from the parent state.  The bending left over the band is
+            // O(M band / R^2), far below one pixel.
+            float escapeBand = max(1.0e-5 * escapeRadius,
+                                   64.0 * eventRadiusTolerance);
+            if (!eventCertificateResolved && endpointRHSValid &&
+                currentR > rOuterM &&
+                escapeRadius - currentR <= escapeBand &&
+                dot(parent.X.yzw, parentRHS.dX.yzw) > 0.0 &&
+                parent.P.x < 0.0) {
+                state = parent;
+                info.terminalStatus = RayTerminalStatusOuterEscape;
+                break;
+            }
             rejected += 1;
             float previousH = h;
             h = copysign(max(0.5 * abs(h), hMin), h);

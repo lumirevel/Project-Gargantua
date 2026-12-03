@@ -175,3 +175,30 @@ been run.
 - Paper-grade admission evidence and ledger entries recorded on the KS route.
 - Observer-worldline (slow-light) validation on KS.
 - A bound on the surrogate-to-continuum geodesic error.
+
+## Far field and wide disks (2026-12-04)
+
+Three changes let the KS path render distant cameras and wide disks (`--rcp 150`).
+
+1. **Far-field step cap.** Beyond r = 64 M the affine step cap is
+   `max(8h, 0.02 r)` instead of a fixed `8h`. With the fixed cap, a camera at
+   about 444 M traced 160×90 in 93 s, and 705 escaping rays failed closed on
+   the step limit. With the new cap it takes 2.0 s with no failures. The
+   near-camera Mino-time reference is unchanged.
+2. **Escape-radius cap.** The escape radius is now
+   `max(min(mult·re, re + max(2 rs, re/2)), r_obs + max(2 rs, r_obs/8))`.
+   For the default disk (re ≈ 16 M) the observer term wins, so nothing
+   changes. For rcp 150 the escape radius drops from 900 M to 450 M. The
+   validators `validate_kerr_ks_primary_candidate_render.py` and
+   `benchmark_kerr_ks_primary_candidate_blacklight.py` mirror this formula.
+3. **Escape band.** Near the escape sphere, the binary32 interval event
+   certificate can stay ambiguous at every step size. Near-equatorial rays
+   then creep to within about 1e-4 M below R and fail closed (Q=11).
+   - When the certificate is unresolved, a ray now escapes from its parent
+     state if all of these hold:
+     - it is future-directed (p_t < 0);
+     - it is outgoing (x·ẋ > 0);
+     - it is beyond every source (r > r_out);
+     - it is within `max(1e-5 R, 64 × 2e-5)` M below R.
+   - The bending left over that band is far below one pixel.
+   - Horizon, disk and direct-event failures still fail closed.

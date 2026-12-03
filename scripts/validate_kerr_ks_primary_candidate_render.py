@@ -684,8 +684,12 @@ def decode_collision64(
     escape_multiplier = max(
         float(metadata.get("kerrEscapeMult", math.nan)), 1.0
     )
+    source_outer_m = max(disk_outer_radius_m, 2.0)
+    # Mirrors trace_outer_escape_radius_for_observer_m: the multiplier is
+    # capped at re + max(2 rs, re/2).
     expected_escape_radius_m = max(
-        escape_multiplier * max(disk_outer_radius_m, 2.0),
+        min(escape_multiplier * source_outer_m,
+            source_outer_m + max(4.0, 0.5 * source_outer_m)),
         observer_radius_m + max(4.0, 0.125 * observer_radius_m),
     )
     q_t = [row["physicalQT"] for row in rows]

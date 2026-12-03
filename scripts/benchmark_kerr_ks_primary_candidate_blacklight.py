@@ -983,8 +983,11 @@ def reconstruct_state(
 
 def escape_radius(metadata: dict[str, Any], observer_r: float) -> float:
     # P.rs=2M and P.re=2*rcp*M in this renderer.
-    configured = max(require_number(metadata, "kerrEscapeMult"), 1.0) * max(
-        2.0 * require_number(metadata, "rcp"), 2.0
+    source_outer = max(2.0 * require_number(metadata, "rcp"), 2.0)
+    # Multiplier capped at re + max(2 rs, re/2), as in the Metal tracer.
+    configured = min(
+        max(require_number(metadata, "kerrEscapeMult"), 1.0) * source_outer,
+        source_outer + max(4.0, 0.5 * source_outer),
     )
     observer_margin = max(4.0, 0.125 * observer_r)
     return max(configured, observer_r + observer_margin)
