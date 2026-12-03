@@ -155,7 +155,7 @@ extension ParamsBuilder {
             thinHOverROuter: Float(config.thinHOverROuterArg),
             thinWeightPowerEmission: Float(config.thinWeightPowerEmissionArg),
             thinWeightPowerAbsorption: Float(config.thinWeightPowerAbsorptionArg),
-            _padThinPhotosphere: 0.0,
+            thinLimbLawMode: config.thinLimbLawMode,
             coronaLayerEnabled: config.coronaLayerEnabled ? 1 : 0,
             coronaHOverR: Float(config.coronaHOverRArg),
             coronaWeightPower: Float(config.coronaWeightPowerArg),

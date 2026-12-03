@@ -1179,6 +1179,28 @@ enum ParamsBuilder {
         fail("--disk-cloud-aspect applies only to --source-model mri-eddy-volume-v1", code: 2)
     }
 
+    // Thin-disk visible limb law (docs/realism/thin_limb_grey_eddington_mono_v1.md).
+    // bolometric-linear-v1 (default) applies the grey atmosphere's bolometric
+    // 0.5 + 0.75 mu at every wavelength; grey-eddington-mono-v1 integrates
+    // B_lambda(T(tau)) e^{-tau/mu} with 6-node Gauss-Laguerre (same
+    // bolometric flux).  Packed into the former Params padding slot.
+    let thinLimbLawRaw = stringArg("--thin-limb-law", default: "bolometric-linear-v1").lowercased()
+    let thinLimbLawMode: UInt32
+    switch thinLimbLawRaw {
+    case "bolometric-linear-v1": thinLimbLawMode = 0
+    case "grey-eddington-mono-v1": thinLimbLawMode = 1
+    default:
+        fail("--thin-limb-law must be bolometric-linear-v1 or grey-eddington-mono-v1", code: 2)
+    }
+    if thinLimbLawMode != 0 {
+        if diskPhysicsModeID == 2 {
+            fail("--thin-limb-law grey-eddington-mono-v1 applies to disk physics modes 0/1 only", code: 2)
+        }
+        if scienceAdmissionRequested || cliArguments.contains("--paper-grade") {
+            fail("--thin-limb-law grey-eddington-mono-v1 has no paper-grade admission yet; drop --science-certification/--paper-grade", code: 2)
+        }
+    }
+
     // KS-GEO-PROD-CAND-1 is intentionally narrower than a source render.  It
     // exercises the actual per-pixel renderer dispatch, observer launch, DP5
     // integration and horizon/escape ledger in the past-horizon-regular
@@ -1323,6 +1345,7 @@ enum ParamsBuilder {
         config.kerrChartMode = kerrChartMode
         config.ksVolumeAspect = ksVolumeEnabled ? ksVolumeAspectArg : 0.0
         config.ksVolumeColumnNorm = ksVolumeEnabled ? ksVolumeTau0 * ksVolumeColumnNorm : 1.0
+        config.thinLimbLawMode = thinLimbLawMode
         config.spectralEncoding = spectralEncoding
         config.spectralEncodingID = spectralEncodingID
         config.diskPhysicsModeID = diskPhysicsModeID

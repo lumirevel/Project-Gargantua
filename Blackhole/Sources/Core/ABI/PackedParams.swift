@@ -139,7 +139,7 @@ struct PackedParams {
     var thinHOverROuter: Float
     var thinWeightPowerEmission: Float
     var thinWeightPowerAbsorption: Float
-    var _padThinPhotosphere: Float
+    var thinLimbLawMode: UInt32   // 0 = bolometric-linear-v1, 1 = grey-eddington-mono-v1 (was Float padding; same size)
     var coronaLayerEnabled: UInt32
     var coronaHOverR: Float
     var coronaWeightPower: Float

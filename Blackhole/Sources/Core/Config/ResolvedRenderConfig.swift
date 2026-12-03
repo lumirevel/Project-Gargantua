@@ -249,6 +249,7 @@ struct ResolvedRenderConfig {
     var pcdHotCrescentArg: Double = 0.35
     var pcdDebugFieldID: UInt32 = 0
     var ksVolumeAspect: Double = 0.0       // KS-VOL-4: kappa_c, 0 = off
+    var thinLimbLawMode: UInt32 = 0         // 0 bolometric-linear-v1, 1 grey-eddington-mono-v1
     var ksVolumeColumnNorm: Double = 1.0   // KS-VOL-4: tau0 * w(p, kappa_c)
     var diskPolarizedRTEnabled: Bool = false
     var diskPolarizationFracArg: Double = 0.0
