@@ -10453,6 +10453,15 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
     return s;
 }
 
+// expm1 without the 1-ulp/x cancellation of exp(x) - 1 (Kahan:
+// (u - 1) x / log u with u = exp(x) rounded); for |x| <= 30.
+static inline float kerr_ks_volume_expm1_v1(float x) {
+    float u = exp(x);
+    if (u == 1.0) return x;
+    float um1 = u - 1.0;
+    return um1 * x / log(u);
+}
+
 // One backward (near-to-far) transfer step:  dTau = alpha qFluid dLambda,
 // Delta I_inv = T_fg (1 - e^-dTau) S_inv,  T_fg <- T_fg e^-dTau.  A vacuum
 // step (alpha = 0) returns weight 0 and T_fg unchanged bit for bit (G4).
@@ -10463,9 +10472,8 @@ static inline KerrKSVolumeStepV1 kerr_ks_volume_step_v1(float alpha,
     KerrKSVolumeStepV1 st;
     float d = alpha * (qFluid * dLambda);
     st.dTau = d;
-    float absorbed = (d < 1.0e-3)
-        ? d * (1.0 - d * (0.5 - d * (1.0 / 6.0)))
-        : 1.0 - exp(-d);
+    float absorbed = (d <= 20.0) ? -kerr_ks_volume_expm1_v1(-d)
+                                 : 1.0 - exp(-d);
     st.weight = tFg * absorbed;
     st.transmittance = tFg * exp(-d);
     return st;
@@ -10477,9 +10485,8 @@ static inline float kerr_ks_volume_source_inv_v1(float nuObsHz, float g,
                                                  float T) {
     float x = 4.799243073e-11 * nuObsHz / (g * T);   // h/k in K s
     if (!(x > 0.0) || !isfinite(x)) return 0.0;
-    if (x > 80.0) return exp(-x);
-    if (x < 1.0e-3) return 1.0 / (x * (1.0 + x * (0.5 + x * (1.0 / 6.0))));
-    return 1.0 / (exp(x) - 1.0);
+    if (x > 30.0) return exp(-x);   // 1/(e^x - 1) = e^-x to < 1e-13
+    return 1.0 / kerr_ks_volume_expm1_v1(x);
 }
 
 static inline bool trace_kerr_ks_direct_state_v1(KerrKSCartState parent,

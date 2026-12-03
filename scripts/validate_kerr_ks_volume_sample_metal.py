@@ -218,7 +218,18 @@ def reference(row):
         col = column(0.0, 0.0, asp, u, sh[7], False)
     out["clumpy"] = clumpy
     out["clump"] = c
-    out["clumpSlope"] = (abs(6.0 * 0.25) / RAMP) if clumpy else 0.0
+    # max |dC/dx| of smoothstep over the 2 RAMP band is 1.5 / (2 RAMP).
+    out["clumpSlope"] = (1.5 / (2.0 * RAMP)) if clumpy else 0.0
+    out["u"] = u
+    out["xMag"] = (abs(gn) + (u / asp) ** 2 + abs(zp) + RAMP) if clumpy else 0.0
+    out["q2"] = (u / asp) ** 2 if clumpy else 0.0
+    out["edgeIntegrand"] = c * kern(u)
+    # Relative sensitivity of H to a relative error in r: unclamped
+    # H = hs (1 - sqrt(rinh/r)) has d ln H / d ln r = 0.5 s / (1 - s),
+    # s = sqrt(rinh/r); clamped H = q r has 1.
+    s_in = math.sqrt(sh[3] / r)
+    q_h = sh[4] * max(1.0 - s_in, 0.0) / r
+    out["hCond"] = (0.5 * s_in / (1.0 - s_in)) if sh[5] < q_h < sh[6] else 1.0
     out["densityRel"] = w * c * math.exp(-0.5 * u * u)
     out["alpha"] = tau0 * w * c * kern(u) / H
     out["tauZ"] = tau0 * w * col
@@ -424,37 +435,57 @@ def compare_sample(rw, got, ref, problems, worst):
             problems.append(f"{name}: {key} {gv:.9g} vs ref {rv:.9g} "
                             f"(err {err:.3g} > tol {tol:.3g})")
 
+    # Tolerances are binary32 error propagation from the inputs (each rounded
+    # once to f32) through the formulas, eps = 2^-24.
     tw = rw["medium"][0] * rw["medium"][1]
+    w = rw["medium"][1]
     eps = 6e-8
-    check("r", 4e-7)
-    check("sin2", 0.0, 4e-7)
-    check("H", 1e-6)
-    clump_tol = 3e-6 * (1.0 + ref["clumpSlope"] * (1.0 + abs(rw["field"][0]) / math.sqrt(rw["field"][1] or 1)))
+    u = ref["u"]
+    r_rel = 4 * eps                                   # radius quartic
+    check("r", r_rel)
+    check("sin2", 0.0, 8 * eps)
+    h_rel = 4 * eps + r_rel * ref["hCond"]
+    check("H", h_rel)
+    u_rel = h_rel + 2 * eps                           # u = |z| / H
+    gauss_rel = 3 * eps + u * u * u_rel               # exp(-u^2/2)
+    clump_tol = 4 * eps + ref["clumpSlope"] * (4 * eps * ref["xMag"]
+                                               + 2.0 * ref["q2"] * u_rel)
     check("clump", 0.0, clump_tol)
-    check("densityRel", 2e-6, rw["medium"][1] * clump_tol)
-    check("alpha", 2e-6, tw * clump_tol * 0.8 / ref["H"])
-    tau_abs = 4e-7 * ref["tauTopScale"] + 2e-6 * tw * ref["clumpSlope"] * 1e-1
-    check("tauZ", 4e-6, tau_abs)
-    check("F", 2e-6)
-    check("tEff", 2e-6)
-    t_rel = 2e-6 + 0.25 * (4e-6 * ref["tauZ"] + tau_abs) / (ref["tauZ"] + 2.0 / 3.0)
+    gauss = math.exp(-0.5 * u * u)
+    check("densityRel", gauss_rel + 2 * eps, w * clump_tol * gauss)
+    a_abs = tw * clump_tol * kern(u) / ref["H"]
+    a_rel0 = gauss_rel + h_rel + 4 * eps
+    check("alpha", a_rel0, a_abs)
+    # tau_z: erfc (1.2e-7 relative per term, both terms <= erfc(u/sqrt2)),
+    # the integrand at the moving lower limit times |du|, ramp quadrature.
+    tau_abs = 3e-7 * ref["tauTopScale"] + tw * ref["edgeIntegrand"] * u * u_rel
+    tau_rel = 2e-6 + (2e-5 * ref["clumpSlope"])
+    check("tauZ", tau_rel, tau_abs)
+    f_rel = 4 * eps * (1 + 6.0) + 4e-6                # exp(lnF), A&S cdf / covered
+    check("F", f_rel)
+    te_rel = 0.25 * f_rel + 3 * eps
+    check("tEff", te_rel)
+    t_rel = te_rel + 4 * eps + 0.25 * (tau_rel * ref["tauZ"] + tau_abs) / (ref["tauZ"] + 2.0 / 3.0)
     check("T", t_rel)
-    check("omega", 4e-7)
+    om_rel = 4 * eps + 1.5 * r_rel
+    check("omega", om_rel)
     ut_rel = 4.0 * eps * max(1.0, ref["Dcond"])
     check("uT", ut_rel)
-    q_rel = ut_rel + 4.0 * eps * ref["qCond"]
+    q_rel = ut_rel + (4.0 * eps + om_rel) * ref["qCond"]
     check("qFluid", q_rel)
-    check("g", q_rel)
-    a_rel = 2e-6 + clump_tol / max(ref["clump"], 1e-30)
+    check("g", q_rel + 2 * eps)
+    a_rel = a_rel0 + (a_abs / ref["alpha"] if ref["alpha"] > 0 else 0.0)
     d_rel = q_rel + min(a_rel, 1.0) + 4 * eps
     check("dTau", d_rel, 1e-30)
-    w_rel = d_rel * (ref["dTau"] / max(-math.expm1(-ref["dTau"]), 1e-300)) * math.exp(-ref["dTau"]) + 4 * eps
-    check("weight", w_rel, 1e-37)
-    check("trans", 4 * eps + d_rel * ref["dTau"], 1e-37)
+    dt = ref["dTau"]
+    w_sens = dt * math.exp(-dt) / max(-math.expm1(-dt), 1e-300) if dt > 0 else 1.0
+    check("weight", d_rel * w_sens + 8 * eps, 1e-37)
+    check("trans", 4 * eps + d_rel * dt, 1e-37)
     x = ref["x"]
-    s_rel = 4 * eps + x * (x and math.exp(x) / math.expm1(x) if x < 700 else 1.0) * (q_rel + t_rel + 2 * eps)
+    x_rel = q_rel + t_rel + 4 * eps
+    s_sens = x * math.exp(x) / math.expm1(x) if 0 < x < 700 else max(x, 1.0)
     if ref["sInv"] > 1e-30:
-        check("sInv", s_rel, 1e-37)
+        check("sInv", s_sens * x_rel + 8 * eps, 1e-37)
     return "ok"
 
 
@@ -527,8 +558,15 @@ def main() -> int:
                     problems.append(f"{rw['name']}: G3 not bit-identical ({ulps} ulp)")
                 else:
                     g3["exactBitIdentical"] += 1
-            elif ulps > 4:
-                problems.append(f"{rw['name']}: G3 {ulps} ulp > 4")
+            else:
+                # c != 2^k: f32(c q) is itself rounded (0.5 ulp per input),
+                # amplified by the qT + Omega qPhi cancellation and, in the
+                # transmittance, by dTau.
+                rb = reference(rows[rw["g3Base"]])
+                bound = 4.0 * max(1.0, rb.get("qCond", 1.0)) * (1.0 + rb.get("dTau", 0.0))
+                g3["maxUlpOverBound"] = max(g3.get("maxUlpOverBound", 0.0), ulps / bound)
+                if ulps > bound:
+                    problems.append(f"{rw['name']}: G3 {ulps} ulp > {bound:.1f}")
 
     passed = not problems
     report = {
