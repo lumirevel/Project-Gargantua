@@ -172,3 +172,45 @@ mri-eddy-thin-disk-v1. Any other thin source fails with an error.
 - **Status.** This is a declared statistical source model, like the eddy
   field itself. Clumps are still razor-thin surfaces: there is no vertical
   extent and no self-shadowing. That needs KS volume transfer (option B2).
+
+## Fast rotation video: `--disk-time-sweep` (2026-12-04)
+
+Trace once, compose per frame. With a fixed camera, every frame of a rotation
+video has the same geodesics and the same hit records (r, φ_BL, retarded ct,
+g, μ, Page–Thorne T_eff backbone). Only the compose-side flux factor
+`comp_mri_eddy_flux_factor_v1(r, φ, ct, P.diskFlowTime)` depends on time.
+
+```
+./run_pipeline.sh ... --source-model mri-eddy-thin-disk-v1 \
+  --disk-time 0 --disk-time-sweep 0:95[:1] --disk-time-sweep-dir DIR --output first.png
+```
+
+- **What runs.** The first frame is the ordinary render at `--disk-time`,
+  written to `--output`. Then, for each sweep time, only the compose phase
+  runs again (exposure solve, camera model and PNG included) on the same
+  in-memory collision buffer, with a new `diskFlowTime`. Frames go to
+  `DIR/f000.png, f001.png, …`, each with its own `.exposure_debug.json`, so
+  the resolvedExposure deflicker works unchanged.
+- **Code.** `RenderExecution.executeDiskTimeSweep`; `runFrame` takes
+  `composeOnlyFromCachedTrace`, which skips the trace and the collision
+  re-flush.
+- **Fails closed** unless the source is mri-eddy (profile 8), porosity is 0,
+  and the render uses the in-memory gpu-full-compose route. `--serve`,
+  `--taa-samples` > 1, `--observer-worldline` and the paper-grade transaction
+  are rejected.
+- **Why no porosity.** The gap test runs in the KS tracer and depends on time,
+  so a gap changes which crossing a ray stops at. Supporting it needs the
+  first N crossings per ray stored and the gap decision moved to compose.
+  Until then, render porosity frames one at a time.
+
+Verification (a = 0.92, KS, 8000 K, `--rcp 150 --camX 60 --camZ 5 --fov 30
+--roll -8`):
+
+| Check | Result |
+|---|---|
+| 640×360, t = 0…95, against `out/eddy_video2` (slow path, earlier binary) | 96 of 96 PNGs byte-identical |
+| t = 7, 40, 95 against fresh slow renders | byte-identical, same resolvedExposure |
+| `--ssaa 2`, t = 40 against a slow render | byte-identical |
+
+Cost (Lumi's MacBook Pro, `--ssaa 2`, 640×360 output): slow path 53 s per frame;
+sweep 88 s for all 96 frames (trace 51 s, then about 0.37 s per frame).
