@@ -40,7 +40,9 @@ struct RenderResourcePolicy {
             config.diskPhysicsModeID == 0 &&
             !config.visibleModeEnabled &&
             config.composeAnalysisMode == 0 &&
-            config.diskGrmhdDebugID == 0
+            config.diskGrmhdDebugID == 0 &&
+            // Profile 8 reads emit_phi/ct, which the 32-byte record drops.
+            config.realismProfileID != 8
         let directLinearModelSafe =
             (config.diskPhysicsModeID == 0 && (config.diskModelResolved == "flow" || config.diskModelResolved == "atlas")) ||
             (config.diskPhysicsModeID == 3 &&

@@ -534,8 +534,10 @@ enum ParamsBuilderVisual {
             realismProfileID = 6
         case "mri-shearing-box-data-v1", "mri-shearing-box-data", "mri-data-only":
             realismProfileID = 7
+        case "mri-eddy-thin-disk-v1", "mri-eddy-thin-disk", "mri-eddy":
+            realismProfileID = 8
         default:
-            fail("invalid --realism-profile \(realismProfileName). use one of: off, physical, observational, cinematic, physical-flow, canonical-visible-disk-v1, physics-constrained-cinematic-disk-v1, mri-shearing-box-data-v1")
+            fail("invalid --realism-profile \(realismProfileName). use one of: off, physical, observational, cinematic, physical-flow, canonical-visible-disk-v1, physics-constrained-cinematic-disk-v1, mri-shearing-box-data-v1, mri-eddy-thin-disk-v1")
         }
 
         let cameraPsfSigmaDefault: Double = {

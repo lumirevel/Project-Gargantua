@@ -55,7 +55,7 @@ func composeTargetWhite(_ lookID: UInt32, presentationModeID: UInt32, realismPro
         // Human-eye mode should preserve highlight structure rather than expose
         // the p99.5 disk to near-white. This is a display adaptation choice, not
         // a change to the scientific radiance buffer.
-        target *= (realismProfileID >= 2) ? 0.66 : 0.74
+        target *= (realismProfileID >= 2 && realismProfileID != 8) ? 0.66 : 0.74
     } else if presentationModeID == 3 {
         target *= 0.82
     }
@@ -103,7 +103,7 @@ func composeExposureSolveSettings(
             targetWhite: targetWhite,
             midQuantile: 0.88,
             targetMid: 0.24 * compensation,
-            maxExposureBoost: (realismProfileID >= 2) ? 1.85 : 1.45,
+            maxExposureBoost: (realismProfileID >= 2 && realismProfileID != 8) ? 1.85 : 1.45,
             pFloor: pFloor
         )
     }

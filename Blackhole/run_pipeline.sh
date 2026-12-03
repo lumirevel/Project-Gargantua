@@ -2037,6 +2037,9 @@ canonical_source_model() {
     thin|thin-reference|thin-disk|thin-disk-visible-reference|visible-reference)
       printf 'thin-disk-visible-reference'
       ;;
+    mri-eddy|mri-eddy-thin-disk|mri-eddy-thin-disk-v1|rotating-mri-disk|rotation-video-disk)
+      printf 'mri-eddy-thin-disk-v1'
+      ;;
     static-transfer|static-transfer-reference|static-transfer-reference-v1|static-emitter-reference|static-emitter-reference-v1|motionless-transfer)
       printf 'static-transfer-reference-v1'
       ;;
@@ -2087,6 +2090,9 @@ source_model_to_science_regime() {
     thin-disk-visible-reference)
       printf 'thin-disk-visible-reference'
       ;;
+    mri-eddy-thin-disk-v1)
+      printf 'mri-eddy-thin-disk-v1'
+      ;;
     static-transfer-reference-v1)
       printf 'static-transfer-reference-v1'
       ;;
@@ -2116,10 +2122,10 @@ apply_source_model_defaults() {
   _PRE_CANONICAL_SOURCE_MODEL="$SOURCE_MODEL_VALUE"
   SOURCE_MODEL_VALUE="$(canonical_source_model "$SOURCE_MODEL_VALUE")"
   case "$SOURCE_MODEL_VALUE" in
-    canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|static-transfer-reference-v1|grmhd-hot-flow-diagnostic|grmhd-plasma-fluctuation-candidate|grmhd-visible-disk-skin-candidate|thin-luminous-layer-candidate|grmhd-temperature-flow-diagnostic)
+    canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|mri-eddy-thin-disk-v1|static-transfer-reference-v1|grmhd-hot-flow-diagnostic|grmhd-plasma-fluctuation-candidate|grmhd-visible-disk-skin-candidate|thin-luminous-layer-candidate|grmhd-temperature-flow-diagnostic)
       ;;
     *)
-      echo "error: --source-model must be one of canonical-visible-disk-v1, slim-disk-visible-v1, volumetric-visible-disk-v1, cinematic-physical-disk-v1, physics-constrained-cinematic-disk-v1, grmhd-surrogate-disk-v1, mri-shearing-box-disk-v1, thin-disk-visible-reference, static-transfer-reference-v1, grmhd-hot-flow-diagnostic, grmhd-plasma-fluctuation-candidate, grmhd-visible-disk-skin-candidate, thin-luminous-layer-candidate, grmhd-temperature-flow-diagnostic" >&2
+      echo "error: --source-model must be one of canonical-visible-disk-v1, slim-disk-visible-v1, volumetric-visible-disk-v1, cinematic-physical-disk-v1, physics-constrained-cinematic-disk-v1, grmhd-surrogate-disk-v1, mri-shearing-box-disk-v1, thin-disk-visible-reference, mri-eddy-thin-disk-v1, static-transfer-reference-v1, grmhd-hot-flow-diagnostic, grmhd-plasma-fluctuation-candidate, grmhd-visible-disk-skin-candidate, thin-luminous-layer-candidate, grmhd-temperature-flow-diagnostic" >&2
       echo "       use --science-regime ... --experimental for legacy/debug source families" >&2
       exit 2
       ;;
@@ -2155,7 +2161,7 @@ apply_source_model_defaults() {
 require_experimental_for_hidden_source() {
   [[ "$SCIENCE_REGIME_SET" -eq 1 ]] || return 0
   case "$SCIENCE_REGIME_VALUE" in
-    canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|static-transfer-reference-v1|thin-visible-reference|visible-disk-reference|disk-visible-reference|thin-disk-visible-reference-hq|thin-visible-reference-hq|visible-disk-reference-hq|disk-visible-reference-hq|grmhd-hot-flow|grmhd-structure-flow|thin-luminous-layer-candidate|grmhd-thin-luminous-layer|grmhd-photosphere-layer|grmhd-temperature-flow|grmhd-temperature-flow-scientific|grmhd-temperature-flow-human-visible|grmhd-temperature-flow-hq|legacy-bh-finish-grmhd|bh-finish-grmhd|legacy-grmhd-bh-finish|legacy-thin-disk-preset-default|thin-disk-preset-default|legacy-dngr-thin-preset)
+    canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|mri-eddy-thin-disk-v1|static-transfer-reference-v1|thin-visible-reference|visible-disk-reference|disk-visible-reference|thin-disk-visible-reference-hq|thin-visible-reference-hq|visible-disk-reference-hq|disk-visible-reference-hq|grmhd-hot-flow|grmhd-structure-flow|thin-luminous-layer-candidate|grmhd-thin-luminous-layer|grmhd-photosphere-layer|grmhd-temperature-flow|grmhd-temperature-flow-scientific|grmhd-temperature-flow-human-visible|grmhd-temperature-flow-hq|legacy-bh-finish-grmhd|bh-finish-grmhd|legacy-grmhd-bh-finish|legacy-thin-disk-preset-default|thin-disk-preset-default|legacy-dngr-thin-preset)
       return 0
       ;;
     *)
@@ -2423,6 +2429,30 @@ apply_science_regime_defaults() {
       # T0=11500 K with fcol=1.35, which made the disk colour a free look
       # parameter instead of a physical output.  Parametric T0/r0/p are inert
       # for NT and are therefore not appended.
+      append_swift_default --teff-model "nt"
+      append_swift_default --fcol "1.0"
+      append_swift_default --background "off"
+      if [[ "$LOOK_SET" -eq 0 ]]; then
+        set_look_arg "linear"
+      fi
+      ;;
+    mri-eddy-thin-disk-v1|mri-eddy-thin-disk-v1-hq)
+      # Rotation-video source: the NT/Page--Thorne thin reference with a
+      # mean-flux-preserving log-normal MRI dissipation field (sheared,
+      # finite-lifetime waves advected by Kerr Omega; see
+      # docs/realism/mri_eddy_thin_disk_v1.md).  --disk-turbulence is the
+      # ln-flux standard deviation sigma; --disk-time sets the epoch.
+      set_default_disk_mode "thin"
+      set_default_presentation_mode "scientific"
+      if [[ "$SCIENCE_REGIME_VALUE" == *-hq && "$SSAA_EXPLICIT" -eq 0 ]]; then
+        SSAA=2
+      fi
+      append_swift_default --realism-profile "mri-eddy-thin-disk-v1"
+      append_swift_default --disk-model "flow"
+      append_swift_default --disk-turbulence "0.8"
+      append_swift_default --disk-precision-texture "0.0"
+      append_swift_default --disk-cloud-coverage "0.0"
+      append_swift_default --disk-cloud-optical-depth "0.0"
       append_swift_default --teff-model "nt"
       append_swift_default --fcol "1.0"
       append_swift_default --background "off"
@@ -3750,6 +3780,7 @@ Recommended source models:
   grmhd-surrogate-disk-v1        Synthetic GRMHD-like preview disk; not real GRMHD data.
   mri-shearing-box-disk-v1       Axisymmetric local MRI statistics; no inferred global morphology; requires HDF5 or schema-v3 atlas.
   thin-disk-visible-reference    Clean analytic thin-disk reference, no texture/GRMHD perturbation.
+  mri-eddy-thin-disk-v1          Thin reference + sheared, finite-lifetime MRI dissipation field for rotation videos (--disk-time).
   static-transfer-reference-v1   Motionless Schwarzschild thin-disk transfer diagnostic.
   grmhd-hot-flow-diagnostic      GRMHD-native optically thin hot-flow diagnostic.
   grmhd-temperature-flow-diagnostic
@@ -4176,7 +4207,7 @@ One-command pipeline:
 Routing rules:
 - Shared: --width --height --rcp
 - Spin range: --spin [-0.999, 0.999] (negative = retrograde orbit convention)
-- Public source interface: --source-model {canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|static-transfer-reference-v1|grmhd-hot-flow-diagnostic|grmhd-temperature-flow-diagnostic} --presentation {scientific|eye|camera-raw|camera-rendered|cinema} --quality {preview|hq}
+- Public source interface: --source-model {canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|mri-eddy-thin-disk-v1|static-transfer-reference-v1|grmhd-hot-flow-diagnostic|grmhd-temperature-flow-diagnostic} --presentation {scientific|eye|camera-raw|camera-rendered|cinema} --quality {preview|hq}
 - Presentation-only validation: --compose-hdr-in <float4-linear32-file> --width <w> --height <h> --presentation {scientific|eye|camera-raw|camera-rendered|cinema}
 - Legacy/debug source families are hidden from the recommended surface. Use --science-regime <old-name> --experimental only when reproducing an old experiment.
 - Swift-only observer event: --observer-frame <legacy|static|zamo|circular-prograde|circular-retrograde|custom-boost> --observer-boost-base <static|zamo> --observer-beta-r <beta> --observer-beta-theta <beta> --observer-beta-phi <beta>
@@ -4200,8 +4231,8 @@ Routing rules:
 - Compose controls: --chunk --spectral-step --exposure --exposure-samples --dither --inner-edge-mult --look --presentation-mode/--presentation --camera-model --camera-profile --camera-profile-json --realism-profile --camera-psf-sigma --camera-read-noise --camera-shot-noise --camera-flare --camera-f-number --camera-iso --camera-shutter --photographic-calibration --camera-luminance-scale --motion-blur-samples --motion-blur-time-lapse --eye-photometric --eye-nd --eye-adaptation --eye-target-luminance --eye-white-multiple --camera-photon-noise --camera-photon-scale --camera-diffraction --camera-focus-depth --camera-dof-strength --camera-aperture-blades --camera-aperture-rotation --background --bg-stars --bg-star-density --bg-star-strength --bg-nebula-strength --realism-debug --compose-hdr-in
   - look options: balanced(default), realistic, interstellar, eht, thin-disk, agx/filmic, hdr, structure
   - presentation modes: --presentation-mode {legacy,scientific,eye,camera-raw,camera-rendered,cinema} (alias: --presentation)
-  - recommended source models: --source-model {canonical-visible-disk-v1,slim-disk-visible-v1,volumetric-visible-disk-v1,cinematic-physical-disk-v1,physics-constrained-cinematic-disk-v1,grmhd-surrogate-disk-v1,mri-shearing-box-disk-v1,thin-disk-visible-reference,static-transfer-reference-v1,grmhd-hot-flow-diagnostic,grmhd-temperature-flow-diagnostic}
-    canonical-visible-disk-v1 = physics-informed visible surrogate with a non-bolometric hot-skin/corona branch budget; slim-disk-visible-v1 = parametric slim-inspired surrogate, not a solved slim disk; volumetric-visible-disk-v1 = analytic LTE-gray participating-medium surrogate, not evolved MRI or slow light; mri-shearing-box-disk-v1 = axisymmetric local shearing-box statistics over an analytic thin-disk backbone, with no inferred global phase or morphology; thin-disk-visible-reference = analytic Kerr thin-disk reference with procedural/GRMHD texture disabled; static-transfer-reference-v1 = motionless Schwarzschild thin-disk transfer diagnostic with orbital/radial/turbulent source motion disabled; grmhd-hot-flow-diagnostic = GRMHD-native optically thin hot-flow structure diagnostic; grmhd-plasma-fluctuation-candidate = named alias for the optically thin GRMHD plasma fluctuation path, useful when cloud-like structure should come from synchrotron/hot-flow physics rather than procedural texture; grmhd-visible-disk-skin-candidate = visible photospheric disk body plus positive GRMHD hot-skin emissivity, for film-visible disk tests without camera tricks; thin-luminous-layer-candidate = GRMHD visible thermal RT constrained to a thin tau-surface photosphere using existing layer weights; grmhd-temperature-flow-diagnostic = code-unit 3D GRMHD thermal visible diagnostic, not calibrated absolute radiative transfer. Scientific/camera-raw are presentation labels and do not promote any surrogate or diagnostic source.
+  - recommended source models: --source-model {canonical-visible-disk-v1,slim-disk-visible-v1,volumetric-visible-disk-v1,cinematic-physical-disk-v1,physics-constrained-cinematic-disk-v1,grmhd-surrogate-disk-v1,mri-shearing-box-disk-v1,thin-disk-visible-reference,mri-eddy-thin-disk-v1,static-transfer-reference-v1,grmhd-hot-flow-diagnostic,grmhd-temperature-flow-diagnostic}
+    canonical-visible-disk-v1 = physics-informed visible surrogate with a non-bolometric hot-skin/corona branch budget; slim-disk-visible-v1 = parametric slim-inspired surrogate, not a solved slim disk; volumetric-visible-disk-v1 = analytic LTE-gray participating-medium surrogate, not evolved MRI or slow light; mri-shearing-box-disk-v1 = axisymmetric local shearing-box statistics over an analytic thin-disk backbone, with no inferred global phase or morphology; thin-disk-visible-reference = analytic Kerr thin-disk reference with procedural/GRMHD texture disabled; mri-eddy-thin-disk-v1 = the same NT backbone with a declared mean-flux-preserving log-normal MRI dissipation field (sheared finite-lifetime waves advected by Kerr Omega, retarded time) for rotation videos, not a simulation; static-transfer-reference-v1 = motionless Schwarzschild thin-disk transfer diagnostic with orbital/radial/turbulent source motion disabled; grmhd-hot-flow-diagnostic = GRMHD-native optically thin hot-flow structure diagnostic; grmhd-plasma-fluctuation-candidate = named alias for the optically thin GRMHD plasma fluctuation path, useful when cloud-like structure should come from synchrotron/hot-flow physics rather than procedural texture; grmhd-visible-disk-skin-candidate = visible photospheric disk body plus positive GRMHD hot-skin emissivity, for film-visible disk tests without camera tricks; thin-luminous-layer-candidate = GRMHD visible thermal RT constrained to a thin tau-surface photosphere using existing layer weights; grmhd-temperature-flow-diagnostic = code-unit 3D GRMHD thermal visible diagnostic, not calibrated absolute radiative transfer. Scientific/camera-raw are presentation labels and do not promote any surrogate or diagnostic source.
   - legacy science regimes: --science-regime <old-name> --experimental. Old names remain for reproduction but are not recommended final source models.
   - camera profiles: --camera-profile {ideal,scientific,cinema-digital,full-frame}
   - custom camera profile: --camera-profile-json path/to/profile.json
