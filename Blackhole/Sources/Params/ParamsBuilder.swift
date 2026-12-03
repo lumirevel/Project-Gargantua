@@ -110,6 +110,19 @@ enum ParamsBuilder {
             code: 2
         )
     }
+    // Production chart for Kerr razor-thin surface rays.  "ks" integrates
+    // primary rays in the horizon- and axis-regular outgoing Cartesian
+    // Kerr-Schild chart and maps only the disk event back to Boyer-Lindquist.
+    let kerrChartRaw = stringArg("--kerr-chart", default: "bl").lowercased()
+    let kerrChartMode: UInt32
+    switch kerrChartRaw {
+    case "bl", "boyer-lindquist", "legacy":
+        kerrChartMode = 0
+    case "ks", "kerr-schild", "cartesian-ks":
+        kerrChartMode = 1
+    default:
+        fail("--kerr-chart must be bl or ks", code: 2)
+    }
     ParamsBuilderDiagnostics.emitDeprecatedWarnings(kerrImpactScaleArg: kerrImpactScaleArg)
     let diskFlowTimeArg = doubleArg("--disk-time", default: 0.0)
     let diskOrbitalBoostArg = max(0.0, doubleArg("--disk-orbital-boost", default: 1.0))
@@ -1006,6 +1019,27 @@ enum ParamsBuilder {
         }
     }
 
+    if kerrChartMode == 1 {
+        if ksPrimaryCandidateEnabled {
+            fail(
+                "--kerr-chart ks and --geodesic-integrator cartesian-ks-candidate "
+                + "are separate lanes; choose one",
+                code: 2
+            )
+        }
+        if metricName != "kerr" {
+            fail("--kerr-chart ks requires --metric kerr", code: 2)
+        }
+        if diskPhysicsModeID != 0 || diskVolumeEnabled ||
+            diskSpectralVolumeEnabled {
+            fail(
+                "--kerr-chart ks currently supports only the razor-thin "
+                + "surface source (disk physics mode 0, no volume transport)",
+                code: 2
+            )
+        }
+    }
+
     // KS-GEO-PROD-CAND-1 is intentionally narrower than a source render.  It
     // exercises the actual per-pixel renderer dispatch, observer launch, DP5
     // integration and horizon/escape ledger in the past-horizon-regular
@@ -1147,6 +1181,7 @@ enum ParamsBuilder {
         config.metricArg = metricArg
         config.geodesicIntegratorName = geodesicIntegratorName
         config.ksPrimaryCandidateEnabled = ksPrimaryCandidateEnabled
+        config.kerrChartMode = kerrChartMode
         config.spectralEncoding = spectralEncoding
         config.spectralEncodingID = spectralEncodingID
         config.diskPhysicsModeID = diskPhysicsModeID

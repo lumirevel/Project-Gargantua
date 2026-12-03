@@ -3303,38 +3303,24 @@ static inline bool trace_commit_kerr_surface_hit_thick(constant Params& P,
                                               true, true, surfaceRootUnresolved, info);
 }
 
-static inline bool trace_commit_kerr_surface_hit_impl(constant Params& P,
-                                                      float3 world0,
-                                                      float3 worldPos,
-                                                      float3 dir,
-                                                      thread const KerrState& prevState,
-                                                      thread const KerrState& state,
-                                                      float hUsed,
-                                                      float a,
-                                                      KerrRayConstants rayConstants,
-                                                      float massLen,
-                                                      float diskInner,
-                                                      float diskInnerM,
-                                                      float diskEmitMin,
-                                                      texture2d<float, access::sample> diskAtlasTex,
-                                                      bool allowAtlasOverrides,
-                                                      bool allowPlunge,
-                                                      thread bool& surfaceRootUnresolved,
-                                                      thread CollisionInfo& info)
+// Shared tail of every refined Kerr razor-thin event: fluid kinematics,
+// redshift, Page--Thorne source temperature, limb angle and record store.
+// The Boyer--Lindquist surface tracer and the Cartesian Kerr--Schild tracer
+// (kerrChartMode == 1) both commit through this one function, so the two
+// charts cannot drift apart in their emission physics.
+static inline bool trace_commit_kerr_refined_surface_hit(constant Params& P,
+                                                         thread const KerrSurfaceHitState& hitState,
+                                                         float3 dir,
+                                                         float a,
+                                                         KerrRayConstants rayConstants,
+                                                         float massLen,
+                                                         float diskInner,
+                                                         float diskInnerM,
+                                                         texture2d<float, access::sample> diskAtlasTex,
+                                                         bool allowAtlasOverrides,
+                                                         bool allowPlunge,
+                                                         thread CollisionInfo& info)
 {
-    surfaceRootUnresolved = false;
-    KerrSurfaceHitState hitState = trace_refine_kerr_surface_hit_state(world0, worldPos,
-                                                                       prevState, state, hUsed,
-                                                                       a, rayConstants, massLen, diskEmitMin,
-                                                                       P.kerrTol, P);
-    if (!hitState.valid) {
-        if (FC_PHYSICS_MODE == 0u && hitState.rootAttempted &&
-            hitState.rootUnresolved) {
-            surfaceRootUnresolved = true;
-        }
-        return false;
-    }
-
     KerrSurfacePrepared prepared = trace_prepare_kerr_surface(
         hitState, dir, P, diskAtlasTex, allowAtlasOverrides
     );
@@ -3400,6 +3386,44 @@ static inline bool trace_commit_kerr_surface_hit_impl(constant Params& P,
         info.v_disk.w = muRoundoffCorrection;
     }
     return true;
+}
+
+static inline bool trace_commit_kerr_surface_hit_impl(constant Params& P,
+                                                      float3 world0,
+                                                      float3 worldPos,
+                                                      float3 dir,
+                                                      thread const KerrState& prevState,
+                                                      thread const KerrState& state,
+                                                      float hUsed,
+                                                      float a,
+                                                      KerrRayConstants rayConstants,
+                                                      float massLen,
+                                                      float diskInner,
+                                                      float diskInnerM,
+                                                      float diskEmitMin,
+                                                      texture2d<float, access::sample> diskAtlasTex,
+                                                      bool allowAtlasOverrides,
+                                                      bool allowPlunge,
+                                                      thread bool& surfaceRootUnresolved,
+                                                      thread CollisionInfo& info)
+{
+    surfaceRootUnresolved = false;
+    KerrSurfaceHitState hitState = trace_refine_kerr_surface_hit_state(world0, worldPos,
+                                                                       prevState, state, hUsed,
+                                                                       a, rayConstants, massLen, diskEmitMin,
+                                                                       P.kerrTol, P);
+    if (!hitState.valid) {
+        if (FC_PHYSICS_MODE == 0u && hitState.rootAttempted &&
+            hitState.rootUnresolved) {
+            surfaceRootUnresolved = true;
+        }
+        return false;
+    }
+
+    return trace_commit_kerr_refined_surface_hit(P, hitState, dir, a, rayConstants,
+                                                 massLen, diskInner, diskInnerM,
+                                                 diskAtlasTex, allowAtlasOverrides,
+                                                 allowPlunge, info);
 }
 
 static inline bool trace_commit_kerr_surface_hit(constant Params& P,
@@ -4940,12 +4964,28 @@ static inline bool trace_kerr_surface_thick_ray(constant Params& P,
     return false;
 }
 
+static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
+                                                     ObserverStateV1 O,
+                                                     float3 dir,
+                                                     texture2d<float, access::sample> diskAtlasTex,
+                                                     thread CollisionInfo& info);
+
 static inline bool trace_kerr_surface_ray(constant Params& P,
                                           ObserverStateV1 O,
                                           float3 dir,
                                           texture2d<float, access::sample> diskAtlasTex,
                                           thread CollisionInfo& info)
 {
+    if (P.kerrChartMode == 1u) {
+        // The Kerr-Schild chart currently owns only the razor-thin surface
+        // source.  Any other source must fail closed instead of silently
+        // falling back to Boyer-Lindquist.
+        if (FC_PHYSICS_MODE != 0u) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            return false;
+        }
+        return trace_kerr_ks_thin_surface_ray_v1(P, O, dir, diskAtlasTex, info);
+    }
     if (FC_PHYSICS_MODE == 1u) {
         return trace_kerr_surface_thick_ray(P, O, dir, diskAtlasTex, info);
     }
@@ -9600,6 +9640,758 @@ static inline bool trace_ks_cartesian_primary_candidate_v1(
     if (info.terminalStatus == RayTerminalStatusHorizonCapture ||
         info.terminalStatus == RayTerminalStatusOuterEscape) {
         info.noise = max(maxNormalizedPPhiDrift, maxNormalizedPTDrift);
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// GEO-KS production razor-thin surface (Params.kerrChartMode == 1).
+//
+// Primary rays are integrated in the horizon-regular outgoing Cartesian
+// Kerr--Schild chart of the validated source-free candidate above: the same
+// observer launch, unprojected DP5(4) controller, H / p_T / p_phi / Killing-
+// tensor caps and horizon/escape event certificate.  The chart has no
+// coordinate singularity on the polar axis, so the Boyer--Lindquist pole
+// failures (theta clamp, flyby rescue) do not arise.
+//
+// The razor-thin disk is the KS plane z = 0, on which the Kerr radius is
+// r^2 = x^2 + y^2 - a^2.  Every simple root of the represented cubic-Hermite
+// z(s) in (0,1] is enumerated over its monotone pieces, then confirmed and
+// refined only with fresh fractional DP5 states from the untouched parent
+// (never by interpolation).  A piece whose surrogate and direct signs
+// disagree, or a direct state that violates a conservation cap, leaves the
+// segment unresolved: the parent is retried at half step and the ray fails
+// closed at h_min.  Off-support crossings pass through.  As for the candidate,
+// this certifies the represented step, not the continuum geodesic.
+//
+// At the event the state is mapped to Boyer--Lindquist, which is regular on
+// the equatorial plane, and committed through
+// trace_commit_kerr_refined_surface_hit, the same function the BL tracer
+// uses.  The conserved constants map as q_t = -p_T' (T' = -t + T_s(r)) and
+// q_phi = x p_y - y p_x, both normalized by q.u_obs = 1 at launch.
+//
+// Scope: FC_PHYSICS_MODE == 0 only (the dispatcher fails closed otherwise).
+// Kerr a = 0 is routed through the Schwarzschild planar tracer upstream.
+// ---------------------------------------------------------------------------
+
+struct KerrKSInvariantGateV1 {
+    float absoluteTolerance;
+    float relativeTolerance;
+    float hamiltonianCap;
+    float initialPT;
+    float initialPPhi;
+    float momentumScale;
+    float killingCap;
+    float initialKillingTensor;
+    float killingTensorScale;
+    float killingTensorCap;
+};
+
+struct KerrKSPlaneRootsV1 {
+    uint count;
+    float3 s;
+    float3 lo;
+    float3 hi;
+};
+
+struct KerrKSPlaneEventV1 {
+    uint found;
+    float fraction;
+    KerrKSCartState state;
+    float maxTrialError;
+    float maxNormalizedHamiltonian;
+    float maxNormalizedPTDrift;
+    float maxNormalizedPPhiDrift;
+    float maxNormalizedKillingTensorDrift;
+};
+
+// Inverse of the launch map T' = -t + T_s(r), phi' = phi - Phi_s(r) used by
+// ks_primary_candidate_observer_from_bl_v1.  Returns absolute BL t.
+static inline bool trace_kerr_ks_bl_state_v1(KerrKSCartState state,
+                                             float a,
+                                             float integrationSpin,
+                                             float mass,
+                                             thread KerrState& bl)
+{
+    KerrKSChartDifferential zeroDifferential;
+    zeroDifferential.dX = float4(0.0);
+    KerrKSSphericalState spherical;
+    KerrKSChartDifferential sphericalDifferential;
+    KerrKSSpatialChart chart;
+    if (!kerr_ks_cartesian_to_spherical(
+            state, zeroDifferential, integrationSpin, mass,
+            spherical, sphericalDifferential, chart)) {
+        return false;
+    }
+    KerrKSBLShift shift;
+    if (!kerr_ks_bl_shift(spherical.X.y, a, mass, shift)) return false;
+    bl.t = shift.timeShift - spherical.X.x;
+    bl.r = spherical.X.y;
+    bl.theta = spherical.X.z;
+    bl.phi = spherical.X.w + shift.phiShift;
+    // p_r(BL) = p_r' + T_s'(r) p_T' - Phi_s'(r) p_phi'; p_theta is unchanged.
+    bl.pr = spherical.P.y
+          + shift.timeRadialDerivative * spherical.P.x
+          - shift.phiRadialDerivative * spherical.P.w;
+    bl.ptheta = spherical.P.z;
+    return trace_kerr_state_finite(bl);
+}
+
+static inline float trace_kerr_ks_hermite_value_v1(float4 c, float s) {
+    return fma(fma(fma(c.w, s, c.z), s, c.y), s, c.x);
+}
+
+// Simple roots in (0,1] of the represented cubic Hermite
+// z(s) = h00 z0 + h10 m0 + h01 z1 + h11 m1, ascending, each with the monotone
+// piece that brackets it.  A root at s = 0 belongs to the previous segment; a
+// zero critical value is a tangency (grazing ray), not a crossing.
+static inline KerrKSPlaneRootsV1 trace_kerr_ks_plane_roots_v1(float z0,
+                                                              float z1,
+                                                              float m0,
+                                                              float m1)
+{
+    KerrKSPlaneRootsV1 out;
+    out.count = 0u;
+    out.s = float3(0.0);
+    out.lo = float3(0.0);
+    out.hi = float3(0.0);
+    float4 c = float4(
+        z0,
+        m0,
+        -3.0 * z0 - 2.0 * m0 + 3.0 * z1 - m1,
+        2.0 * z0 + m0 - 2.0 * z1 + m1
+    );
+    if (!all(isfinite(c))) return out;
+
+    float4 splits = float4(0.0, 1.0, 1.0, 1.0);
+    uint splitCount = 1u;
+    float qa = 3.0 * c.w;
+    float qb = 2.0 * c.z;
+    float qc = c.y;
+    float2 critical = float2(2.0);
+    uint criticalCount = 0u;
+    float coefficientScale = abs(qa) + abs(qb) + abs(qc);
+    if (abs(qa) > 1.0e-7 * coefficientScale) {
+        float discriminant = qb * qb - 4.0 * qa * qc;
+        if (discriminant > 0.0) {
+            float q = -0.5 * (qb + copysign(sqrt(discriminant), qb));
+            float r1 = q / qa;
+            float r2 = (q != 0.0) ? qc / q : r1;
+            critical = float2(min(r1, r2), max(r1, r2));
+            criticalCount = 2u;
+        } else if (discriminant == 0.0) {
+            critical.x = -qb / (2.0 * qa);
+            criticalCount = 1u;
+        }
+    } else if (qb != 0.0) {
+        critical.x = -qc / qb;
+        criticalCount = 1u;
+    }
+    for (uint i = 0u; i < criticalCount; ++i) {
+        float s = critical[i];
+        if (isfinite(s) && s > splits[splitCount - 1u] && s < 1.0) {
+            splits[splitCount] = s;
+            splitCount += 1u;
+        }
+    }
+    splits[splitCount] = 1.0;
+    splitCount += 1u;
+
+    for (uint i = 0u; i + 1u < splitCount && out.count < 3u; ++i) {
+        float lo = splits[i];
+        float hi = splits[i + 1u];
+        float flo = trace_kerr_ks_hermite_value_v1(c, lo);
+        float fhi = trace_kerr_ks_hermite_value_v1(c, hi);
+        if (flo == 0.0 || !isfinite(flo) || !isfinite(fhi)) continue;
+        if (fhi != 0.0 && ((flo < 0.0) == (fhi < 0.0))) continue;
+        float left = lo;
+        float right = hi;
+        float fLeft = flo;
+        for (uint it = 0u; it < 40u; ++it) {
+            float mid = 0.5 * (left + right);
+            float fMid = trace_kerr_ks_hermite_value_v1(c, mid);
+            if (fMid == 0.0) {
+                left = mid;
+                right = mid;
+                break;
+            }
+            if ((fMid < 0.0) == (fLeft < 0.0)) {
+                left = mid;
+                fLeft = fMid;
+            } else {
+                right = mid;
+            }
+        }
+        out.s[out.count] = 0.5 * (left + right);
+        out.lo[out.count] = lo;
+        out.hi[out.count] = hi;
+        out.count += 1u;
+    }
+    return out;
+}
+
+static inline bool trace_kerr_ks_direct_state_v1(KerrKSCartState parent,
+                                                 float parentStep,
+                                                 float fraction,
+                                                 float integrationSpin,
+                                                 float mass,
+                                                 KerrKSInvariantGateV1 gate,
+                                                 thread KerrKSCartState& out,
+                                                 thread KerrKSPlaneEventV1& telemetry)
+{
+    float trialError = 0.0;
+    float normalizedHamiltonian = 0.0;
+    float normalizedPT = 0.0;
+    float normalizedPPhi = 0.0;
+    float normalizedKillingTensor = 0.0;
+    if (!kerr_ks_cartesian_direct_fractional_dp5(
+            parent, parentStep, fraction, integrationSpin, mass,
+            gate.absoluteTolerance, gate.absoluteTolerance,
+            gate.relativeTolerance, gate.hamiltonianCap,
+            gate.initialPT, gate.initialPPhi, gate.momentumScale,
+            gate.killingCap, gate.initialKillingTensor,
+            gate.killingTensorScale, gate.killingTensorCap,
+            out, trialError, normalizedHamiltonian, normalizedPT,
+            normalizedPPhi, normalizedKillingTensor)) {
+        return false;
+    }
+    telemetry.maxTrialError = max(telemetry.maxTrialError, trialError);
+    telemetry.maxNormalizedHamiltonian =
+        max(telemetry.maxNormalizedHamiltonian, normalizedHamiltonian);
+    telemetry.maxNormalizedPTDrift =
+        max(telemetry.maxNormalizedPTDrift, normalizedPT);
+    telemetry.maxNormalizedPPhiDrift =
+        max(telemetry.maxNormalizedPPhiDrift, normalizedPPhi);
+    telemetry.maxNormalizedKillingTensorDrift =
+        max(telemetry.maxNormalizedKillingTensorDrift, normalizedKillingTensor);
+    return true;
+}
+
+// First in-support crossing of the plane z = 0 with fraction <= maxFraction.
+// Returns false only when the segment is unresolved (caller retries at half
+// step).  On success, event.found says whether a disk event exists.
+static inline bool trace_kerr_ks_disk_event_v1(KerrKSCartState parent,
+                                               KerrKSCartState endpoint,
+                                               float parentStep,
+                                               float3 hermiteDerivative0,
+                                               float3 hermiteDerivative1,
+                                               float maxFraction,
+                                               float integrationSpin,
+                                               float mass,
+                                               KerrKSInvariantGateV1 gate,
+                                               float rEmitMinM,
+                                               float rOuterM,
+                                               thread KerrKSPlaneEventV1& event)
+{
+    event.found = 0u;
+    event.fraction = -1.0;
+    event.state = parent;
+    KerrKSPlaneRootsV1 roots = trace_kerr_ks_plane_roots_v1(
+        parent.X.w, endpoint.X.w, hermiteDerivative0.z, hermiteDerivative1.z
+    );
+    for (uint i = 0u; i < roots.count; ++i) {
+        if (roots.s[i] > maxFraction) break;
+        float lo = roots.lo[i];
+        float hi = roots.hi[i];
+        KerrKSCartState leftState = parent;
+        KerrKSCartState rightState = endpoint;
+        if (lo > 0.0 && !trace_kerr_ks_direct_state_v1(
+                parent, parentStep, lo, integrationSpin, mass, gate,
+                leftState, event)) {
+            return false;
+        }
+        if (hi < 1.0 && !trace_kerr_ks_direct_state_v1(
+                parent, parentStep, hi, integrationSpin, mass, gate,
+                rightState, event)) {
+            return false;
+        }
+        float fLeft = leftState.X.w;
+        float fRight = rightState.X.w;
+        if (!isfinite(fLeft) || !isfinite(fRight) || fLeft == 0.0 ||
+            (fRight != 0.0 && ((fLeft < 0.0) == (fRight < 0.0)))) {
+            // The represented surrogate and the direct DP5 states disagree.
+            return false;
+        }
+        float left = lo;
+        float right = hi;
+        float fLeftScaled = fLeft;
+        float fRightScaled = fRight;
+        KerrKSCartState root = rightState;
+        float rootFraction = hi;
+        bool converged = (fRight == 0.0);
+        int lastSide = 0;
+        for (uint it = 0u; it < 48u && !converged; ++it) {
+            float denominator = fLeftScaled - fRightScaled;
+            float trialFraction = (denominator != 0.0)
+                ? (fLeftScaled * right - fRightScaled * left) / denominator
+                : 0.5 * (left + right);
+            if (!(trialFraction > left && trialFraction < right)) {
+                trialFraction = 0.5 * (left + right);
+            }
+            KerrKSCartState middle;
+            if (!trace_kerr_ks_direct_state_v1(
+                    parent, parentStep, trialFraction, integrationSpin, mass,
+                    gate, middle, event)) {
+                return false;
+            }
+            float fMiddle = middle.X.w;
+            if (!isfinite(fMiddle)) return false;
+            root = middle;
+            rootFraction = trialFraction;
+            float zScale = max(1.0, length(middle.X.yzw));
+            if (abs(fMiddle) <= 2.0e-6 * zScale ||
+                (right - left) <= 1.0e-6) {
+                converged = true;
+                break;
+            }
+            // Illinois modification keeps regula falsi from stalling.
+            if ((fMiddle < 0.0) == (fLeft < 0.0)) {
+                left = trialFraction;
+                fLeftScaled = fMiddle;
+                if (lastSide == -1) fRightScaled *= 0.5;
+                lastSide = -1;
+            } else {
+                right = trialFraction;
+                fRightScaled = fMiddle;
+                if (lastSide == 1) fLeftScaled *= 0.5;
+                lastSide = 1;
+            }
+        }
+        if (!converged) return false;
+        KerrKSCartGeometry rootGeometry;
+        if (!kerr_ks_cartesian_geometry(
+                root.X.yzw, integrationSpin, mass, rootGeometry)) {
+            return false;
+        }
+        float rootRadius = rootGeometry.r;
+        if (!isfinite(rootRadius)) return false;
+        if (!(rootRadius > rEmitMinM && rootRadius < rOuterM)) {
+            continue;   // off-support plane crossing: the ray passes through
+        }
+        event.found = 1u;
+        event.fraction = rootFraction;
+        event.state = root;
+        return true;
+    }
+    return true;
+}
+
+static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
+                                                     ObserverStateV1 O,
+                                                     float3 dir,
+                                                     texture2d<float, access::sample> diskAtlasTex,
+                                                     thread CollisionInfo& info)
+{
+    const float mass = 1.0;
+    float a = P.spin;
+    float integrationSpin = -a;
+    float massLen = 0.5 * P.rs;
+    float diskInner = disk_inner_radius_m(P);
+    float diskInnerM = diskInner / max(massLen, 1e-12);
+    float rEmitMinM = disk_emit_min_radius_m(P) / max(massLen, 1e-12);
+    float rOuterM = P.re / max(massLen, 1e-12);
+
+    KSPrimaryCandidateObserverV1 observer;
+    KerrKSCartMetric observerMetric;
+    if (!ks_primary_candidate_observer_from_bl_v1(
+            O, a, mass, observer, observerMetric)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 2.0;
+        return false;
+    }
+    float3 nLocal = normalize(float3(
+        dot(dir, P.planeX), dot(dir, P.planeY), dot(dir, P.z)
+    ));
+    if (!all(isfinite(nLocal))) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 3.0;
+        return false;
+    }
+    float4 q = -observer.u +
+        nLocal.x * observer.right +
+        nLocal.y * observer.up +
+        nLocal.z * observer.back;
+    float4 p = ks_primary_candidate_lower_v1(observerMetric, q);
+    float qObserver = dot(p, observer.u);
+    float qNull = dot(p, q);
+    float launchScale = max(dot(abs(p), abs(q)), FLT_MIN);
+    constexpr float launchTolerance = 2.0e-4;
+    if (!all(isfinite(q)) || !all(isfinite(p)) ||
+        !(qObserver > 0.0) ||
+        abs(qObserver - 1.0) >
+            launchTolerance * max(abs(qObserver), 1.0) ||
+        abs(qNull) > launchTolerance * launchScale) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 4.0;
+        return false;
+    }
+
+    KerrKSCartState state = kerr_ks_cart_state(observer.event, p);
+    KerrKSCartGeometry initialGeometry;
+    if (!kerr_ks_cartesian_geometry(
+            state.X.yzw, integrationSpin, mass, initialGeometry)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 5.0;
+        return false;
+    }
+    float initialTwoH =
+        kerr_ks_cartesian_two_hamiltonian(state, initialGeometry);
+    float initialScale =
+        kerr_ks_cartesian_hamiltonian_scale(state, initialGeometry);
+    KerrKSInvariantGateV1 gate;
+    gate.initialPT = state.P.x;
+    gate.initialPPhi = kerr_ks_cartesian_p_phi(state);
+    if (!kerr_ks_cartesian_killing_tensor_k_v1(
+            state, integrationSpin, mass, gate.initialKillingTensor,
+            gate.killingTensorScale)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 6.0;
+        return false;
+    }
+    gate.momentumScale = max(
+        max(length(state.P), abs(gate.initialPPhi)), FLT_MIN
+    );
+    // The unprojected KS integrator is run at the candidate's validated
+    // 1e-6 relative tolerance regardless of --kerr-tol: the 2e-4 conservation
+    // caps are fail-closed gates, and at 1e-5 the accumulated |2H| drift of
+    // long photon-sphere orbits reaches them.
+    gate.relativeTolerance = 1.0e-6;
+    gate.absoluteTolerance = max(1.0e-7, 0.1 * gate.relativeTolerance);
+    gate.hamiltonianCap = min(
+        2.0e-3, max(2.0e-4, 16.0 * gate.relativeTolerance)
+    );
+    gate.killingCap = gate.hamiltonianCap;
+    gate.killingTensorCap = gate.hamiltonianCap;
+    if (!(initialScale > 0.0) || !isfinite(initialTwoH) ||
+        abs(initialTwoH) / initialScale > gate.hamiltonianCap) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 6.0;
+        return false;
+    }
+    // Conserved BL constants of the backward tangent, q.u_obs = 1.
+    KerrRayConstants rayConstants = {
+        -gate.initialPT, gate.initialPPhi, 1.0, 1.0
+    };
+
+    float horizonRadicand = kerr_compensated_product_sum(
+        mass, mass, -a, a
+    );
+    float escapeRadiusMeters = trace_outer_escape_radius_for_observer_m(
+        P, O.eventBL.y * massLen
+    );
+    float escapeRadius = escapeRadiusMeters / max(massLen, 1.0e-12);
+    float horizonRadius = mass + sqrt(horizonRadicand);
+    constexpr float eventRadiusTolerance = 2.0e-5;
+    if (!(horizonRadicand > 0.0) ||
+        !(initialGeometry.r > horizonRadius + eventRadiusTolerance) ||
+        !(escapeRadius > initialGeometry.r + eventRadiusTolerance) ||
+        !isfinite(escapeRadius)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 7.0;
+        return false;
+    }
+
+    float h = max(P.h, 1.0e-6);
+    float hMin = max(min(P.h * 0.0001, 1.0e-5), 1.0e-7);
+    float hMax = max(P.h * 8.0, hMin);
+    int stepMultiplier = max(P.kerrSubsteps, 1);
+    int targetSteps = min(P.maxSteps * stepMultiplier, 40000);
+    int accepted = 0;
+    int rejected = 0;
+    int attempts = 0;
+    int attemptBudget = max(targetSteps * 12, 1);
+    float affine = 0.0;
+    float lastAttemptedH = h;
+    float maxEmbeddedError = 0.0;
+    float maxNormalizedHamiltonian = abs(initialTwoH) / initialScale;
+    bool allowAtlasOverrides =
+        (FC_PHYSICS_MODE != 2u) &&
+        (FC_PHYSICS_MODE != 0u || P.diskAtlasMode != 0u);
+    bool allowPlunge = FC_PHYSICS_MODE != 0u;
+    info.terminalStatus = RayTerminalStatusStepLimit;
+
+    while (accepted < targetSteps && attempts < attemptBudget) {
+        attempts += 1;
+        KerrKSCartDP5Trial trial;
+        bool trialValid = kerr_ks_cartesian_dp5_trial(
+            state, h, integrationSpin, mass,
+            gate.absoluteTolerance, gate.absoluteTolerance,
+            gate.relativeTolerance, trial
+        );
+        KerrKSCartAdaptiveDecision decision;
+        if (!kerr_ks_cartesian_adaptive_decision(
+                trialValid, trialValid ? trial.errorNorm : 0.0,
+                h, hMin, hMax, decision)) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            info.noise = 8.0;
+            break;
+        }
+        lastAttemptedH = h;
+        if (decision.accepted == 0u) {
+            rejected += 1;
+            float previousH = h;
+            h = decision.nextStep;
+            if (abs(previousH) <= hMin * 1.0001 &&
+                abs(h) <= hMin * 1.0001) {
+                info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
+                info.noise = 8.0;
+                break;
+            }
+            continue;
+        }
+
+        KerrKSCartState parent = state;
+        float parentStep = h;
+
+        KerrKSCartGeometry trialGeometry;
+        if (!kerr_ks_cartesian_geometry(
+                trial.state5.X.yzw, integrationSpin, mass, trialGeometry)) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            info.noise = 9.0;
+            break;
+        }
+        float trialTwoH =
+            kerr_ks_cartesian_two_hamiltonian(trial.state5, trialGeometry);
+        float trialScale =
+            kerr_ks_cartesian_hamiltonian_scale(trial.state5, trialGeometry);
+        float normalizedHamiltonian = abs(trialTwoH) / trialScale;
+        float normalizedPTDrift =
+            abs(trial.state5.P.x - gate.initialPT) / gate.momentumScale;
+        float normalizedPPhiDrift =
+            abs(kerr_ks_cartesian_p_phi(trial.state5) - gate.initialPPhi) /
+            gate.momentumScale;
+        float trialKillingTensor = 0.0;
+        float trialKillingTensorScale = 0.0;
+        bool trialKillingTensorValid =
+            kerr_ks_cartesian_killing_tensor_k_v1(
+                trial.state5, integrationSpin, mass,
+                trialKillingTensor, trialKillingTensorScale
+            );
+        float normalizedKillingTensorDrift = trialKillingTensorValid
+            ? abs(trialKillingTensor - gate.initialKillingTensor) /
+                gate.killingTensorScale
+            : 3.402823466e38;
+        if (!(trialScale > 0.0) || !isfinite(normalizedHamiltonian) ||
+            !isfinite(normalizedPTDrift) ||
+            !isfinite(normalizedPPhiDrift) ||
+            !isfinite(normalizedKillingTensorDrift)) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            info.noise = 10.0;
+            break;
+        }
+        if (normalizedHamiltonian > gate.hamiltonianCap ||
+            normalizedPTDrift > gate.killingCap ||
+            normalizedPPhiDrift > gate.killingCap ||
+            normalizedKillingTensorDrift > gate.killingTensorCap) {
+            rejected += 1;
+            float previousH = h;
+            h = copysign(max(0.5 * abs(h), hMin), h);
+            if (abs(previousH) <= hMin * 1.0001 &&
+                abs(h) <= hMin * 1.0001) {
+                info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
+                info.noise = 10.0;
+                break;
+            }
+            continue;
+        }
+
+        KerrKSCartRHS parentRHS;
+        KerrKSCartRHS endpointRHS;
+        KSPrimaryEventCertificateV1 eventCertificate;
+        uint eventCertificatePath = KSPrimaryEventCertificatePathNoneV1;
+        constexpr uint eventCertificateTargetDepth = 20u;
+        bool endpointRHSValid =
+            kerr_ks_cartesian_dp5_stage_rhs(
+                parent, integrationSpin, mass, parentRHS) &&
+            kerr_ks_cartesian_dp5_stage_rhs(
+                trial.state5, integrationSpin, mass, endpointRHS);
+        float3 hermiteDerivative0 = endpointRHSValid
+            ? parentStep * parentRHS.dX.yzw : float3(0.0);
+        float3 hermiteDerivative1 = endpointRHSValid
+            ? parentStep * endpointRHS.dX.yzw : float3(0.0);
+        bool eventCertificateCallValid =
+            endpointRHSValid &&
+            ks_primary_certify_events_v1(
+                parent.X.yzw, trial.state5.X.yzw,
+                hermiteDerivative0, hermiteDerivative1,
+                integrationSpin, horizonRadius, escapeRadius,
+                eventCertificateTargetDepth, eventCertificate,
+                eventCertificatePath
+            );
+        bool eventCertificateResolved =
+            eventCertificateCallValid &&
+            (eventCertificate.status == KSPrimaryEventCertNoneV1 ||
+             (eventCertificate.status == KSPrimaryEventCertEventV1 &&
+              eventCertificate.valid != 0u &&
+              (eventCertificate.eventKind == KSPrimaryEventKindHorizonV1 ||
+               eventCertificate.eventKind == KSPrimaryEventKindEscapeV1)));
+
+        KerrKSCartEventCandidate terminalCandidate;
+        ks_primary_candidate_empty_event_v1(parent, terminalCandidate);
+        uint terminalKind = 0u;
+        bool directEventResolved = true;
+        if (eventCertificateResolved &&
+            eventCertificate.status == KSPrimaryEventCertEventV1) {
+            directEventResolved =
+                ks_primary_candidate_direct_certified_event_v1(
+                    parent, parentStep, integrationSpin, mass,
+                    eventCertificate, horizonRadius, escapeRadius,
+                    eventRadiusTolerance, gate.absoluteTolerance,
+                    gate.relativeTolerance, gate.hamiltonianCap,
+                    gate.initialPT, gate.initialPPhi, gate.momentumScale,
+                    gate.killingCap, gate.initialKillingTensor,
+                    gate.killingTensorScale, gate.killingTensorCap,
+                    terminalCandidate
+                );
+            terminalKind = eventCertificate.eventKind;
+        }
+
+        KerrKSPlaneEventV1 diskEvent;
+        diskEvent.found = 0u;
+        diskEvent.fraction = -1.0;
+        diskEvent.state = parent;
+        diskEvent.maxTrialError = 0.0;
+        diskEvent.maxNormalizedHamiltonian = 0.0;
+        diskEvent.maxNormalizedPTDrift = 0.0;
+        diskEvent.maxNormalizedPPhiDrift = 0.0;
+        diskEvent.maxNormalizedKillingTensorDrift = 0.0;
+        bool diskResolved = true;
+        if (eventCertificateResolved && directEventResolved) {
+            float maxFraction = (terminalCandidate.found != 0u)
+                ? terminalCandidate.fraction : 1.0;
+            diskResolved = trace_kerr_ks_disk_event_v1(
+                parent, trial.state5, parentStep,
+                hermiteDerivative0, hermiteDerivative1, maxFraction,
+                integrationSpin, mass, gate, rEmitMinM, rOuterM, diskEvent
+            );
+        }
+        if (!eventCertificateResolved || !directEventResolved ||
+            !diskResolved) {
+            rejected += 1;
+            float previousH = h;
+            h = copysign(max(0.5 * abs(h), hMin), h);
+            if (abs(previousH) <= hMin * 1.0001 &&
+                abs(h) <= hMin * 1.0001) {
+                info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
+                // 11 = Hermite segment not certified; 17 = direct terminal
+                // bracket failed; 18 = disk-plane root unresolved.
+                info.noise = !eventCertificateResolved ? 11.0
+                    : (!directEventResolved ? 17.0 : 18.0);
+                break;
+            }
+            continue;
+        }
+
+        accepted += 1;
+        maxEmbeddedError = max(maxEmbeddedError, max(
+            trial.errorNorm,
+            max(terminalCandidate.maxTrialError, diskEvent.maxTrialError)));
+        maxNormalizedHamiltonian = max(maxNormalizedHamiltonian, max(
+            normalizedHamiltonian,
+            max(terminalCandidate.maxNormalizedHamiltonian,
+                diskEvent.maxNormalizedHamiltonian)));
+
+        if (diskEvent.found != 0u) {
+            KerrState blHit;
+            if (!trace_kerr_ks_bl_state_v1(
+                    diskEvent.state, a, integrationSpin, mass, blHit)) {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+                info.noise = 19.0;
+                break;
+            }
+            KerrSurfaceHitState hitState;
+            hitState.valid = true;
+            hitState.rootAttempted = true;
+            hitState.rootUnresolved = false;
+            hitState.hitState = blHit;
+            hitState.hitState.t = blHit.t - O.eventBL.x;
+            hitState.hitState.phi = fmod(blHit.phi, 2.0 * M_PI);
+            if (hitState.hitState.phi < 0.0) {
+                hitState.hitState.phi += 2.0 * M_PI;
+            }
+            hitState.r_M = blHit.r;
+            hitState.dxy = blHit.r * massLen;
+            hitState.hitPos = conv(
+                hitState.dxy, blHit.theta, hitState.hitState.phi
+            );
+            KerrState blParent;
+            hitState.segEnd = hitState.hitPos;
+            hitState.segStart = trace_kerr_ks_bl_state_v1(
+                    parent, a, integrationSpin, mass, blParent)
+                ? conv(blParent.r * massLen, blParent.theta, blParent.phi)
+                : hitState.hitPos - dir;
+            hitState.phiHit = atan2(hitState.hitPos.y, hitState.hitPos.x);
+            affine += parentStep * diskEvent.fraction;
+            if (trace_commit_kerr_refined_surface_hit(
+                    P, hitState, dir, a, rayConstants, massLen,
+                    diskInner, diskInnerM, diskAtlasTex,
+                    allowAtlasOverrides, allowPlunge, info)) {
+                return true;
+            }
+            if (info.terminalStatus != RayTerminalStatusInvalidState) {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+            }
+            info.noise = 20.0;
+            break;
+        }
+
+        if (terminalCandidate.found != 0u) {
+            state = terminalCandidate.state;
+            affine += parentStep * terminalCandidate.fraction;
+            if (terminalKind == KSPrimaryEventKindHorizonV1) {
+                info.terminalStatus = RayTerminalStatusHorizonCapture;
+            } else if (terminalKind == KSPrimaryEventKindEscapeV1 &&
+                       state.P.x < 0.0) {
+                info.terminalStatus = RayTerminalStatusOuterEscape;
+            } else {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+                info.noise = 13.0;
+            }
+            h = decision.nextStep;
+            break;
+        }
+
+        state = trial.state5;
+        affine += parentStep;
+        h = decision.nextStep;
+    }
+
+    if (info.terminalStatus == RayTerminalStatusStepLimit &&
+        attempts >= attemptBudget && accepted < targetSteps) {
+        info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
+        info.noise = 15.0;
+    }
+
+    // Miss telemetry in the legacy Kerr terminal layout (BL r, theta,
+    // {last h, max embedded error, max normalized |2H|, rejected},
+    // q_t, Carter Q).  direct_world.xyz keeps the launch direction.
+    KerrKSCartGeometry finalGeometry;
+    float finalRadius = 0.0;
+    float finalTheta = 0.0;
+    if (kerr_ks_cartesian_geometry(
+            state.X.yzw, integrationSpin, mass, finalGeometry)) {
+        finalRadius = finalGeometry.r;
+        finalTheta = acos(clamp(state.X.w / max(finalRadius, 1.0e-12),
+                                -1.0, 1.0));
+    } else if (info.terminalStatus != RayTerminalStatusInvalidState) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 14.0;
+    }
+    bool failed = info.terminalStatus != RayTerminalStatusHorizonCapture &&
+                  info.terminalStatus != RayTerminalStatusOuterEscape;
+    trace_record_terminal_diagnostics(
+        info, finalRadius * massLen, escapeRadiusMeters, accepted, affine
+    );
+    info.ct = max(finalRadius, 0.0);
+    info.T = finalTheta;
+    info.v_disk = float4(
+        abs(lastAttemptedH), maxEmbeddedError, maxNormalizedHamiltonian,
+        float(max(rejected, 0))
+    );
+    info.direct_world.w = rayConstants.qT;
+    if (!failed) {
+        float lMinusAE = rayConstants.qPhi + a * rayConstants.qT;
+        info.noise = gate.initialKillingTensor - lMinusAE * lMinusAE;
     }
     return false;
 }

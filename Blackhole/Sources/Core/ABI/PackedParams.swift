@@ -77,7 +77,7 @@ struct PackedParams {
     var diskReturnBounces: UInt32
     var diskRTSteps: UInt32
     var diskScatteringAlbedo: Float
-    var diskRTPad: Float
+    var kerrChartMode: UInt32 // 0=Boyer-Lindquist (legacy), 1=outgoing Cartesian Kerr-Schild thin surface
     var diskVolumeMode: UInt32
     var diskVolumeR: UInt32
     var diskVolumePhi: UInt32

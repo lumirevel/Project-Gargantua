@@ -187,6 +187,7 @@ struct RenderMeta: Codable {
     var kerrCaptureExcisionProductionDefaultFactor: Double
     var kerrCaptureExcisionProductionPolicy: String
     var kerrEscapeMult: Double
+    var kerrChart: String
     var kerrSubsteps: Int
     var kerrRadialScale: Double
     var kerrAzimuthScale: Double
@@ -1642,6 +1643,13 @@ enum RenderOutputs {
                 ? "exact-r_plus-outgoing-KS-radial-event-with-declared-root-residual;no-BL-excision"
                 : "r_excision=r_plus*(1+32*epsilon_h); binary32 BL conditioning boundary with conserved-radial-potential no-turn certificate; validation-only Metal macro overrides are recorded by benchmark manifest",
             kerrEscapeMult: config.kerrEscapeMultArg,
+            kerrChart: config.metricName != "kerr"
+                ? "not-applicable"
+                : (config.kerrChartMode == 1
+                    ? (config.spinArg == 0.0
+                        ? "schwarzschild-planar (kerr-chart ks requested at a=0)"
+                        : "outgoing-cartesian-kerr-schild-thin-surface-v1")
+                    : "boyer-lindquist"),
             kerrSubsteps: config.kerrSubstepsArg,
             kerrRadialScale: config.kerrRadialScaleArg,
             kerrAzimuthScale: config.kerrAzimuthScaleArg,

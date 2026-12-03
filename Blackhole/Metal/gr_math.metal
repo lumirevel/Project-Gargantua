@@ -92,7 +92,7 @@ struct Params {
     uint   diskReturnBounces; // returning-radiation bounce order (precision)
     uint   diskRTSteps; // volumetric RT march steps (0=adaptive)
     float  diskScatteringAlbedo; // scattering albedo for precision clouds
-    float  _padPhysics;
+    uint   kerrChartMode; // 0=Boyer-Lindquist (legacy), 1=outgoing Cartesian Kerr-Schild thin surface
     uint   diskVolumeMode; // 0=off, 1=on
     uint   diskVolumeR;
     uint   diskVolumePhi;

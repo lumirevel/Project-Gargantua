@@ -93,7 +93,7 @@ extension ParamsBuilder {
             diskReturnBounces: UInt32(config.diskReturnBouncesArg),
             diskRTSteps: UInt32(config.diskRTStepsArg),
             diskScatteringAlbedo: Float(config.diskScatteringAlbedoArg),
-            diskRTPad: 0,
+            kerrChartMode: config.kerrChartMode,
             diskVolumeMode: config.diskSpectralVolumeEnabled ? 2 : (config.diskVolumeEnabled ? 1 : 0),
             diskVolumeR: UInt32(config.diskVolumeR),
             diskVolumePhi: UInt32(config.diskVolumePhi),

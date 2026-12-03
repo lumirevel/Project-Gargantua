@@ -4017,6 +4017,8 @@ Advanced options:
   Geometry:
     --preset --camX --camY --camZ --fov --roll --metric --spin
     --geodesic-integrator <legacy|cartesian-ks-candidate>
+    --kerr-chart <bl|ks>   Kerr thin-surface ray chart: bl = Boyer-Lindquist (default),
+                           ks = outgoing Cartesian Kerr-Schild (regular on the polar axis)
     --kerr-substeps --kerr-tol --kerr-escape-mult
     --h <Delta-lambda/M>  Dimensionless affine step in geometrized M=GM/c^2 units;
                           Schwarzschild converts it with t_g=GM/c^3.
@@ -5435,6 +5437,19 @@ while [[ "$#" -gt 0 ]]; do
         legacy|default|bl|boyer-lindquist|cartesian-ks-candidate|ks-candidate) ;;
         *)
           echo "error: --geodesic-integrator must be legacy or cartesian-ks-candidate" >&2
+          exit 2
+          ;;
+      esac
+      SWIFT_ARGS+=("$arg" "$val")
+      ;;
+    --kerr-chart)
+      need_value "$arg" "$@"
+      val="$1"
+      shift
+      case "$val" in
+        bl|boyer-lindquist|legacy|ks|kerr-schild|cartesian-ks) ;;
+        *)
+          echo "error: --kerr-chart must be bl or ks" >&2
           exit 2
           ;;
       esac

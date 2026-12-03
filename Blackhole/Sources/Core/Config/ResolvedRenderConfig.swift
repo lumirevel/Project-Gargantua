@@ -43,6 +43,9 @@ struct ResolvedRenderConfig {
     // scientific admission path; it changes kernel selection, not Params ABI.
     var geodesicIntegratorName: String = "legacy"
     var ksPrimaryCandidateEnabled: Bool = false
+    // Production chart for Kerr razor-thin surface rays (Params.kerrChartMode):
+    // 0 = Boyer-Lindquist (legacy), 1 = outgoing Cartesian Kerr-Schild.
+    var kerrChartMode: UInt32 = 0
     var spectralEncoding: String = "gfactor_v1"
     var spectralEncodingID: UInt32 = 1
 
