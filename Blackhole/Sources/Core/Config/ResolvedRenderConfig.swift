@@ -248,6 +248,8 @@ struct ResolvedRenderConfig {
     var pcdClumpContrastArg: Double = 0.35
     var pcdHotCrescentArg: Double = 0.35
     var pcdDebugFieldID: UInt32 = 0
+    var ksVolumeAspect: Double = 0.0       // KS-VOL-4: kappa_c, 0 = off
+    var ksVolumeColumnNorm: Double = 1.0   // KS-VOL-4: tau0 * w(p, kappa_c)
     var diskPolarizedRTEnabled: Bool = false
     var diskPolarizationFracArg: Double = 0.0
     var diskFaradayRotScaleArg: Double = 0.0

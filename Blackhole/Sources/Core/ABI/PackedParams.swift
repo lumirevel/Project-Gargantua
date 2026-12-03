@@ -155,7 +155,7 @@ struct PackedParams {
     // C: hot crescent strength, reserved, reserved, reserved.
     var pcdSourceA: SIMD4<Float>
     var pcdSourceB: SIMD4<Float>
-    var pcdSourceC: SIMD4<Float> // x=hotCrescent, y=profile-6 debug field selector
+    var pcdSourceC: SIMD4<Float> // x=hotCrescent, y=profile-6 debug field selector, z=KS volume kappa_c (0=off), w=KS volume tau0 * column norm
     var motionBlurParams: SIMD4<Float> // x=samples (1=off), y=shutter span in flow-time units
     // Returning-radiation (disk self-irradiation) temperature enhancement E(r):
     // 16-sample lookup, log-r spaced over [returnRadRInM, rOut], computed on the

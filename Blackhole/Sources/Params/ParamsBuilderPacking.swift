@@ -180,8 +180,8 @@ extension ParamsBuilder {
             pcdSourceC: SIMD4<Float>(
                 Float(config.pcdHotCrescentArg),
                 Float(config.pcdDebugFieldID),
-                0.0,
-                0.0
+                Float(config.ksVolumeAspect),      // KS-VOL-4 kappa_c (0 = off)
+                Float(config.ksVolumeColumnNorm)   // KS-VOL-4 tau0 * w
             ),
             motionBlurParams: SIMD4<Float>(
                 Float(config.motionBlurSamplesArg),

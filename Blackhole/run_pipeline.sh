@@ -1072,6 +1072,8 @@ value_flags = {
     "--disk-cloud-coverage",
     "--disk-cloud-optical-depth",
     "--disk-cloud-porosity",
+    "--disk-cloud-aspect",
+    "--disk-volume-ks-v1",
     "--disk-cloud-shadow-strength",
     "--disk-rt-steps",
     "--disk-scattering-albedo",
@@ -1193,6 +1195,8 @@ single_required = (
     "--disk-cloud-coverage",
     "--disk-cloud-optical-depth",
     "--disk-cloud-porosity",
+    "--disk-cloud-aspect",
+    "--disk-volume-ks-v1",
     "--disk-cloud-shadow-strength",
     "--disk-rt-steps",
     "--disk-scattering-albedo",
@@ -1339,6 +1343,8 @@ for key in (
     "--disk-cloud-coverage",
     "--disk-cloud-optical-depth",
     "--disk-cloud-porosity",
+    "--disk-cloud-aspect",
+    "--disk-volume-ks-v1",
     "--disk-cloud-shadow-strength",
     "--disk-rt-steps",
     "--disk-scattering-albedo",
@@ -2040,6 +2046,9 @@ canonical_source_model() {
     mri-eddy|mri-eddy-thin-disk|mri-eddy-thin-disk-v1|rotating-mri-disk|rotation-video-disk)
       printf 'mri-eddy-thin-disk-v1'
       ;;
+    mri-eddy-volume|mri-eddy-volume-v1|ks-volume-clouds)
+      printf 'mri-eddy-volume-v1'
+      ;;
     static-transfer|static-transfer-reference|static-transfer-reference-v1|static-emitter-reference|static-emitter-reference-v1|motionless-transfer)
       printf 'static-transfer-reference-v1'
       ;;
@@ -2093,6 +2102,9 @@ source_model_to_science_regime() {
     mri-eddy-thin-disk-v1)
       printf 'mri-eddy-thin-disk-v1'
       ;;
+    mri-eddy-volume-v1)
+      printf 'mri-eddy-volume-v1'
+      ;;
     static-transfer-reference-v1)
       printf 'static-transfer-reference-v1'
       ;;
@@ -2122,10 +2134,10 @@ apply_source_model_defaults() {
   _PRE_CANONICAL_SOURCE_MODEL="$SOURCE_MODEL_VALUE"
   SOURCE_MODEL_VALUE="$(canonical_source_model "$SOURCE_MODEL_VALUE")"
   case "$SOURCE_MODEL_VALUE" in
-    canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|mri-eddy-thin-disk-v1|static-transfer-reference-v1|grmhd-hot-flow-diagnostic|grmhd-plasma-fluctuation-candidate|grmhd-visible-disk-skin-candidate|thin-luminous-layer-candidate|grmhd-temperature-flow-diagnostic)
+    canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|mri-eddy-thin-disk-v1|mri-eddy-volume-v1|static-transfer-reference-v1|grmhd-hot-flow-diagnostic|grmhd-plasma-fluctuation-candidate|grmhd-visible-disk-skin-candidate|thin-luminous-layer-candidate|grmhd-temperature-flow-diagnostic)
       ;;
     *)
-      echo "error: --source-model must be one of canonical-visible-disk-v1, slim-disk-visible-v1, volumetric-visible-disk-v1, cinematic-physical-disk-v1, physics-constrained-cinematic-disk-v1, grmhd-surrogate-disk-v1, mri-shearing-box-disk-v1, thin-disk-visible-reference, mri-eddy-thin-disk-v1, static-transfer-reference-v1, grmhd-hot-flow-diagnostic, grmhd-plasma-fluctuation-candidate, grmhd-visible-disk-skin-candidate, thin-luminous-layer-candidate, grmhd-temperature-flow-diagnostic" >&2
+      echo "error: --source-model must be one of canonical-visible-disk-v1, slim-disk-visible-v1, volumetric-visible-disk-v1, cinematic-physical-disk-v1, physics-constrained-cinematic-disk-v1, grmhd-surrogate-disk-v1, mri-shearing-box-disk-v1, thin-disk-visible-reference, mri-eddy-thin-disk-v1, mri-eddy-volume-v1, static-transfer-reference-v1, grmhd-hot-flow-diagnostic, grmhd-plasma-fluctuation-candidate, grmhd-visible-disk-skin-candidate, thin-luminous-layer-candidate, grmhd-temperature-flow-diagnostic" >&2
       echo "       use --science-regime ... --experimental for legacy/debug source families" >&2
       exit 2
       ;;
@@ -2161,7 +2173,7 @@ apply_source_model_defaults() {
 require_experimental_for_hidden_source() {
   [[ "$SCIENCE_REGIME_SET" -eq 1 ]] || return 0
   case "$SCIENCE_REGIME_VALUE" in
-    canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|mri-eddy-thin-disk-v1|static-transfer-reference-v1|thin-visible-reference|visible-disk-reference|disk-visible-reference|thin-disk-visible-reference-hq|thin-visible-reference-hq|visible-disk-reference-hq|disk-visible-reference-hq|grmhd-hot-flow|grmhd-structure-flow|thin-luminous-layer-candidate|grmhd-thin-luminous-layer|grmhd-photosphere-layer|grmhd-temperature-flow|grmhd-temperature-flow-scientific|grmhd-temperature-flow-human-visible|grmhd-temperature-flow-hq|legacy-bh-finish-grmhd|bh-finish-grmhd|legacy-grmhd-bh-finish|legacy-thin-disk-preset-default|thin-disk-preset-default|legacy-dngr-thin-preset)
+    canonical-visible-disk-v1|slim-disk-visible-v1|volumetric-visible-disk-v1|cinematic-physical-disk-v1|physics-constrained-cinematic-disk-v1|grmhd-surrogate-disk-v1|mri-shearing-box-disk-v1|thin-disk-visible-reference|mri-eddy-thin-disk-v1|mri-eddy-volume-v1|static-transfer-reference-v1|thin-visible-reference|visible-disk-reference|disk-visible-reference|thin-disk-visible-reference-hq|thin-visible-reference-hq|visible-disk-reference-hq|disk-visible-reference-hq|grmhd-hot-flow|grmhd-structure-flow|thin-luminous-layer-candidate|grmhd-thin-luminous-layer|grmhd-photosphere-layer|grmhd-temperature-flow|grmhd-temperature-flow-scientific|grmhd-temperature-flow-human-visible|grmhd-temperature-flow-hq|legacy-bh-finish-grmhd|bh-finish-grmhd|legacy-grmhd-bh-finish|legacy-thin-disk-preset-default|thin-disk-preset-default|legacy-dngr-thin-preset)
       return 0
       ;;
     *)
@@ -2453,6 +2465,37 @@ apply_science_regime_defaults() {
       append_swift_default --disk-precision-texture "0.0"
       append_swift_default --disk-cloud-coverage "0.0"
       append_swift_default --disk-cloud-optical-depth "0.0"
+      append_swift_default --teff-model "nt"
+      append_swift_default --fcol "1.0"
+      append_swift_default --background "off"
+      if [[ "$LOOK_SET" -eq 0 ]]; then
+        set_look_arg "linear"
+      fi
+      ;;
+    mri-eddy-volume-v1|mri-eddy-volume-v1-hq)
+      # KS-VOL: the mri-eddy-thin-disk-v1 dissipation field carried by a
+      # gray LTE vertical layer (|z| <= 4H, Gaussian density, Eddington
+      # T(tau_z)) with porosity clumps, integrated by backward transfer on the
+      # Kerr-Schild tracer (docs/realism/kerr_ks_volume_clouds_v1.md).
+      # --disk-cloud-optical-depth = vertical tau0 of the smooth layer,
+      # --disk-cloud-porosity = clump-free area fraction p,
+      # --disk-cloud-aspect = clump aspect kappa_c (H units).
+      set_default_disk_mode "thin"
+      set_default_presentation_mode "scientific"
+      if [[ "$SCIENCE_REGIME_VALUE" == *-hq && "$SSAA_EXPLICIT" -eq 0 ]]; then
+        SSAA=2
+      fi
+      append_swift_default --realism-profile "mri-eddy-thin-disk-v1"
+      append_swift_default --disk-volume-ks-v1 "1"
+      append_swift_default --metric "kerr"
+      append_swift_default --kerr-chart "ks"
+      append_swift_default --disk-model "flow"
+      append_swift_default --disk-turbulence "0.8"
+      append_swift_default --disk-precision-texture "0.0"
+      append_swift_default --disk-cloud-coverage "0.0"
+      append_swift_default --disk-cloud-optical-depth "10.0"
+      append_swift_default --disk-cloud-porosity "0.25"
+      append_swift_default --disk-cloud-aspect "1.5"
       append_swift_default --teff-model "nt"
       append_swift_default --fcol "1.0"
       append_swift_default --background "off"
@@ -3781,6 +3824,7 @@ Recommended source models:
   mri-shearing-box-disk-v1       Axisymmetric local MRI statistics; no inferred global morphology; requires HDF5 or schema-v3 atlas.
   thin-disk-visible-reference    Clean analytic thin-disk reference, no texture/GRMHD perturbation.
   mri-eddy-thin-disk-v1          Thin reference + sheared, finite-lifetime MRI dissipation field for rotation videos (--disk-time).
+  mri-eddy-volume-v1             Same field in a gray LTE |z|<=4H layer with porosity clumps, KS-chart volume transfer (experimental, no paper-grade).
   static-transfer-reference-v1   Motionless Schwarzschild thin-disk transfer diagnostic.
   grmhd-hot-flow-diagnostic      GRMHD-native optically thin hot-flow diagnostic.
   grmhd-temperature-flow-diagnostic
@@ -5754,7 +5798,7 @@ while [[ "$#" -gt 0 ]]; do
       shift
       SWIFT_ARGS+=("$arg" "$val")
       ;;
-    --camX|--camY|--camZ|--fov|--roll|--observer-frame|--observer-boost-base|--observer-beta-r|--observer-beta-theta|--observer-beta-phi|--observer-worldline|--observer-shutter|--observer-proper-time-seconds|--observer-shutter-seconds|--observer-shutter-samples|--observer-rolling-row-delay-seconds|--observer-source-timing|--observer-worldline-omega|--observer-transport-step-m|--observer-worldline-readback|--observer-worldline-radiance-out|--diskH|--h|--spin|--kerr-tol|--kerr-escape-mult|--kerr-radial-scale|--kerr-azimuth-scale|--kerr-impact-scale|--disk-time|--disk-orbital-boost|--disk-radial-drift|--disk-turbulence|--disk-orbital-boost-inner|--disk-orbital-boost-outer|--disk-radial-drift-inner|--disk-radial-drift-outer|--disk-turbulence-inner|--disk-turbulence-outer|--disk-flow-step|--disk-flow-steps|--disk-mdot-edd|--disk-radiative-efficiency|--disk-mode|--disk-physics-mode|--disk-plunge-floor|--disk-thick-scale|--disk-color-factor|--disk-returning-rad|--disk-return-bounces|--disk-rt-steps|--disk-scattering-albedo|--disk-precision-texture|--disk-precision-clouds|--disk-cloud-coverage|--disk-cloud-optical-depth|--disk-cloud-porosity|--disk-cloud-shadow-strength|--disk-model|--disk-atlas|--disk-atlas-width|--disk-atlas-height|--disk-atlas-temp-scale|--disk-atlas-density-blend|--disk-atlas-vr-scale|--disk-atlas-vphi-scale|--disk-atlas-vphi-scale|--disk-atlas-r-min|--disk-atlas-r-max|--disk-atlas-r-warp|--disk-grmhd-density-scale|--disk-grmhd-b-scale|--disk-grmhd-emission-scale|--disk-grmhd-absorption-scale|--disk-grmhd-vel-scale|--grmhd-covariant-transfer|--disk-polarized-rt|--disk-pol-frac|--disk-faraday-rot|--disk-faraday-conv|--visible-mode|--visible-emission-model|--visible-synch-alpha|--visible-synch-scale|--visible-kappa|--grmhd-branch-isolation|--grmhd-transport-alpha-scale|--grmhd-smooth-weight|--grmhd-smooth-emission-scale|--grmhd-cloud-emission-scale|--pcd-density-exp|--pcd-emissivity-scale|--pcd-opacity-scale|--pcd-seed|--pcd-structure-scale|--pcd-spiral-amp|--pcd-spiral-pitch|--pcd-clump-contrast|--pcd-hot-crescent|--disk-spectral-volume|--thin-photosphere|--thin-h-over-r-base|--thin-h-over-r-inner|--thin-h-over-r-outer|--thin-radial-taper|--thin-weight-power-emission|--thin-weight-power-absorption|--corona-layer|--corona-h-over-r|--corona-weight-power|--thermal-transfer-mode|--teff-model|--teff-T0|--teff-r0|--teff-p|--bh-mass|--mdot|--r-in|--photosphere-rho-threshold|--disk-cool-absorption|--disk-cool-dust-to-gas|--disk-cool-dust-kappa-v|--disk-cool-dust-beta|--disk-cool-dust-tsub|--disk-cool-dust-twidth|--disk-cool-gas-kappa0|--disk-cool-gas-nu-slope|--disk-cool-clump-strength|--ray-bundle|--ray-bundle-jacobian|--ray-bundle-jacobian-strength|--ray-bundle-footprint-clamp|--exposure-mode|--exposure-ev|--compose-precision|--camera-model|--camera-profile|--camera-profile-json|--realism-profile|--camera-psf-sigma|--camera-read-noise|--camera-shot-noise|--camera-flare|--camera-f-number|--camera-iso|--camera-shutter|--photographic-calibration|--camera-luminance-scale|--motion-blur-samples|--motion-blur-time-lapse|--eye-photometric|--eye-nd|--eye-adaptation|--eye-target-luminance|--eye-white-multiple|--camera-photon-noise|--camera-photon-scale|--camera-diffraction|--camera-focus-depth|--camera-dof-strength|--camera-aperture-blades|--camera-aperture-rotation|--background|--bg-stars|--bg-star-density|--bg-star-strength|--bg-nebula-strength|--mdot-edd|--eta|--fcol|--thick-scale|--cloud-tau|--nu-obs-hz|--rt-steps|--visible-policy|--realism-debug|--compose-hdr-in|--compose-linear32-in)
+    --camX|--camY|--camZ|--fov|--roll|--observer-frame|--observer-boost-base|--observer-beta-r|--observer-beta-theta|--observer-beta-phi|--observer-worldline|--observer-shutter|--observer-proper-time-seconds|--observer-shutter-seconds|--observer-shutter-samples|--observer-rolling-row-delay-seconds|--observer-source-timing|--observer-worldline-omega|--observer-transport-step-m|--observer-worldline-readback|--observer-worldline-radiance-out|--diskH|--h|--spin|--kerr-tol|--kerr-escape-mult|--kerr-radial-scale|--kerr-azimuth-scale|--kerr-impact-scale|--disk-time|--disk-orbital-boost|--disk-radial-drift|--disk-turbulence|--disk-orbital-boost-inner|--disk-orbital-boost-outer|--disk-radial-drift-inner|--disk-radial-drift-outer|--disk-turbulence-inner|--disk-turbulence-outer|--disk-flow-step|--disk-flow-steps|--disk-mdot-edd|--disk-radiative-efficiency|--disk-mode|--disk-physics-mode|--disk-plunge-floor|--disk-thick-scale|--disk-color-factor|--disk-returning-rad|--disk-return-bounces|--disk-rt-steps|--disk-scattering-albedo|--disk-precision-texture|--disk-precision-clouds|--disk-cloud-coverage|--disk-cloud-optical-depth|--disk-cloud-porosity|--disk-cloud-aspect|--disk-volume-ks-v1|--disk-cloud-shadow-strength|--disk-model|--disk-atlas|--disk-atlas-width|--disk-atlas-height|--disk-atlas-temp-scale|--disk-atlas-density-blend|--disk-atlas-vr-scale|--disk-atlas-vphi-scale|--disk-atlas-vphi-scale|--disk-atlas-r-min|--disk-atlas-r-max|--disk-atlas-r-warp|--disk-grmhd-density-scale|--disk-grmhd-b-scale|--disk-grmhd-emission-scale|--disk-grmhd-absorption-scale|--disk-grmhd-vel-scale|--grmhd-covariant-transfer|--disk-polarized-rt|--disk-pol-frac|--disk-faraday-rot|--disk-faraday-conv|--visible-mode|--visible-emission-model|--visible-synch-alpha|--visible-synch-scale|--visible-kappa|--grmhd-branch-isolation|--grmhd-transport-alpha-scale|--grmhd-smooth-weight|--grmhd-smooth-emission-scale|--grmhd-cloud-emission-scale|--pcd-density-exp|--pcd-emissivity-scale|--pcd-opacity-scale|--pcd-seed|--pcd-structure-scale|--pcd-spiral-amp|--pcd-spiral-pitch|--pcd-clump-contrast|--pcd-hot-crescent|--disk-spectral-volume|--thin-photosphere|--thin-h-over-r-base|--thin-h-over-r-inner|--thin-h-over-r-outer|--thin-radial-taper|--thin-weight-power-emission|--thin-weight-power-absorption|--corona-layer|--corona-h-over-r|--corona-weight-power|--thermal-transfer-mode|--teff-model|--teff-T0|--teff-r0|--teff-p|--bh-mass|--mdot|--r-in|--photosphere-rho-threshold|--disk-cool-absorption|--disk-cool-dust-to-gas|--disk-cool-dust-kappa-v|--disk-cool-dust-beta|--disk-cool-dust-tsub|--disk-cool-dust-twidth|--disk-cool-gas-kappa0|--disk-cool-gas-nu-slope|--disk-cool-clump-strength|--ray-bundle|--ray-bundle-jacobian|--ray-bundle-jacobian-strength|--ray-bundle-footprint-clamp|--exposure-mode|--exposure-ev|--compose-precision|--camera-model|--camera-profile|--camera-profile-json|--realism-profile|--camera-psf-sigma|--camera-read-noise|--camera-shot-noise|--camera-flare|--camera-f-number|--camera-iso|--camera-shutter|--photographic-calibration|--camera-luminance-scale|--motion-blur-samples|--motion-blur-time-lapse|--eye-photometric|--eye-nd|--eye-adaptation|--eye-target-luminance|--eye-white-multiple|--camera-photon-noise|--camera-photon-scale|--camera-diffraction|--camera-focus-depth|--camera-dof-strength|--camera-aperture-blades|--camera-aperture-rotation|--background|--bg-stars|--bg-star-density|--bg-star-strength|--bg-nebula-strength|--mdot-edd|--eta|--fcol|--thick-scale|--cloud-tau|--nu-obs-hz|--rt-steps|--visible-policy|--realism-debug|--compose-hdr-in|--compose-linear32-in)
       need_value "$arg" "$@"
       val="$1"
       shift

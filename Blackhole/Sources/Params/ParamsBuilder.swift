@@ -1135,6 +1135,50 @@ enum ParamsBuilder {
         }
     }
 
+    // KS-VOL-4: mri-eddy-volume-v1 (docs/realism/kerr_ks_volume_clouds_v1.md).
+    // The KS tracer integrates transfer through the |z| <= 4H slab instead of
+    // the z = 0 crossing.  Selected by --disk-volume-ks-v1 1 (run_pipeline.sh
+    // --source-model mri-eddy-volume-v1); packed into the reserved
+    // pcdSourceC.z (kappa_c) and .w (tau0 * w: the vertical optical depth
+    // tau0 of the smooth layer times the clump column normalisation w; the
+    // kernel uses only that product), so the Params ABI is unchanged and
+    // kappa_c = 0 keeps the thin route bit-identical.  tau0 is read raw:
+    // the disk policy keeps zeroing diskCloudOpticalDepth (no procedural or
+    // precision cloud is active on this route).
+    let ksVolumeEnabled = intArg("--disk-volume-ks-v1", default: 0) != 0
+    let ksVolumeAspectArg = doubleArg("--disk-cloud-aspect", default: 1.5)
+    var ksVolumeColumnNorm = 1.0
+    let ksVolumeTau0 = doubleArg("--disk-cloud-optical-depth", default: 0.0)
+    if ksVolumeEnabled {
+        if realismProfileID != 8 {
+            fail("mri-eddy-volume-v1 requires --realism-profile mri-eddy-thin-disk-v1 (the shared dissipation field)", code: 2)
+        }
+        if kerrChartMode != 1 {
+            fail("mri-eddy-volume-v1 runs only on the Kerr-Schild chart; use --metric kerr --kerr-chart ks", code: 2)
+        }
+        if !(abs(spinArg) > 1.0e-6) {
+            fail("mri-eddy-volume-v1 is refused at a = 0 (planar route); use a nonzero --spin", code: 2)
+        }
+        if scienceAdmissionRequested || cliArguments.contains("--paper-grade") {
+            fail("mri-eddy-volume-v1 has no paper-grade admission; drop --science-certification/--paper-grade", code: 2)
+        }
+        if !diskTimeSweepTimes.isEmpty {
+            fail("mri-eddy-volume-v1 cannot use --disk-time-sweep: the medium is time-dependent, each frame needs its own trace", code: 2)
+        }
+        if !(ksVolumeAspectArg > 0.0) || !ksVolumeAspectArg.isFinite || ksVolumeAspectArg > 10.0 {
+            fail("--disk-cloud-aspect must be in (0, 10]", code: 2)
+        }
+        if !(ksVolumeTau0 > 0.0) || !(ksVolumeTau0 <= 1.0e5) {
+            fail("mri-eddy-volume-v1 needs --disk-cloud-optical-depth in (0, 1e5] (vertical tau0 of the smooth layer)", code: 2)
+        }
+        ksVolumeColumnNorm = ksVolumeColumnNormV1(
+            porosity: min(max(diskCloudPorosityArg, 0.0), 0.95),
+            sigma: min(max(diskTurbulenceArg, 0.0), 1.5),
+            aspect: ksVolumeAspectArg)
+    } else if cliArguments.contains("--disk-cloud-aspect") {
+        fail("--disk-cloud-aspect applies only to --source-model mri-eddy-volume-v1", code: 2)
+    }
+
     // KS-GEO-PROD-CAND-1 is intentionally narrower than a source render.  It
     // exercises the actual per-pixel renderer dispatch, observer launch, DP5
     // integration and horizon/escape ledger in the past-horizon-regular
@@ -1277,6 +1321,8 @@ enum ParamsBuilder {
         config.geodesicIntegratorName = geodesicIntegratorName
         config.ksPrimaryCandidateEnabled = ksPrimaryCandidateEnabled
         config.kerrChartMode = kerrChartMode
+        config.ksVolumeAspect = ksVolumeEnabled ? ksVolumeAspectArg : 0.0
+        config.ksVolumeColumnNorm = ksVolumeEnabled ? ksVolumeTau0 * ksVolumeColumnNorm : 1.0
         config.spectralEncoding = spectralEncoding
         config.spectralEncodingID = spectralEncodingID
         config.diskPhysicsModeID = diskPhysicsModeID
@@ -1853,4 +1899,66 @@ enum ParamsBuilder {
             packedParams: params
         )
     }
+}
+
+
+/// KS-VOL-4 column normalisation w(p, kappa_c) of mri-eddy-volume-v1: the
+/// smooth column int_0^4 k(u) du over the annulus mean of the clumpy one
+/// under gN ~ N(0, 1), k(u) = sqrt(2/pi) exp(-u^2/2) and
+/// C = smoothstep(z_p - 0.35, z_p + 0.35, gN - (u/kappa)^2).  Mirrors
+/// column_norm() in scripts/validate_kerr_ks_volume_sample_metal.py; 1 for
+/// the smooth layer (p or sigma <= 1e-4, as the tracer).
+func ksVolumeColumnNormV1(porosity: Double, sigma: Double, aspect: Double) -> Double {
+    if porosity <= 1e-4 || sigma <= 1e-4 { return 1.0 }
+    let ramp = 0.35
+    let glX = [0.1834346424956498, 0.5255324099163290, 0.7966664774136267, 0.9602898564975363]
+    let glW = [0.3626837833783620, 0.3137066458778873, 0.2223810344533745, 0.1012285362903763]
+    func integrate(_ lo: Double, _ hi: Double, _ panels: Int, _ f: (Double) -> Double) -> Double {
+        guard hi > lo else { return 0.0 }
+        let w = (hi - lo) / Double(panels)
+        var total = 0.0
+        for k in 0..<panels {
+            let c = lo + (Double(k) + 0.5) * w
+            let h = 0.5 * w
+            for i in 0..<4 { total += glW[i] * (f(c - h * glX[i]) + f(c + h * glX[i])) }
+        }
+        return total * 0.5 * w
+    }
+    // disk_std_normal_quantile (A&S 26.2.23): part of the model definition.
+    let q = min(max(porosity, 1e-6), 1.0 - 1e-6)
+    let pp = q < 0.5 ? q : 1.0 - q
+    let t = (-2.0 * log(pp)).squareRoot()
+    var zp = t - (2.515517 + 0.802853 * t + 0.010328 * t * t)
+        / (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t)
+    if q < 0.5 { zp = -zp }
+    let kern: (Double) -> Double = { u in (2.0 / Double.pi).squareRoot() * exp(-0.5 * u * u) }
+    func smoothstep(_ x: Double) -> Double {
+        let s = min(max((x - (zp - ramp)) / (2.0 * ramp), 0.0), 1.0)
+        return s * s * (3.0 - 2.0 * s)
+    }
+    func clumpColumn(_ g: Double) -> Double {
+        var cuts = [0.0, 4.0]
+        for e in [zp - ramp, zp + ramp] where g > e {
+            let b = aspect * (g - e).squareRoot()
+            if b > 0.0 && b < 4.0 { cuts.append(b) }
+        }
+        cuts.sort()
+        var sum = 0.0
+        for i in 0..<(cuts.count - 1) {
+            sum += integrate(cuts[i], cuts[i + 1], 6) { u in
+                smoothstep(g - (u / aspect) * (u / aspect)) * kern(u)
+            }
+        }
+        return sum
+    }
+    let smooth = integrate(0.0, 4.0, 24, kern)
+    var gCuts = [-9.0, zp - ramp, zp + ramp, 9.0]
+    gCuts.sort()
+    var mean = 0.0
+    for i in 0..<(gCuts.count - 1) {
+        mean += integrate(gCuts[i], gCuts[i + 1], 40) { g in
+            exp(-0.5 * g * g) / (2.0 * Double.pi).squareRoot() * clumpColumn(g)
+        }
+    }
+    return mean > 0.0 ? smooth / mean : 1.0
 }
