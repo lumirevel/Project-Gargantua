@@ -3953,17 +3953,19 @@ static inline float trace_kerr_scaled_null_residual(
 // positions and (p_t, p_phi) are untouched.  (Rebuilding p_theta from the
 // launch Carter constant instead was tried and rejected: sqrt(Theta) pins
 // p_theta to zero at the polar turning point and the ray stalls.)  Applied
-// only inside the polar-axis neighbourhood (sin(theta) < 0.1) and only when
-// the drift exceeds a quarter of the cap; every other ray is bit-identical to
-// the unprojected integrator.
+// only inside the polar-axis neighbourhood (sin(theta) < 0.1); every other ray
+// is bit-identical to the unprojected integrator.  The trigger (2e-5) sits
+// below the thin-root event null tolerance floor (5e-5), so a ray leaving the
+// axis region carries a residual the disk-crossing certifier accepts; a
+// trigger at 0.25*cap let rays exit with ~4e-4 and fail certification at the
+// equatorial crossing.
 static inline void trace_kerr_project_null_if_drifting(
     thread KerrState& state,
     float a,
     KerrRayConstants rayConstants)
 {
     if (!(abs(sin(state.theta)) < 0.1)) return;
-    float cap = trace_kerr_geodesic_scaled_null_cap_v1();
-    if (!(trace_kerr_scaled_null_residual(state, a, rayConstants) > 0.25 * cap)) return;
+    if (!(trace_kerr_scaled_null_residual(state, a, rayConstants) > 2.0e-5)) return;
     for (int iter = 0; iter < 2; ++iter) {
         KerrInvMetric inv = kerr_inv_metric(state.r, state.theta, a);
         float h = inv.gtt * rayConstants.qT * rayConstants.qT
