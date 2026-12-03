@@ -3346,6 +3346,7 @@ static inline bool trace_commit_kerr_refined_surface_hit(constant Params& P,
         // Invalid k.u is a rejected physical sample, not permission to replace
         // the fluid state with a circular emitter or g=1.
         if (FC_PHYSICS_MODE == 0u) info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 21.0; // commit stage: k.u_emit
         return false;
     }
 
@@ -3357,6 +3358,7 @@ static inline bool trace_commit_kerr_refined_surface_hit(constant Params& P,
         // Match the Schwarzschild strict-source contract above: an invalid NT
         // source sample is a terminal-ledger failure, never a dark disk hit.
         info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 22.0; // commit stage: source temperature
         return false;
     }
     if (FC_PHYSICS_MODE == 2u) {
@@ -3376,6 +3378,7 @@ static inline bool trace_commit_kerr_refined_surface_hit(constant Params& P,
             hitState, a, omega, drdt, rayConstants, muEmit, muRoundoffCorrection
         )) {
         info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 23.0; // commit stage: emission angle mu
         return false;
     }
     trace_store_kerr_surface_hit(
@@ -10068,6 +10071,16 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         info.noise = 6.0;
         return false;
     }
+    // DP5(4) is not symplectic: each accepted step may move |2H|, p_phi and
+    // the Killing tensor by up to about its local error tolerance, so the
+    // drift of an error-controlled ray grows linearly with path length.  The
+    // candidate's fixed 2e-4 caps are kept for paths up to 100 steps and then
+    // grow as 2 * tol * N_accepted, never beyond 2e-3 (normalized null
+    // violation; at most ~0.1% in g, below 8-bit display quantization).  A
+    // drift not explained by the controlled local error still fails closed.
+    // Fixed caps made long photon-ring paths at a >= 0.99 fail by
+    // construction, and projecting H only moved the drift into p_phi / K.
+    const float baseConservationCap = gate.hamiltonianCap;
     // Conserved BL constants of the backward tangent, q.u_obs = 1.
     KerrRayConstants rayConstants = {
         -gate.initialPT, gate.initialPPhi, 1.0, 1.0
@@ -10112,6 +10125,12 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
 
     while (accepted < targetSteps && attempts < attemptBudget) {
         attempts += 1;
+        float pathCap = min(2.0e-3, max(
+            baseConservationCap,
+            2.0 * gate.relativeTolerance * float(accepted)));
+        gate.hamiltonianCap = pathCap;
+        gate.killingCap = pathCap;
+        gate.killingTensorCap = pathCap;
         KerrKSCartDP5Trial trial;
         bool trialValid = kerr_ks_cartesian_dp5_trial(
             state, h, integrationSpin, mass,
@@ -10331,7 +10350,8 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
             if (info.terminalStatus != RayTerminalStatusInvalidState) {
                 info.terminalStatus = RayTerminalStatusInvalidState;
             }
-            info.noise = 20.0;
+            // 21/22/23 = commit stage (k.u, temperature, mu); 20 = other.
+            if (!(info.noise >= 21.0)) info.noise = 20.0;
             break;
         }
 

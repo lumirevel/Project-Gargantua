@@ -15,8 +15,13 @@ the source-free candidate (`kerr_ks_thin_event_certificate_v1.md`):
   `q.u_obs = 1`;
 - same unprojected DP5(4) controller, run at the candidate's validated
   relative tolerance `1e-6` regardless of `--kerr-tol`;
-- same fail-closed caps on normalized `|2H|`, `p_T`, `p_phi` and Killing
-  tensor drift (`2e-4`), never projected back;
+- fail-closed caps on normalized `|2H|`, `p_T`, `p_phi` and Killing tensor
+  drift, never projected back.  The caps are the candidate's `2e-4` for the
+  first 100 accepted steps, then `2 * tol * N_accepted`, at most `2e-3`
+  (DP5 is not symplectic; the drift of an error-controlled ray grows about
+  linearly with path length, so a fixed cap rejects long photon-ring paths
+  by construction).  Projection onto `H = 0` was tried and rejected: it moved
+  the drift into `p_phi` / `K`;
 - same horizon/escape event certificate and direct fractional-DP5 commit.
 
 The chart is regular on the polar axis and through the horizon, so the
@@ -89,10 +94,29 @@ Render metadata records `kerrChart`.
   south polar axis (e.g. 135 against neighbours of 7) that KS does not have.
 - Trace time 2.3-2.6x lower than BL (600x600: 17.6 s vs 46.0 s).
 
+- High spin (after the two fixes below): a = 0.95, 0.99, 0.998 at 600x600,
+  a = -0.99 and a near pole-on a = 0.99 view at 300x300 render with 0 failed
+  rays.
+
+## Resolved issues
+
+- a >= ~0.943: source radii were floored at `r_s = 2M` (the Schwarzschild
+  horizon), which moved the Page--Thorne inner edge from the ISCO to 2M and
+  returned `T = 0` for valid hits; ~1.3k of 90k rays failed closed at
+  a = 0.99 in both charts.  The floor is now the event horizon
+  (`disk_source_floor_norm`).  Commit-stage diagnostics: 21 = `k.u_emit`,
+  22 = source temperature, 23 = emission angle.
+- a >= 0.99: a few photon-ring rays per frame hit the fixed `2e-4` drift cap;
+  resolved by the path-length-aware caps above.
+
 ## Known issues
 
-- a=0.99: about 1.4k of 90k rays fail closed near r = 2M in both charts.
-  The failure is in the shared commit/source path, not in either tracer.
+- The BL chart still fails closed at a = 0.99 (128 invalid rays near
+  r = 1.14M, 2 rejects).  KS is the default for these renders.
+- Compose-side presentation helpers still floor some radii at `r_s`; they do
+  not feed the physical thin-surface radiance but should be audited.
+- The innermost photon-ring strands are thinner than a pixel at 1 ray/pixel
+  and render as broken dots; use supersampling for them.
 
 ## Open items before scientific promotion
 
