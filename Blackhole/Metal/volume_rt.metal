@@ -9841,6 +9841,356 @@ static inline KerrKSPlaneRootsV1 trace_kerr_ks_plane_roots_v1(float z0,
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// KS-VOL-1 (docs/realism/kerr_ks_volume_clouds_v1.md): certified entry/exit
+// events of the mri-eddy-volume-v1 slab along one cubic Hermite segment.
+//
+// The emitting volume is V = { G < 0 } with
+//   G(x) = max(|z| - zMaxInH H(r), rLo - r, r - rHi),
+//   H(r) = r clamp(hScale max(1 - sqrt(rInH / r), 0) / r, hFloor, hCap),
+// r the Kerr radius of the KS Cartesian point (same H as
+// disk_mri_eddy_field_v1 when hScale = 1.5 mdot / eta).  G is Lipschitz in x:
+//   |grad r|^2 = (r^4 + a^2 r^2) / (r^4 + a^2 z^2) <= 1 + a^2 / r^2,
+//   |dH/dr| <= max(hCap, 0.5 hScale / rInH)   (H is a min/max of hFloor r,
+//   hScale (1 - sqrt(rInH/r)) and hCap r).
+// Along the surrogate x(s), |dG/ds| <= L follows from exact bounds of the
+// quadratic dx/ds and of dH/dr over the interval's certified radius range
+// (kerr_ks_slab_local_lipschitz_v1).  An interval [lo,hi] whose ends share a side is
+// certified event-free by kerr_ks_slab_exclude_v1 (per-piece Lipschitz test
+// with eps the declared binary32 evaluation bound of each piece).  Intervals are bisected (left
+// first, so events come out ascending) down to 2^-KerrKSSlabMaxDepthV1.  A
+// side change at that width is an event (refined by bisection); an
+// unresolved same-side interval sets GRAZING and bounds the depth of any
+// entry/exit pair it could hide by grazingMargin.  An interval whose only
+// possible hidden pair is through |z| = z_max and shallower than
+// KerrKSSlabGrazeDepthInHV1 H stops early the same way (rims never do).  The certificate is with
+// respect to the Hermite surrogate; callers verify brackets with direct DP5
+// states, as the thin route does.  Overflow, budget and invalid flags are
+// fail-closed: the caller halves the step or terminates the ray.
+struct KerrKSSlabShapeV1 {
+    float a;
+    float rLo;      // inner support radius (M)
+    float rHi;      // outer support radius (M)
+    float rInH;     // radius entering H(r) (M), > 0
+    float hScale;   // 1.5 mdot / eta (M)
+    float hFloor;   // H/r floor
+    float hCap;     // H/r cap
+    float zMaxInH;  // slab half-thickness in units of H
+    float rFloor;   // lower bound on r along any traced segment (M), > 0
+};
+
+constant uint KerrKSSlabEventCapacityV1 = 8u;
+constant uint KerrKSSlabMaxDepthV1 = 14u;
+constant uint KerrKSSlabEvalBudgetV1 = 1024u;
+constant uint KerrKSSlabRefineStepsV1 = 12u;
+// Unresolved |z|-surface excursions shallower than this (units of H at the
+// interval's lowest r; H is nondecreasing in r) are declared, not refined.
+constant float KerrKSSlabGrazeDepthInHV1 = 0.01;
+constant uint KerrKSSlabFlagStartInsideV1 = 1u << 0;
+constant uint KerrKSSlabFlagEndInsideV1 = 1u << 1;
+constant uint KerrKSSlabFlagGrazingV1 = 1u << 2;
+constant uint KerrKSSlabFlagOverflowV1 = 1u << 3;
+constant uint KerrKSSlabFlagBudgetV1 = 1u << 4;
+constant uint KerrKSSlabFlagInvalidV1 = 1u << 5;
+
+struct KerrKSSlabEventsV1 {
+    uint count;
+    uint flags;
+    uint evaluations;
+    uint entering;          // bit i: event i enters V (G goes + -> -)
+    float s[8];
+    float lipschitz;        // L actually used
+    float grazingMargin;    // max hidden-excursion depth over GRAZING intervals (M)
+    float g0;
+    float g1;
+};
+
+static inline float kerr_ks_slab_scale_height_v1(float r, KerrKSSlabShapeV1 shape) {
+    float hM = shape.hScale * max(1.0 - sqrt(shape.rInH / r), 0.0);
+    return clamp(hM / r, shape.hFloor, shape.hCap) * r;
+}
+
+static inline bool kerr_ks_slab_point_v1(float4 cx, float4 cy, float4 cz,
+                                         float s,
+                                         KerrKSSlabShapeV1 shape,
+                                         thread float& r,
+                                         thread float& absZ) {
+    float3 xyz = float3(trace_kerr_ks_hermite_value_v1(cx, s),
+                        trace_kerr_ks_hermite_value_v1(cy, s),
+                        trace_kerr_ks_hermite_value_v1(cz, s));
+    float r2 = 0.0;
+    float disc = 0.0;
+    if (!kerr_ks_cartesian_radius(xyz, shape.a, r, r2, disc)) return false;
+    // Every Lipschitz bound below assumes r >= rFloor along the segment;
+    // an evaluated point under the floor (ring/horizon side) fails closed.
+    if (!(r >= shape.rFloor)) return false;
+    absZ = abs(xyz.z);
+    return true;
+}
+
+// Pieces of G: (|z| - z_max(r), rLo - r, r - rHi).  G = max of the three.
+static inline float3 kerr_ks_slab_pieces_v1(float r, float absZ,
+                                            KerrKSSlabShapeV1 shape) {
+    float zMax = shape.zMaxInH * kerr_ks_slab_scale_height_v1(r, shape);
+    return float3(absZ - zMax, shape.rLo - r, r - shape.rHi);
+}
+
+static inline float kerr_ks_slab_max3_v1(float3 p) {
+    return max(p.x, max(p.y, p.z));
+}
+
+// max over s in [lo,hi] of |d/ds (c.x + c.y s + c.z s^2 + c.w s^3)|.
+static inline float kerr_ks_slab_derivative_bound_v1(float4 c, float lo, float hi) {
+    float q0 = c.y;
+    float q1 = 2.0 * c.z;
+    float q2 = 3.0 * c.w;
+    float m = max(abs(fma(fma(q2, lo, q1), lo, q0)),
+                  abs(fma(fma(q2, hi, q1), hi, q0)));
+    if (q2 != 0.0) {
+        float sv = -q1 / (2.0 * q2);
+        if (sv > lo && sv < hi) m = max(m, abs(fma(fma(q2, sv, q1), sv, q0)));
+    }
+    return m;
+}
+
+// Lipschitz bounds (.x for |z| - z_max, .y for both rim pieces) on [lo,hi]
+// given r at both ends.  Every s in [lo,hi] lies within (hi-lo)/2 of an end,
+// so r(s) is in [r1, r2] below.  On that range q = hM/r <=
+// hScale max(1 - sqrt(rInH/r2), 0) / r1 =: qUp, and
+//   dH/dr <= hFloor                                  if qUp <= hFloor,
+//   dH/dr <= max(hFloor, hM'(max(r1, rInH)), hCap if qUp > hCap)  otherwise,
+// with hM'(r) = 0.5 hScale sqrt(rInH) r^-1.5 decreasing in r.
+// |dr/ds| uses the tighter of lr |X'| and the component form
+//   dr/dx = x r^3 / D, dr/dy = y r^3 / D, dr/dz = z r (r^2 + a^2) / D,
+//   D = r^4 + a^2 z^2 >= r^4,
+// with |x|,|y|,|z| bounded on [lo,hi] by end values + (hi-lo)/2 |X'_i|.
+// rMin returns r1, the certified lower bound of r on [lo,hi].
+static inline float2 kerr_ks_slab_local_lipschitz_v1(float4 cx, float4 cy, float4 cz,
+                                                     float lo, float hi,
+                                                     float rl, float rh,
+                                                     KerrKSSlabShapeV1 shape,
+                                                     thread float& rMin) {
+    float bx = kerr_ks_slab_derivative_bound_v1(cx, lo, hi);
+    float by = kerr_ks_slab_derivative_bound_v1(cy, lo, hi);
+    float bz = kerr_ks_slab_derivative_bound_v1(cz, lo, hi);
+    float dX = sqrt(bx * bx + by * by + bz * bz);
+    float lrRoot = sqrt(1.0 + (shape.a * shape.a) / (shape.rFloor * shape.rFloor));
+    float hw = 0.5 * (hi - lo);
+    float reach = hw * lrRoot * dX;
+    float r1 = max(min(rl, rh) - reach, shape.rFloor);
+    float r2 = max(max(rl, rh) + reach, r1);
+    rMin = r1;
+    float3 pLo = float3(trace_kerr_ks_hermite_value_v1(cx, lo),
+                        trace_kerr_ks_hermite_value_v1(cy, lo),
+                        trace_kerr_ks_hermite_value_v1(cz, lo));
+    float3 pHi = float3(trace_kerr_ks_hermite_value_v1(cx, hi),
+                        trace_kerr_ks_hermite_value_v1(cy, hi),
+                        trace_kerr_ks_hermite_value_v1(cz, hi));
+    float3 xm = max(abs(pLo), abs(pHi)) + hw * float3(bx, by, bz);
+    float r1sq = r1 * r1;
+    float r2sq = r2 * r2;
+    float radial = r2 * (r2sq * (xm.x * bx + xm.y * by)
+                         + (r2sq + shape.a * shape.a) * xm.z * bz) / (r1sq * r1sq);
+    float lr = sqrt(1.0 + (shape.a * shape.a) / (r1 * r1));
+    float drds = min(lr * dX, radial);
+    float qUp = shape.hScale * max(1.0 - sqrt(shape.rInH / r2), 0.0) / r1;
+    float lh = shape.hFloor;
+    if (qUp > shape.hFloor) {
+        float rq = max(r1, shape.rInH);
+        lh = max(lh, 0.5 * shape.hScale * sqrt(shape.rInH) / (rq * sqrt(rq)));
+        if (qUp > shape.hCap) lh = max(lh, shape.hCap);
+    }
+    float2 lip = float2(bz + shape.zMaxInH * lh * drds, drds);
+#if defined(BH_KS_SLAB_EVENT_PROBE_MUTATE_LIPSCHITZ) && \
+    (BH_KS_SLAB_EVENT_PROBE_MUTATE_LIPSCHITZ)
+    return lip * 0.05;   // validation-only mutation: unsound bound
+#else
+    return lip * 1.001;  // covers rounding of the bound itself
+#endif
+}
+
+// Same-side interval test.  Outside at both ends: certified if any piece is
+// positive at both ends with |g(lo)| + |g(hi)| > L w + 2 eps.  Inside at both
+// ends (all pieces negative): certified if every piece passes that test.
+// Otherwise returns false and slack = 2 x the deepest excursion the interval
+// could hide (G level).
+static inline bool kerr_ks_slab_exclude_v1(float3 pl, float3 ph, bool inside,
+                                           float2 lip, float width, float eps,
+                                           thread float& slack) {
+    float3 li = float3(lip.x, lip.y, lip.y) * width + 2.0 * eps;
+    float3 si = li - (abs(pl) + abs(ph));
+    if (inside) {
+        slack = max(si.x, max(si.y, si.z));
+        return slack < 0.0;
+    }
+    slack = max(lip.x, lip.y) * width + 2.0 * eps
+          - (kerr_ks_slab_max3_v1(pl) + kerr_ks_slab_max3_v1(ph));
+    for (uint i = 0u; i < 3u; ++i) {
+        if (pl[i] > 0.0 && ph[i] > 0.0) {
+            if (si[i] < 0.0) return true;
+            slack = min(slack, si[i]);
+        }
+    }
+    return slack < 0.0;
+}
+
+static inline float4 kerr_ks_slab_hermite_coefficients_v1(float x0, float x1,
+                                                          float m0, float m1) {
+    return float4(x0, m0,
+                  -3.0 * x0 - 2.0 * m0 + 3.0 * x1 - m1,
+                  2.0 * x0 + m0 - 2.0 * x1 + m1);
+}
+
+static inline KerrKSSlabEventsV1 kerr_ks_slab_events_v1(float4 cx,
+                                                        float4 cy,
+                                                        float4 cz,
+                                                        KerrKSSlabShapeV1 shape) {
+    KerrKSSlabEventsV1 out;
+    out.count = 0u;
+    out.flags = 0u;
+    out.evaluations = 0u;
+    out.entering = 0u;
+    for (uint i = 0u; i < KerrKSSlabEventCapacityV1; ++i) out.s[i] = -1.0;
+    out.lipschitz = 0.0;
+    out.grazingMargin = 0.0;
+    out.g0 = 0.0;
+    out.g1 = 0.0;
+    if (!all(isfinite(cx)) || !all(isfinite(cy)) || !all(isfinite(cz)) ||
+        !(shape.rInH > 0.0) || !(shape.rFloor > 0.0) ||
+        !(shape.hFloor > 0.0) || !(shape.hCap >= shape.hFloor) ||
+        !(shape.hScale >= 0.0) || !(shape.zMaxInH > 0.0) ||
+        !(shape.rHi > shape.rLo) || !isfinite(shape.a) || !isfinite(shape.rHi)) {
+        out.flags |= KerrKSSlabFlagInvalidV1;
+        return out;
+    }
+    // Declared binary32 evaluation bound of each piece (radius solve, H, |z|).
+    float eps = 1.0e-5 * max(1.0, shape.rHi);
+
+    float r0 = 0.0, z0 = 0.0, r1 = 0.0, z1 = 0.0;
+    if (!kerr_ks_slab_point_v1(cx, cy, cz, 0.0, shape, r0, z0) ||
+        !kerr_ks_slab_point_v1(cx, cy, cz, 1.0, shape, r1, z1)) {
+        out.flags |= KerrKSSlabFlagInvalidV1;
+        return out;
+    }
+    out.evaluations = 2u;
+    out.g0 = kerr_ks_slab_max3_v1(kerr_ks_slab_pieces_v1(r0, z0, shape));
+    out.g1 = kerr_ks_slab_max3_v1(kerr_ks_slab_pieces_v1(r1, z1, shape));
+    float rootRMin = 0.0;
+    float2 rootLip = kerr_ks_slab_local_lipschitz_v1(cx, cy, cz, 0.0, 1.0,
+                                                     r0, r1, shape, rootRMin);
+    out.lipschitz = max(rootLip.x, rootLip.y);
+    if (!isfinite(out.lipschitz) || !isfinite(out.g0) || !isfinite(out.g1)) {
+        out.flags |= KerrKSSlabFlagInvalidV1;
+        return out;
+    }
+    if (out.g0 < 0.0) out.flags |= KerrKSSlabFlagStartInsideV1;
+    if (out.g1 < 0.0) out.flags |= KerrKSSlabFlagEndInsideV1;
+
+    float stLo[KerrKSSlabMaxDepthV1 + 2u];
+    float stHi[KerrKSSlabMaxDepthV1 + 2u];
+    float stRl[KerrKSSlabMaxDepthV1 + 2u];
+    float stRh[KerrKSSlabMaxDepthV1 + 2u];
+    float stZl[KerrKSSlabMaxDepthV1 + 2u];
+    float stZh[KerrKSSlabMaxDepthV1 + 2u];
+    uint stD[KerrKSSlabMaxDepthV1 + 2u];
+    stLo[0] = 0.0; stHi[0] = 1.0; stRl[0] = r0; stRh[0] = r1;
+    stZl[0] = z0; stZh[0] = z1; stD[0] = 0u;
+    uint top = 1u;
+    while (top > 0u) {
+        top -= 1u;
+        float lo = stLo[top];
+        float hi = stHi[top];
+        float rl = stRl[top];
+        float rh = stRh[top];
+        float zl = stZl[top];
+        float zh = stZh[top];
+        uint depth = stD[top];
+        float3 pl = kerr_ks_slab_pieces_v1(rl, zl, shape);
+        float3 ph = kerr_ks_slab_pieces_v1(rh, zh, shape);
+        bool inLo = kerr_ks_slab_max3_v1(pl) < 0.0;
+        bool inHi = kerr_ks_slab_max3_v1(ph) < 0.0;
+        if (inLo == inHi) {
+            // Both bounds hold on [lo,hi]; the root one also caps the local one.
+            float rMin = rootRMin;
+            float2 lip = rootLip;
+            if (depth > 0u) {
+                float localRMin = 0.0;
+                lip = min(rootLip, kerr_ks_slab_local_lipschitz_v1(
+                      cx, cy, cz, lo, hi, rl, rh, shape, localRMin));
+                rMin = max(rootRMin, localRMin);
+            }
+            float slack = 0.0;
+            if (kerr_ks_slab_exclude_v1(pl, ph, inLo, lip, hi - lo, eps, slack)) {
+                continue;                              // certified event-free
+            }
+            // Declared grazing-depth stop, |z| piece only.  If the rim pieces
+            // cannot change side here (inside: both certified negative;
+            // outside: |z| - z_max positive at both ends), any hidden
+            // entry/exit pair stays within depthZ of |z| = z_max.  Below
+            // KerrKSSlabGrazeDepthInHV1 H, that sliver's density is at the
+            // level of the declared 4H truncation, so it is not resolved.
+            float3 si = float3(lip.x, lip.y, lip.y) * (hi - lo) + 2.0 * eps
+                      - (abs(pl) + abs(ph));
+            bool zOnly = inLo ? (si.y < 0.0 && si.z < 0.0)
+                              : (pl.x > 0.0 && ph.x > 0.0);
+            float depthZ = 0.5 * si.x;
+            if (zOnly && depthZ <= KerrKSSlabGrazeDepthInHV1 *
+                    kerr_ks_slab_scale_height_v1(rMin, shape)) {
+                out.flags |= KerrKSSlabFlagGrazingV1;
+                out.grazingMargin = max(out.grazingMargin, depthZ);
+                continue;
+            }
+            if (depth >= KerrKSSlabMaxDepthV1) {
+                out.flags |= KerrKSSlabFlagGrazingV1;
+                out.grazingMargin = max(out.grazingMargin, 0.5 * slack);
+                continue;
+            }
+        } else if (depth >= KerrKSSlabMaxDepthV1) {
+            if (out.count >= KerrKSSlabEventCapacityV1) {
+                out.flags |= KerrKSSlabFlagOverflowV1;
+                break;
+            }
+            float left = lo;
+            float right = hi;
+            for (uint it = 0u; it < KerrKSSlabRefineStepsV1; ++it) {
+                float mid = 0.5 * (left + right);
+                float rm = 0.0, zm = 0.0;
+                if (!kerr_ks_slab_point_v1(cx, cy, cz, mid, shape, rm, zm)) {
+                    out.flags |= KerrKSSlabFlagInvalidV1;
+                    return out;
+                }
+                out.evaluations += 1u;
+                bool inMid = kerr_ks_slab_max3_v1(
+                    kerr_ks_slab_pieces_v1(rm, zm, shape)) < 0.0;
+                if (inMid == inLo) left = mid; else right = mid;
+            }
+            out.s[out.count] = 0.5 * (left + right);
+            if (inHi) out.entering |= 1u << out.count;
+            out.count += 1u;
+            continue;
+        }
+        if (out.evaluations >= KerrKSSlabEvalBudgetV1) {
+            out.flags |= KerrKSSlabFlagBudgetV1;
+            break;
+        }
+        float mid = 0.5 * (lo + hi);
+        float rm = 0.0, zm = 0.0;
+        if (!kerr_ks_slab_point_v1(cx, cy, cz, mid, shape, rm, zm)) {
+            out.flags |= KerrKSSlabFlagInvalidV1;
+            return out;
+        }
+        out.evaluations += 1u;
+        // Right child below left child: the left half is examined first.
+        stLo[top] = mid; stHi[top] = hi; stRl[top] = rm; stRh[top] = rh;
+        stZl[top] = zm; stZh[top] = zh; stD[top] = depth + 1u;
+        top += 1u;
+        stLo[top] = lo; stHi[top] = mid; stRl[top] = rl; stRh[top] = rm;
+        stZl[top] = zl; stZh[top] = zm; stD[top] = depth + 1u;
+        top += 1u;
+    }
+    return out;
+}
+
 static inline bool trace_kerr_ks_direct_state_v1(KerrKSCartState parent,
                                                  float parentStep,
                                                  float fraction,
@@ -16736,6 +17086,64 @@ kernel void kerrKSObserverLaunchProbeV1(
     out.header.w = outputFinite ? KerrKSObserverLaunchProbeValidV1
                                 : KerrKSObserverLaunchProbeNonFiniteOutputV1;
     outputs[gid] = out;
+}
+#endif
+
+#if defined(BH_ENABLE_KS_SLAB_EVENT_PROBE) && \
+    (BH_ENABLE_KS_SLAB_EVENT_PROBE)
+// KS-VOL-1 validation-only readback of kerr_ks_slab_events_v1.  The ABI is
+// isolated from PackedParams and every renderer dispatch function.
+struct KerrKSSlabEventProbeInputV1 {
+    uint4 header;    // row id, flags (bit 0 valid), 0, 0
+    float4 X0;       // xyz at s = 0, w unused
+    float4 X1;       // xyz at s = 1
+    float4 M0;       // dX/ds at s = 0
+    float4 M1;       // dX/ds at s = 1
+    float4 shapeA;   // a, rLo, rHi, rInH
+    float4 shapeB;   // hScale, hFloor, hCap, zMaxInH
+    float4 shapeC;   // rFloor, 0, 0, 0
+};
+
+struct KerrKSSlabEventProbeOutputV1 {
+    uint4 header;    // marker "KSSE", count, flags, evaluations
+    uint4 misc;      // entering mask, row id, 0, 0
+    float4 s0;
+    float4 s1;
+    float4 diag;     // lipschitz, grazingMargin, g0, g1
+};
+
+kernel void kerrKSSlabEventProbeV1(
+    device const KerrKSSlabEventProbeInputV1* inputs [[buffer(0)]],
+    device KerrKSSlabEventProbeOutputV1* outputs [[buffer(1)]],
+    constant uint& rowCount [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= rowCount) return;
+    KerrKSSlabEventProbeInputV1 input = inputs[gid];
+    KerrKSSlabShapeV1 shape;
+    shape.a = input.shapeA.x;
+    shape.rLo = input.shapeA.y;
+    shape.rHi = input.shapeA.z;
+    shape.rInH = input.shapeA.w;
+    shape.hScale = input.shapeB.x;
+    shape.hFloor = input.shapeB.y;
+    shape.hCap = input.shapeB.z;
+    shape.zMaxInH = input.shapeB.w;
+    shape.rFloor = input.shapeC.x;
+    float4 cx = kerr_ks_slab_hermite_coefficients_v1(
+        input.X0.x, input.X1.x, input.M0.x, input.M1.x);
+    float4 cy = kerr_ks_slab_hermite_coefficients_v1(
+        input.X0.y, input.X1.y, input.M0.y, input.M1.y);
+    float4 cz = kerr_ks_slab_hermite_coefficients_v1(
+        input.X0.z, input.X1.z, input.M0.z, input.M1.z);
+    KerrKSSlabEventsV1 ev = kerr_ks_slab_events_v1(cx, cy, cz, shape);
+    if ((input.header.y & 1u) == 0u) ev.flags |= KerrKSSlabFlagInvalidV1;
+    KerrKSSlabEventProbeOutputV1 value;
+    value.header = uint4(0x4b535345u, ev.count, ev.flags, ev.evaluations);
+    value.misc = uint4(ev.entering, input.header.x, 0u, 0u);
+    value.s0 = float4(ev.s[0], ev.s[1], ev.s[2], ev.s[3]);
+    value.s1 = float4(ev.s[4], ev.s[5], ev.s[6], ev.s[7]);
+    value.diag = float4(ev.lipschitz, ev.grazingMargin, ev.g0, ev.g1);
+    outputs[gid] = value;
 }
 #endif
 
