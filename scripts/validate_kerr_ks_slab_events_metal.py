@@ -321,6 +321,17 @@ def make_cases(seed: int):
             zt = zm * scale_height(rr + 0.2, shape_f32(shape))
             add(f"{key}/rim_vertical_{rr:g}", "rim", key,
                 (rr + 0.2, 0.0, 2.0 * zt + 1.0), (rr + 0.2, 0.0, -2.0 * zt - 1.0))
+        # Rim-hugging: short midplane chords tangent to r = rr + delta, so
+        # the whole segment stays within the binary32 evaluation band of a
+        # rim.  Subdivision cannot certify these (a full-frame ray stalled
+        # here at every step size); they must resolve without fail-closed.
+        e32r = 1.0e-5 * max(1.0, rhi)
+        for rr in (rlo, rhi):
+            for delta in (-2.0, -0.5, 0.0, 0.5, 2.0):
+                for ln in (1e-3, 1e-2, 0.1):
+                    x0 = rr + delta * e32r
+                    add(f"{key}/rimhug_{rr:g}_d{delta:g}_l{ln:g}", "rimhug", key,
+                        (x0, -0.5 * ln, 0.0), (x0, 0.5 * ln, 0.0))
         for k, r0 in enumerate((1.1 * rlo, 0.25 * rhi, 0.75 * rhi)):
             add(f"{key}/faceon{k}", "faceon", key,
                 (r0 * 0.6, r0 * 0.8, 30.0), (r0 * 0.6, r0 * 0.8, -30.0))
