@@ -497,4 +497,84 @@ static inline float comp_limb_factor(float mu, constant Params& P) {
     // relative angular form but integrated to 0.8, silently losing 20%.
     return 0.5 + 0.75 * m;
 }
+
+// Grey-Eddington monochromatic limb law v1
+// (docs/realism/thin_limb_grey_eddington_mono_v1.md).  Emergent intensity of
+// a grey atmosphere T^4(tau) = 3/4 T_eff^4 (tau + 2/3), per wavelength:
+//   I_lambda(mu) = int_0^inf B_lambda(T(mu x)) e^{-x} dx
+// on 6-node Gauss-Laguerre.  T scales homogeneously, so tScale is the
+// observed (g f_col T_eff) temperature.  Bolometrically sum_i w_i s_i^4 =
+// 0.5 + 0.75 mu exactly (T^4 is linear in x), i.e. comp_limb_factor.
+constant float kThinLimbGLX[6] = {
+    0.22284660417926068f, 1.1889321016726230f, 2.9927363260593141f,
+    5.7751435691045105f, 9.8374674183825899f, 15.982873980601702f };
+constant float kThinLimbGLW[6] = {
+    0.45896467394996360f, 0.41700083077212099f, 0.11337338207404498f,
+    0.010399197453149075f, 2.6101720281493206e-4f, 8.9854790642962124e-7f };
+
+// Depth-to-temperature scale s_i = (3/4 (mu x_i + 2/3))^{1/4} at each node.
+static inline void comp_thin_limb_grey_scales_v1(float mu, thread float* s) {
+    float m = clamp(mu, 0.0, 1.0);
+    for (uint i = 0u; i < 6u; ++i) {
+        s[i] = precise::sqrt(precise::sqrt(0.75 * (m * kThinLimbGLX[i] + (2.0 / 3.0))));
+    }
+}
+
+// sum_i w_i B_lambda(tScale s_i): monochromatic emergent intensity, in the
+// same units as comp_planck_lambda.
+static inline float comp_thin_limb_grey_planck_lambda_v1(float lamM, float tScale,
+                                                          thread const float* s) {
+    float b = 0.0;
+    for (uint i = 0u; i < 6u; ++i) {
+        b += kThinLimbGLW[i] * comp_planck_lambda(lamM, tScale * s[i]);
+    }
+#if defined(BH_THIN_LIMB_MUTATE_BOLOMETRIC) && (BH_THIN_LIMB_MUTATE_BOLOMETRIC)
+    // Validation mutation: the bolometric law per wavelength (must fail L1).
+    b = 0.0;
+    for (uint i = 0u; i < 6u; ++i) {
+        b += kThinLimbGLW[i] * s[i] * s[i] * s[i] * s[i];
+    }
+    b *= comp_planck_lambda(lamM, tScale);
+#endif
+    return b;
+}
+
+#if defined(BH_ENABLE_THIN_LIMB_PROBE) && (BH_ENABLE_THIN_LIMB_PROBE)
+// Validation-only probe (gates L1/L2): I_lambda(mu), B_lambda(T) and
+// sum_i w_i s_i^4 for (lambda, T, mu) rows.  Isolated from PackedParams.
+struct ThinLimbProbeInputV1 {
+    uint4 header;    // row id, 0, 0, 0
+    float4 row;      // lambda (nm), T (K), mu, 0
+};
+
+struct ThinLimbProbeOutputV1 {
+    uint4 header;    // marker "TLMB", row id, 0, 0
+    float4 value;    // I_lambda, B_lambda(T), sum w s^4, 0.5 + 0.75 mu
+};
+
+kernel void thinLimbGreyEddingtonProbeV1(
+    device const ThinLimbProbeInputV1* inputs [[buffer(0)]],
+    device ThinLimbProbeOutputV1* outputs [[buffer(1)]],
+    constant uint& rowCount [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= rowCount) return;
+    ThinLimbProbeInputV1 input = inputs[gid];
+    float lamM = input.row.x * 1e-9;
+    float T = input.row.y;
+    float mu = input.row.z;
+    float s[6];
+    comp_thin_limb_grey_scales_v1(mu, s);
+    float bol = 0.0;
+    for (uint i = 0u; i < 6u; ++i) {
+        float s2 = s[i] * s[i];
+        bol += kThinLimbGLW[i] * s2 * s2;
+    }
+    ThinLimbProbeOutputV1 o;
+    o.header = uint4(0x544C4D42u, input.header.x, 0u, 0u);
+    o.value = float4(comp_thin_limb_grey_planck_lambda_v1(lamM, T, s),
+                     comp_planck_lambda(lamM, T), bol,
+                     0.5 + 0.75 * clamp(mu, 0.0, 1.0));
+    outputs[gid] = o;
+}
+#endif
 #endif

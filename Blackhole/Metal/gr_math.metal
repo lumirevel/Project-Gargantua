@@ -154,7 +154,7 @@ struct Params {
     float  thinHOverROuter; // outer-disk thermal photosphere H/R
     float  thinWeightPowerEmission; // exponent for thermal j weighting
     float  thinWeightPowerAbsorption; // exponent for thermal alpha weighting
-    float  _padThinPhotosphere;
+    uint   thinLimbLawMode;      // thin body limb law: 0 bolometric 0.5+0.75mu, 1 grey-Eddington monochromatic (was padding)
     uint   coronaLayerEnabled; // 1=limit visible thin/kappa branch to a broad corona layer
     float  coronaHOverR; // broad coronal emitting-layer H/R
     float  coronaWeightPower; // exponent for coronal j/a weighting

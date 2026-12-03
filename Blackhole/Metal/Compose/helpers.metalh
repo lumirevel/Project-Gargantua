@@ -1086,6 +1086,40 @@ static inline float3 comp_visible_blackbody_rgb_from_observed_temp(float tObserv
     return comp_xyz_to_rgb(float3(X, Y, Z));
 }
 
+// Thin-body visible spectrum with the grey-Eddington monochromatic limb law
+// (docs/realism/thin_limb_grey_eddington_mono_v1.md).  Same band sum and
+// units as comp_visible_blackbody_rgb_from_observed_temp, which, times
+// comp_limb_factor(mu), is its bolometric-law counterpart.
+static inline float3 comp_visible_grey_eddington_rgb_v1(float tObserved,
+                                                       float colorDilution,
+                                                       float mu,
+                                                       constant ComposeParams& C)
+{
+    float s[6];
+    comp_thin_limb_grey_scales_v1(mu, s);
+    float3 xyz = float3(0.0);
+    float3 comp = float3(0.0);
+    bool kahan = (C.precisionMode != 0u);
+    float step = max(C.spectralStep, 0.25);
+    float dLamM = step * 1e-9;
+    for (float lam = 380.0; lam <= 750.001; lam += step) {
+        float xBar, yBar, zBar;
+        comp_cie_xyz_bar(lam, xBar, yBar, zBar);
+        float b = comp_thin_limb_grey_planck_lambda_v1(lam * 1e-9, tObserved, s)
+                * colorDilution * dLamM;
+        float3 term = b * float3(xBar, yBar, zBar);
+        if (kahan) {
+            float3 y = term - comp;
+            float3 t = xyz + y;
+            comp = (t - xyz) - y;
+            xyz = t;
+        } else {
+            xyz += term;
+        }
+    }
+    return comp_xyz_to_rgb(xyz);
+}
+
 static inline float comp_frequency_shift_from_record(const CollisionInfo rec,
                                                      constant Params& P,
                                                      constant ComposeParams& C)
@@ -1195,9 +1229,15 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
         e.colorDilution = 1.0 / pow(fCol, 4.0);
     }
 
-    e.rgb = comp_visible_blackbody_rgb_from_observed_temp(e.tObserved, e.colorDilution, C);
     float mu = comp_emitter_limb_mu(rec);
-    e.rgb *= comp_limb_factor(mu, P);
+    if (P.thinLimbLawMode == 1u && FC_PHYSICS_MODE != 2u) {
+        // grey-eddington-mono-v1: per-wavelength limb law of the grey
+        // atmosphere; bolometrically identical to 0.5 + 0.75 mu.
+        e.rgb = comp_visible_grey_eddington_rgb_v1(e.tObserved, e.colorDilution, mu, C);
+    } else {
+        e.rgb = comp_visible_blackbody_rgb_from_observed_temp(e.tObserved, e.colorDilution, C);
+        e.rgb *= comp_limb_factor(mu, P);
+    }
     e.bodyRgb = e.rgb;
     if (thinVisibleReference && C.realismProfile == 7u) {
         e.atlasActivity = clamp(rec.noise, 0.0, 1.0);
