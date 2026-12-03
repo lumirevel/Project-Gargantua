@@ -10107,6 +10107,15 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
     float h = max(P.h, 1.0e-6);
     float hMin = max(min(P.h * 0.0001, 1.0e-5), 1.0e-7);
     float hMax = max(P.h * 8.0, hMin);
+    // Far-field step cap.  A fixed affine cap (8 h) makes the step count grow
+    // linearly with camera distance: a camera at ~444 M ran escaping rays into
+    // the step limit and took ~65x longer per ray than one at 44 M.  Beyond
+    // kKSFarFieldRadiusM the cap grows with r; DP5 error control, the
+    // conservation caps and the certified surface/event root search still
+    // govern every step.
+    constexpr float kKSFarFieldRadiusM = 64.0;
+    constexpr float kKSFarFieldStepFraction = 0.02;
+    float currentR = initialGeometry.r;
     int stepMultiplier = max(P.kerrSubsteps, 1);
     int targetSteps = min(P.maxSteps * stepMultiplier, 40000);
     int accepted = 0;
@@ -10137,10 +10146,12 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
             gate.absoluteTolerance, gate.absoluteTolerance,
             gate.relativeTolerance, trial
         );
+        float hMaxLocal = (currentR > kKSFarFieldRadiusM)
+            ? max(hMax, kKSFarFieldStepFraction * currentR) : hMax;
         KerrKSCartAdaptiveDecision decision;
         if (!kerr_ks_cartesian_adaptive_decision(
                 trialValid, trialValid ? trial.errorNorm : 0.0,
-                h, hMin, hMax, decision)) {
+                h, hMin, hMaxLocal, decision)) {
             info.terminalStatus = RayTerminalStatusInvalidState;
             info.noise = 8.0;
             break;
@@ -10372,6 +10383,7 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         }
 
         state = trial.state5;
+        currentR = trialGeometry.r;
         affine += parentStep;
         h = decision.nextStep;
     }
