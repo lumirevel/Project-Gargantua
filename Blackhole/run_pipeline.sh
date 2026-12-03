@@ -4017,8 +4017,11 @@ Advanced options:
   Geometry:
     --preset --camX --camY --camZ --fov --roll --metric --spin
     --geodesic-integrator <legacy|cartesian-ks-candidate>
-    --kerr-chart <bl|ks>   Kerr thin-surface ray chart: bl = Boyer-Lindquist (default),
-                           ks = outgoing Cartesian Kerr-Schild (regular on the polar axis)
+    --kerr-chart <auto|bl|ks>  Kerr thin-surface ray chart. auto (default) = outgoing
+                           Cartesian Kerr-Schild (regular on the polar axis) for Kerr
+                           razor-thin renders; Boyer-Lindquist for paper-grade admission,
+                           observer worldlines, volume/GRMHD sources and the KS candidate.
+                           bl / ks force a chart.
     --kerr-substeps --kerr-tol --kerr-escape-mult
     --h <Delta-lambda/M>  Dimensionless affine step in geometrized M=GM/c^2 units;
                           Schwarzschild converts it with t_g=GM/c^3.
@@ -5447,9 +5450,9 @@ while [[ "$#" -gt 0 ]]; do
       val="$1"
       shift
       case "$val" in
-        bl|boyer-lindquist|legacy|ks|kerr-schild|cartesian-ks) ;;
+        auto|bl|boyer-lindquist|legacy|ks|kerr-schild|cartesian-ks) ;;
         *)
-          echo "error: --kerr-chart must be bl or ks" >&2
+          echo "error: --kerr-chart must be auto, bl or ks" >&2
           exit 2
           ;;
       esac

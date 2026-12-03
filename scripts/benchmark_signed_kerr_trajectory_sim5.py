@@ -1092,6 +1092,7 @@ def generate_params(renderer: Path, out_dir: Path) -> dict[str, Any]:
     fixture.mkdir(exist_ok=True)
     command = [
         str(renderer), "--width", "8", "--height", "6", "--preset", "fast",
+        "--kerr-chart", "bl",  # BL-integrator contract; KS is the render default
         "--metric", "kerr", "--spin", str(SPIN),
         "--camX", "10", "--camY", "0", "--camZ", "3",
         "--fov", "45", "--roll", "0", "--observer-frame", "zamo",

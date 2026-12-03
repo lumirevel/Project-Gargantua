@@ -1647,7 +1647,7 @@ enum RenderOutputs {
                 ? "not-applicable"
                 : (config.kerrChartMode == 1
                     ? (config.spinArg == 0.0
-                        ? "schwarzschild-planar (kerr-chart ks requested at a=0)"
+                        ? "schwarzschild-planar (a=0)"
                         : "outgoing-cartesian-kerr-schild-thin-surface-v1")
                     : "boyer-lindquist"),
             kerrSubsteps: config.kerrSubstepsArg,

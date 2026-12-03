@@ -32,6 +32,16 @@ into the Metal renderer.
 is not publication-grade provenance until its compact manifest and metrics are
 copied into a versioned evidence directory or immutable artifact store.
 
+## KS production thin surface (2026-12-03)
+
+Kerr razor-thin surface renders now default to the outgoing Cartesian KS
+chart (`--kerr-chart auto`), with a certified-by-DP5 plane event and the
+shared BL emission commit; see `kerr_ks_production_thin_surface_v1.md`.
+Status: `RENDER-DEFAULT / FAIL-PROMOTION`.  Evidence is a BL-vs-KS
+cross-check (terminal class and `g` agreement, BL pole speckles removed),
+not an external comparator; paper-grade admission, observer worldlines and
+volume sources stay on BL.
+
 ## Current default-off KS event integration (2026-07-28)
 
 The current source wires the opt-in `cartesian-ks-candidate` renderer to a

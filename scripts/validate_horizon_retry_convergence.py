@@ -313,6 +313,7 @@ def render(
         "--quality", "preview",
         "--presentation", presentation,
         "--look", "linear",
+        "--kerr-chart", "bl",  # BL-integrator contract; KS is the render default
         "--metric", route.metric,
         "--spin", str(route.spin),
         "--width", str(args.width),

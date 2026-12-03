@@ -306,6 +306,7 @@ def run_bundle_equivalence_fixture(
         command = [
             str(binary),
             "--width", "8", "--height", "6", "--preset", "fast",
+            "--kerr-chart", "bl",  # BL-integrator contract; KS is the render default
             "--metric", "kerr", "--spin", "0.5",
             "--camX", "10", "--camY", "0", "--camZ", "3", "--fov", "45",
             "--disk-mode", "thin", "--disk-model", "flow",

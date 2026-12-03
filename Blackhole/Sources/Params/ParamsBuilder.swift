@@ -113,15 +113,19 @@ enum ParamsBuilder {
     // Production chart for Kerr razor-thin surface rays.  "ks" integrates
     // primary rays in the horizon- and axis-regular outgoing Cartesian
     // Kerr-Schild chart and maps only the disk event back to Boyer-Lindquist.
-    let kerrChartRaw = stringArg("--kerr-chart", default: "bl").lowercased()
-    let kerrChartMode: UInt32
+    // "auto" (default) resolves below, once the source and admission lane
+    // are known.
+    let kerrChartRaw = stringArg("--kerr-chart", default: "auto").lowercased()
+    let kerrChartRequested: UInt32?
     switch kerrChartRaw {
+    case "auto":
+        kerrChartRequested = nil
     case "bl", "boyer-lindquist", "legacy":
-        kerrChartMode = 0
+        kerrChartRequested = 0
     case "ks", "kerr-schild", "cartesian-ks":
-        kerrChartMode = 1
+        kerrChartRequested = 1
     default:
-        fail("--kerr-chart must be bl or ks", code: 2)
+        fail("--kerr-chart must be auto, bl or ks", code: 2)
     }
     ParamsBuilderDiagnostics.emitDeprecatedWarnings(kerrImpactScaleArg: kerrImpactScaleArg)
     let diskFlowTimeArg = doubleArg("--disk-time", default: 0.0)
@@ -1019,7 +1023,38 @@ enum ParamsBuilder {
         }
     }
 
+    // auto: the Kerr-Schild chart is the production default for Kerr
+    // razor-thin surface renders.  Boyer-Lindquist is kept where its own
+    // evidence is bound: paper-grade admission (the packed-params claim vector
+    // and ledgers were recorded on the BL route), observer worldlines (their
+    // per-row event schedule has only been validated on BL), the source-free
+    // KS candidate lane, and every non-thin or volume source.
+    let scienceAdmissionRequested =
+        cliArguments.contains("--science-certification") ||
+        cliArguments.contains("--print-science-admission-candidate")
+    let kerrChartMode: UInt32 = kerrChartRequested ?? (
+        (metricName == "kerr" && diskPhysicsModeID == 0 &&
+         !diskVolumeEnabled && !diskSpectralVolumeEnabled &&
+         !ksPrimaryCandidateEnabled && !scienceAdmissionRequested &&
+         observerWorldlineResolution == nil &&
+         ksObserverWorldlineDiagnosticResolution == nil) ? 1 : 0
+    )
+    if kerrChartRequested == 1 && scienceAdmissionRequested {
+        fail(
+            "--kerr-chart ks has no paper-grade admission evidence yet; "
+            + "use --kerr-chart bl (or omit it) with --science-certification",
+            code: 2
+        )
+    }
     if kerrChartMode == 1 {
+        if observerWorldlineResolution != nil ||
+            ksObserverWorldlineDiagnosticResolution != nil {
+            fail(
+                "--kerr-chart ks is not validated with observer worldlines; "
+                + "use --kerr-chart bl",
+                code: 2
+            )
+        }
         if ksPrimaryCandidateEnabled {
             fail(
                 "--kerr-chart ks and --geodesic-integrator cartesian-ks-candidate "

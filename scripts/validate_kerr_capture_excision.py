@@ -262,6 +262,7 @@ def render_variant(
         "--disk-atlas-stack", str(manifest),
         "--quality", "preview", "--width", str(width), "--height", str(height),
         "--ssaa", "1", "--maxSteps", str(max_steps), "--h", str(h),
+        "--kerr-chart", "bl",  # BL-integrator contract; KS is the render default
         "--metric", "kerr", "--spin", str(SPIN),
         "--camX", "0", "--camY", "-18.0", "--camZ", "5.54",
         "--fov", "58", "--roll", "0", "--presentation", "eye",

@@ -116,6 +116,7 @@ def render_case(
         "scientific",
         "--look",
         "linear",
+        "--kerr-chart", "bl",  # BL-integrator contract; KS is the render default
         "--metric",
         fixture.metric,
         "--spin",

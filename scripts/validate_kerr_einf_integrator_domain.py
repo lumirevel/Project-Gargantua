@@ -270,6 +270,7 @@ def base_command(
     command = [
         str(binary),
         "--width", "2", "--height", "2",
+        "--kerr-chart", "bl",  # BL-integrator contract; KS is the render default
         "--metric", metric_name, "--spin", f"{spin:.17g}",
         "--camX", f"{cam_x:.17g}", "--camY", "0", "--camZ", f"{cam_z:.17g}",
         "--fov", f"{fov_degrees:.17g}", "--roll", "0",
