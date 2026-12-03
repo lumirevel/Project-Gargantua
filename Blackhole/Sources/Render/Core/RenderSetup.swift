@@ -52,6 +52,9 @@ struct RenderRuntime {
     let lumHistLinearTileCloudPipeline: MTLComputePipelineState
     let solveCloudStatsPipeline: MTLComputePipelineState
     let solveExposurePipeline: MTLComputePipelineState
+    let composePyrBuild0Pipeline: MTLComputePipelineState
+    let composePyrDownPipeline: MTLComputePipelineState
+    let composePyrUpAddPipeline: MTLComputePipelineState
     let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
     let grmhdUnitsReadbackPipeline: MTLComputePipelineState?
     let observerWorldlineReadbackPipeline: MTLComputePipelineState?
@@ -871,6 +874,9 @@ enum RenderSetup {
             lumHistLinearTileCloudPipeline: pipelines.lumHistLinearTileCloudPipeline,
             solveCloudStatsPipeline: pipelines.solveCloudStatsPipeline,
             solveExposurePipeline: pipelines.solveExposurePipeline,
+            composePyrBuild0Pipeline: pipelines.composePyrBuild0Pipeline,
+            composePyrDownPipeline: pipelines.composePyrDownPipeline,
+            composePyrUpAddPipeline: pipelines.composePyrUpAddPipeline,
             mriAtlasSourceRefreshPipeline: pipelines.mriAtlasSourceRefreshPipeline,
             grmhdUnitsReadbackPipeline: grmhdUnitsReadbackPipeline,
             observerWorldlineReadbackPipeline: observerWorldlineReadbackPipeline,

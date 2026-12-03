@@ -8,6 +8,111 @@ struct RenderComposeFullGPUPhaseResult {
 }
 
 enum RenderComposeFullGPUPhase {
+    /// Host mirror of `comp_pyr_layout` / `CompPyrStep` in
+    /// Metal/Compose/helpers.metalh (blur pyramid for the lens effects).
+    struct ComposePyramidStep {
+        var srcW: UInt32 = 0
+        var srcH: UInt32 = 0
+        var dstW: UInt32 = 0
+        var dstH: UInt32 = 0
+        var srcOff: UInt32 = 0
+        var dstOff: UInt32 = 0
+        var pad0: UInt32 = 0
+        var pad1: UInt32 = 0
+        var a: Float = 0
+        var b: Float = 0
+        var pad2: Float = 0
+        var pad3: Float = 0
+    }
+
+    struct ComposePyramidLayout {
+        let levels: Int
+        let w: [Int]
+        let h: [Int]
+        let off: [Int]
+        let totalTexels: Int
+    }
+
+    static func composePyramidLayout(width: Int, height: Int) -> ComposePyramidLayout {
+        let m = min(width, height)
+        var levels = 1
+        while levels < 8 && (m >> (levels + 1)) >= 5 { levels += 1 }
+        var w = [Int](), h = [Int](), off = [Int]()
+        var total = 0
+        for k in 0..<levels {
+            let f = 1 << (k + 1)
+            let lw = max((width + f - 1) / f, 1)
+            let lh = max((height + f - 1) / f, 1)
+            w.append(lw); h.append(lh); off.append(total)
+            total += lw * lh
+        }
+        return ComposePyramidLayout(levels: levels, w: w, h: h, off: off, totalTexels: total)
+    }
+
+    /// Builds the linear, bright-pass and accumulated-glow pyramids of the
+    /// full-frame HDR intermediate. Runs after the exposure solve because the
+    /// bright pass and the linear cap are defined in exposed units.
+    static func encodeComposePyramid(
+        runtime: RenderRuntime,
+        command: MTLCommandBuffer,
+        layout: ComposePyramidLayout,
+        composeParams: MTLBuffer,
+        linear: MTLBuffer,
+        pyrLin: MTLBuffer,
+        pyrBright: MTLBuffer,
+        pyrGlow: MTLBuffer
+    ) {
+        guard let enc = command.makeComputeCommandEncoder() else {
+            fail("failed to create compose pyramid encoder")
+        }
+        let tgBuild = RenderThreadgroups.twoDimensional(runtime.composePyrBuild0Pipeline)
+        let tgDown = RenderThreadgroups.twoDimensional(runtime.composePyrDownPipeline)
+        let tgUp = RenderThreadgroups.twoDimensional(runtime.composePyrUpAddPipeline)
+        enc.setComputePipelineState(runtime.composePyrBuild0Pipeline)
+        enc.setBuffer(composeParams, offset: 0, index: 0)
+        enc.setBuffer(linear, offset: 0, index: 1)
+        enc.setBuffer(pyrLin, offset: 0, index: 2)
+        enc.setBuffer(pyrBright, offset: 0, index: 3)
+        enc.dispatchThreads(MTLSize(width: layout.w[0], height: layout.h[0], depth: 1), threadsPerThreadgroup: tgBuild)
+        let stepLen = MemoryLayout<ComposePyramidStep>.stride
+        if layout.levels > 1 {
+            enc.setComputePipelineState(runtime.composePyrDownPipeline)
+            for k in 1..<layout.levels {
+                var step = ComposePyramidStep()
+                step.srcW = UInt32(layout.w[k - 1]); step.srcH = UInt32(layout.h[k - 1])
+                step.dstW = UInt32(layout.w[k]); step.dstH = UInt32(layout.h[k])
+                step.srcOff = UInt32(layout.off[k - 1]); step.dstOff = UInt32(layout.off[k])
+                enc.setBytes(&step, length: stepLen, index: 0)
+                for buf in [pyrLin, pyrBright] {
+                    enc.setBuffer(buf, offset: 0, index: 1)
+                    enc.dispatchThreads(MTLSize(width: layout.w[k], height: layout.h[k], depth: 1), threadsPerThreadgroup: tgDown)
+                }
+            }
+        }
+        // Glow: acc_k = (base_k + w * S_{k+1} * up(acc_{k+1})) / S_k with
+        // S_k = 1 + w * S_{k+1}; each acc level is a unit-energy kernel whose
+        // octaves carry geometrically decaying energy (w = 0.85).
+        let octaveWeight: Float = 0.85
+        enc.setComputePipelineState(runtime.composePyrUpAddPipeline)
+        enc.setBuffer(pyrBright, offset: 0, index: 1)
+        enc.setBuffer(pyrGlow, offset: 0, index: 2)
+        var sAbove: Float = 0
+        for k in stride(from: layout.levels - 1, through: 0, by: -1) {
+            var step = ComposePyramidStep()
+            step.dstW = UInt32(layout.w[k]); step.dstH = UInt32(layout.h[k]); step.dstOff = UInt32(layout.off[k])
+            let top = (k == layout.levels - 1)
+            let src = top ? k : k + 1
+            step.srcW = UInt32(layout.w[src]); step.srcH = UInt32(layout.h[src]); step.srcOff = UInt32(layout.off[src])
+            let sK: Float = top ? 1 : 1 + octaveWeight * sAbove
+            step.a = 1 / sK
+            step.b = top ? 0 : octaveWeight * sAbove / sK
+            enc.setBytes(&step, length: stepLen, index: 0)
+            enc.dispatchThreads(MTLSize(width: layout.w[k], height: layout.h[k], depth: 1), threadsPerThreadgroup: tgUp)
+            sAbove = sK
+        }
+        enc.endEncoding()
+    }
+
     static func execute(
         _ input: RenderComposePhaseInput,
         composeExposure initialComposeExposure: Float,
@@ -493,6 +598,33 @@ enum RenderComposeFullGPUPhase {
         var rgb = [UInt8](repeating: 0, count: outWidth * outHeight * 3)
         let composePixelOps = outWidth * outHeight
 
+        // Lens-effect blur pyramid (PSF wing, aperture diffraction, cinematic
+        // flare) for the full-frame linear route. Other routes keep the
+        // legacy tap gathers in the tile/collision compose kernels.
+        let pyramidDummy = device.makeBuffer(length: 16, options: .storageModePrivate)!
+        var pyrLinBuf: MTLBuffer = pyramidDummy
+        var pyrBrightBuf: MTLBuffer = pyramidDummy
+        var pyrGlowBuf: MTLBuffer = pyramidDummy
+        if let composeLinearFullBuf {
+            let layout = composePyramidLayout(width: width, height: height)
+            let bytes = max(layout.totalTexels, 1) * MemoryLayout<SIMD4<Float>>.stride
+            guard let l = device.makeBuffer(length: bytes, options: .storageModePrivate),
+                  let b = device.makeBuffer(length: bytes, options: .storageModePrivate),
+                  let g = device.makeBuffer(length: bytes, options: .storageModePrivate),
+                  let pyrCmd = queue.makeCommandBuffer() else {
+                fail("failed to allocate compose lens pyramid (\(3 * bytes) bytes)")
+            }
+            pyrLinBuf = l; pyrBrightBuf = b; pyrGlowBuf = g
+            encodeComposePyramid(
+                runtime: runtime, command: pyrCmd, layout: layout,
+                composeParams: composeParamBuf, linear: composeLinearFullBuf,
+                pyrLin: l, pyrBright: b, pyrGlow: g
+            )
+            pyrCmd.commit()
+        } else if config.cameraFlareStrengthArg > 1e-6 || config.cameraDiffractionParams.x > 1e-6 {
+            print("info: lens flare/diffraction use the legacy tap gather on this tiled compose route")
+        }
+
         if let fullComposeOutBuf {
             let composeCmd = queue.makeCommandBuffer()!
             let composeEnc = composeCmd.makeComputeCommandEncoder()!
@@ -501,6 +633,9 @@ enum RenderComposeFullGPUPhase {
                 composeEnc.setBuffer(composeParamBuf, offset: 0, index: 0)
                 composeEnc.setBuffer(composeLinearFullBuf, offset: 0, index: 1)
                 composeEnc.setBuffer(fullComposeOutBuf, offset: 0, index: 2)
+                composeEnc.setBuffer(pyrLinBuf, offset: 0, index: 3)
+                composeEnc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
+                composeEnc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
             } else {
                 composeEnc.setComputePipelineState(composePipeline)
                 composeEnc.setBuffer(composeBaseBuf, offset: 0, index: 0)
@@ -563,6 +698,9 @@ enum RenderComposeFullGPUPhase {
                     composeEnc.setBuffer(composeTileParamBuf, offset: 0, index: 0)
                     composeEnc.setBuffer(composeLinearFullBuf, offset: 0, index: 1)
                     composeEnc.setBuffer(composeTileOutBuf, offset: 0, index: 2)
+                    composeEnc.setBuffer(pyrLinBuf, offset: 0, index: 3)
+                    composeEnc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
+                    composeEnc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
                 } else if let composeLinearTileBuf {
                     let tileCount = tileW * tileH
                     let linearEnc = composeCmd.makeComputeCommandEncoder()!

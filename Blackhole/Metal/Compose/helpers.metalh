@@ -3063,80 +3063,211 @@ static inline float3 comp_add_aperture_diffraction(float3 base,
     return max((1.0 - strength) * base + strength * spikePSF, float3(0.0));
 }
 
-static inline float3 comp_add_cinematic_flare_full(float3 base,
-                                                   device const float4* inLinear,
-                                                   float2 srcPos,
-                                                   constant ComposeParams& C)
+// ---------------------------------------------------------------------------
+// Compose blur pyramid (full-frame HDR route).
+//
+// After the exposure solve the host builds, from the full-frame linear
+// intermediate, a linear pyramid (exposed value capped at 64) and a
+// bright-pass pyramid (comp_flare_bright_pass_scene). Level k is the image
+// reduced by 2^(k+1) with a 4x4 tent, so a bilinear read of level k is a
+// smooth blur ~2^(k+1) input pixels wide. The bright pyramid also has an
+// accumulated copy (the "glow"): acc_k = a_k * base_k + b_k * up(acc_{k+1}),
+// normalized so every accumulated level is a unit-energy, long-tailed kernel.
+//
+// The lens effects below used to gather a handful of sparse taps. On an
+// extended source (the lensed disk ring) every tap is a displaced copy of the
+// whole ring, which is what produced the crescent lattice and the stripes.
+// Reading pre-blurred levels whose width matches the tap spacing turns the
+// same gathers into continuous kernels. Must match
+// RenderComposeFullGPUPhase.composePyramidLayout on the host.
+// ---------------------------------------------------------------------------
+constant uint COMP_PYR_MAX_LEVELS = 8u;
+
+struct CompPyrLayout {
+    uint levels;
+    uint w[8];
+    uint h[8];
+    uint off[8];
+};
+
+struct CompPyrStep {
+    uint srcW;
+    uint srcH;
+    uint dstW;
+    uint dstH;
+    uint srcOff;
+    uint dstOff;
+    uint pad0;
+    uint pad1;
+    float a;
+    float b;
+    float pad2;
+    float pad3;
+};
+
+static inline uint comp_pyr_level_count(uint W, uint H) {
+    uint m = min(W, H);
+    uint L = 1u;
+    while (L < COMP_PYR_MAX_LEVELS && (m >> (L + 1u)) >= 5u) { L += 1u; }
+    return L;
+}
+
+static inline CompPyrLayout comp_pyr_layout(uint W, uint H) {
+    CompPyrLayout p;
+    p.levels = comp_pyr_level_count(W, H);
+    uint off = 0u;
+    for (uint k = 0u; k < COMP_PYR_MAX_LEVELS; ++k) {
+        uint sh = k + 1u;
+        uint lw = max((W + (1u << sh) - 1u) >> sh, 1u);
+        uint lh = max((H + (1u << sh) - 1u) >> sh, 1u);
+        p.w[k] = lw;
+        p.h[k] = lh;
+        p.off[k] = off;
+        if (k < p.levels) off += lw * lh;
+    }
+    return p;
+}
+
+static inline float3 comp_pyr_bilinear_raw(device const float4* lvl, uint w, uint h, float2 q) {
+    float fx = clamp(q.x, 0.0, float(w - 1u));
+    float fy = clamp(q.y, 0.0, float(h - 1u));
+    uint x0 = uint(floor(fx));
+    uint y0 = uint(floor(fy));
+    uint x1 = min(x0 + 1u, w - 1u);
+    uint y1 = min(y0 + 1u, h - 1u);
+    float tx = fx - float(x0);
+    float ty = fy - float(y0);
+    float3 c00 = lvl[y0 * w + x0].xyz;
+    float3 c10 = lvl[y0 * w + x1].xyz;
+    float3 c01 = lvl[y1 * w + x0].xyz;
+    float3 c11 = lvl[y1 * w + x1].xyz;
+    return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
+}
+
+// fullPos is in full-input pixel coordinates (pixel centres at integers).
+static inline float3 comp_pyr_sample_level(device const float4* buf,
+                                           thread const CompPyrLayout& p,
+                                           uint k,
+                                           float2 fullPos)
+{
+    k = min(k, p.levels - 1u);
+    float f = float(1u << (k + 1u));
+    return comp_pyr_bilinear_raw(buf + p.off[k], p.w[k], p.h[k], (fullPos + 0.5) / f - 0.5);
+}
+
+// Blur of width ~scalePx input pixels: blend of the two bracketing levels.
+static inline float3 comp_pyr_sample_scale(device const float4* buf,
+                                           thread const CompPyrLayout& p,
+                                           float scalePx,
+                                           float2 fullPos)
+{
+    float lf = clamp(log2(max(scalePx, 2.0)) - 1.0, 0.0, float(p.levels - 1u));
+    uint k0 = uint(floor(lf));
+    uint k1 = min(k0 + 1u, p.levels - 1u);
+    float t = lf - float(k0);
+    float3 a = comp_pyr_sample_level(buf, p, k0, fullPos);
+    if (k1 == k0 || t < 1e-4) return a;
+    return mix(a, comp_pyr_sample_level(buf, p, k1, fullPos), t);
+}
+
+static inline float3 comp_pyr_linear_source(float3 sceneLin, constant ComposeParams& C) {
+    float cap = 64.0 / max(C.exposure, 1e-30);
+    return clamp(sceneLin, float3(0.0), float3(cap));
+}
+
+// Fraunhofer diffraction spikes (see comp_add_aperture_diffraction for the
+// physics and the conserved core/spike split). Same envelope, bead pattern
+// and energy split; the only change is that each of the K log-spaced taps
+// reads a pyramid level whose blur matches the gap to the next tap, so the
+// taps overlap into a continuous streak instead of K copies of the source.
+static inline float3 comp_add_aperture_diffraction_pyr(float3 base,
+                                                       device const float4* pyrLin,
+                                                       thread const CompPyrLayout& p,
+                                                       float2 srcPos,
+                                                       constant ComposeParams& C)
+{
+    float strength = clamp(C.cameraDiffractionParams.x, 0.0, 0.25);
+    if (!(strength > 1e-6)) return base;
+    uint spikeCount = uint(clamp(C.cameraDiffractionParams.y, 2.0, 32.0));
+    float rot = C.cameraDiffractionParams.z;
+    float d0 = clamp(C.cameraDiffractionParams.w, 0.75, 24.0);
+
+    float frameW = float(max(C.fullInputWidth, 2u) - 1u);
+    float frameH = float(max(C.fullInputHeight, 2u) - 1u);
+    float dMin = max(1.75, 0.6 * d0);
+    float dMax = max(0.46 * min(frameW, frameH), dMin * 4.0);
+    float beadFreq = 0.55 / d0;
+    const float3 lamRatio = float3(1.0 / 1.114, 1.0, 1.0 / 0.847); // 612/549/465 nm vs green
+
+    constexpr uint K = 24u;
+    float logSpan = log(dMax / dMin);
+    float gapFrac = logSpan / float(K);
+    float3 acc = float3(0.0);
+    float3 wSum = float3(0.0);
+    for (uint sIdx = 0u; sIdx < spikeCount; ++sIdx) {
+        float ang = rot + 6.283185307179586 * (float(sIdx) / float(spikeCount));
+        float2 dir = float2(cos(ang), sin(ang));
+        for (uint k = 0u; k < K; ++k) {
+            float t = (float(k) + 0.5) / float(K);
+            float d = dMin * exp(logSpan * t);
+            float w = d / (d * d + d0 * d0);
+            float3 s = comp_pyr_sample_scale(pyrLin, p, d * gapFrac, srcPos + dir * d);
+            float3 bead = max(1.0 + 0.55 * cos(d * beadFreq * lamRatio), float3(0.0));
+            float3 channelWeight = w * bead;
+            acc += s * channelWeight;
+            wSum += channelWeight;
+        }
+    }
+    float3 spikePSF = acc / max(wSum, float3(1e-6));
+    return max((1.0 - strength) * base + strength * spikePSF, float3(0.0));
+}
+
+// Cinematic lens flare, one clean component each:
+//  1) veiling glow: the unit-energy accumulated bright-pass kernel (level 0);
+//  2) a single ghost: the bright pass mirrored through the optical centre and
+//     scaled by -kGhost, read from a coarse accumulated level so it is a
+//     defocused blob, with a small radial chromatic shift and edge vignette.
+static inline float3 comp_add_cinematic_flare_pyr(float3 base,
+                                                  device const float4* pyrGlow,
+                                                  thread const CompPyrLayout& p,
+                                                  float2 srcPos,
+                                                  constant ComposeParams& C)
 {
     float s = clamp(C.cameraFlareStrength, 0.0, 1.0);
     uint profile = (C.cameraProfile != 0u) ? C.cameraProfile : ((C.cameraModel == 2u) ? 2u : 0u);
     if (profile < 2u || !(s > 1e-6)) return base;
-    // Camera-like lens flare approximation:
-    // 1) local sensor bloom, 2) global lens ghosts mirrored around image center,
-    // 3) weak aperture starburst, 4) slight chromatic dispersion along ghost axis.
-    float2 frame = float2(max(float(C.fullInputWidth - 1u), 1.0), max(float(C.fullInputHeight - 1u), 1.0));
+
+    float3 glow = comp_pyr_sample_level(pyrGlow, p, 0u, srcPos);
+
+    float2 frame = float2(max(float(C.fullInputWidth) - 1.0, 1.0), max(float(C.fullInputHeight) - 1.0, 1.0));
     float2 center = 0.5 * frame;
     float2 v = srcPos - center;
-    float vLen = length(v);
-    float2 axis = (vLen > 1e-6) ? (v / vLen) : float2(1.0, 0.0);
-    float2 tangent = float2(-axis.y, axis.x);
-    float rNorm = length(v / max(frame, float2(1.0)));
+    uint ds = max(C.downsample, 1u);
+    uint ghostLevel = min(p.levels - 1u, 3u + ((ds >= 4u) ? 2u : ((ds >= 2u) ? 1u : 0u)));
+    const float kGhost = 0.62;
+    const float disp = 0.035;
+    float2 gR = center - v / (kGhost * (1.0 + disp));
+    float2 gG = center - v / kGhost;
+    float2 gB = center - v / (kGhost * (1.0 - disp));
+    float3 ghost = float3(comp_pyr_sample_level(pyrGlow, p, ghostLevel, gR).x,
+                          comp_pyr_sample_level(pyrGlow, p, ghostLevel, gG).y,
+                          comp_pyr_sample_level(pyrGlow, p, ghostLevel, gB).z);
+    float2 edgeUv = abs((gG - center) / max(center, float2(1.0)));
+    float edge = max(edgeUv.x, edgeUv.y);
+    float vign = clamp(1.0 - edge, 0.0, 1.0);
+    vign = vign * vign * (3.0 - 2.0 * vign);
+    ghost *= vign * float3(0.86, 0.95, 1.0);
 
-    const float2 dirX = float2(1.0, 0.0);
-    const float2 dirY = float2(0.0, 1.0);
-    float rNear = 1.4 + 0.5 * s;
-    float3 local = float3(0.0);
-    local += comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, srcPos + dirX * rNear, C), C);
-    local += comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, srcPos - dirX * rNear, C), C);
-    local += comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, srcPos + dirY * rNear, C), C);
-    local += comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, srcPos - dirY * rNear, C), C);
-    local *= 0.25;
-    float3 bloom = float3(0.0);
-    for (uint j = 0u; j < 3u; ++j) {
-        float r = (j == 0u) ? 3.0 : ((j == 1u) ? 7.0 : 13.0);
-        float w = (j == 0u) ? 0.50 : ((j == 1u) ? 0.31 : 0.19);
-        bloom += w * (1.18 * comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, srcPos + dirY * r, C), C)
-                    + 1.18 * comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, srcPos - dirY * r, C), C)
-                    + 0.36 * comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, srcPos + dirX * r, C), C)
-                    + 0.36 * comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, srcPos - dirX * r, C), C));
-    }
-
-    float3 ghosts = float3(0.0);
-    for (uint i = 0u; i < 4u; ++i) {
-        float k = (i == 0u) ? 0.42 : ((i == 1u) ? 0.68 : ((i == 2u) ? 1.05 : 1.55));
-        float w = (i == 0u) ? 0.34 : ((i == 1u) ? 0.26 : ((i == 2u) ? 0.20 : 0.14));
-        float3 tint = (i == 0u)
-            ? float3(1.00, 0.93, 0.84)
-            : ((i == 1u) ? float3(0.85, 0.95, 1.00)
-                         : ((i == 2u) ? float3(1.00, 0.90, 0.95)
-                                      : float3(0.80, 0.90, 1.00)));
-        float dispPx = (0.45 + 0.32 * float(i)) * (0.6 + 0.8 * s);
-        float2 samplePos = center - v / max(k, 1e-5);
-        samplePos += tangent * ((float(i) - 1.5) * (0.35 + 0.2 * s));
-        float3 cMid = comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, samplePos, C), C);
-        float3 cRp = comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, samplePos + axis * dispPx, C), C);
-        float3 cBm = comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, samplePos - axis * dispPx, C), C);
-        float3 cDisp = float3(cRp.x, cMid.y, cBm.z);
-        float2 edgeUv = abs((samplePos - center) / max(center, float2(1.0)));
-        float edge = max(edgeUv.x, edgeUv.y);
-        float vign = clamp(1.0 - edge, 0.0, 1.0);
-        vign = vign * vign * (3.0 - 2.0 * vign);
-        ghosts += cDisp * tint * (w * vign);
-    }
-
-    float2 starPos = center - 1.03 * v;
-    float3 starSrc = comp_flare_bright_pass_scene(comp_sample_linear_full_bilinear(inLinear, starPos, C), C);
-    float theta = atan2(axis.y, axis.x);
-    float apertureSpike = comp_camera_aperture_starburst(theta, C);
-    float crossLeak = pow(abs(cos(2.0 * theta + 0.35)), 18.0);
-    float starFalloff = exp(-rNorm * (5.5 + 4.0 * s));
-    float3 star = starSrc * (0.82 * apertureSpike + 0.18 * crossLeak) * starFalloff * float3(1.0, 0.98, 0.94);
-
-    float3 flare = 0.34 * local + 0.20 * bloom + ghosts + 0.45 * star;
-    return base + (0.006 + 0.030 * s) * flare;
+    float glowGain = 0.02 + 0.06 * s;
+    float ghostGain = 0.012 + 0.030 * s;
+    return base + glowGain * glow + ghostGain * ghost;
 }
 
 static inline float3 comp_sample_linear_psf_full(device const float4* inLinear,
+                                                 device const float4* pyrLin,
+                                                 device const float4* pyrBright,
+                                                 device const float4* pyrGlow,
+                                                 thread const CompPyrLayout& pyr,
                                                  uint srcX,
                                                  uint srcY,
                                                  constant ComposeParams& C)
@@ -3179,40 +3310,21 @@ static inline float3 comp_sample_linear_psf_full(device const float4* inLinear,
     float3 out = sum / max(wSum, 1e-8);
     float wing = comp_psf_wing_strength(profile, C);
     if (wing > 1e-6) {
+        // Ring-average wing at radii rA / rB, read as a blur of matching width
+        // from the pyramid (sparse ring taps made displaced copies of
+        // extended bright structure).
         float rA = 1.8 + 2.2 * sigma;
         float rB = 4.0 + 4.8 * sigma;
-        float sx = float(srcX);
-        float sy = float(srcY);
-        float3 hAXp = comp_sample_linear_full_bilinear(inLinear, float2(sx + rA, sy), C);
-        float3 hAXm = comp_sample_linear_full_bilinear(inLinear, float2(sx - rA, sy), C);
-        float3 hAYp = comp_sample_linear_full_bilinear(inLinear, float2(sx, sy + rA), C);
-        float3 hAYm = comp_sample_linear_full_bilinear(inLinear, float2(sx, sy - rA), C);
-        float d = 0.70710678 * rB;
-        float3 hBDp = comp_sample_linear_full_bilinear(inLinear, float2(sx + d, sy + d), C);
-        float3 hBDm = comp_sample_linear_full_bilinear(inLinear, float2(sx - d, sy + d), C);
-        float3 hBCp = comp_sample_linear_full_bilinear(inLinear, float2(sx + d, sy - d), C);
-        float3 hBCm = comp_sample_linear_full_bilinear(inLinear, float2(sx - d, sy - d), C);
-        if (profile == 4u) {
-            // Human-eye veil glare is dominated by bright-source scatter in the
-            // ocular media. Keep the core optical blur linear, but make the broad
-            // wing additive and bright-pass so dark disk structure is not smeared
-            // into an artificial fog layer.
-            hAXp = comp_flare_bright_pass_scene(hAXp, C);
-            hAXm = comp_flare_bright_pass_scene(hAXm, C);
-            hAYp = comp_flare_bright_pass_scene(hAYp, C);
-            hAYm = comp_flare_bright_pass_scene(hAYm, C);
-            hBDp = comp_flare_bright_pass_scene(hBDp, C);
-            hBDm = comp_flare_bright_pass_scene(hBDm, C);
-            hBCp = comp_flare_bright_pass_scene(hBCp, C);
-            hBCm = comp_flare_bright_pass_scene(hBCm, C);
-        }
-        float3 haloA = (hAXp + hAXm + hAYp + hAYm) * 0.25;
-        float3 haloB = (hBDp + hBDm + hBCp + hBCm) * 0.25;
-        float3 halo = 0.68 * haloA + 0.32 * haloB;
+        float2 pos = float2(float(srcX), float(srcY));
+        // Human-eye veil glare is bright-source scatter in the ocular media:
+        // additive and bright-pass so dark disk structure is not fogged.
+        device const float4* wingSrc = (profile == 4u) ? pyrBright : pyrLin;
+        float3 halo = 0.68 * comp_pyr_sample_scale(wingSrc, pyr, rA, pos)
+                    + 0.32 * comp_pyr_sample_scale(wingSrc, pyr, rB, pos);
         out = (profile == 4u) ? (out + wing * halo) : mix(out, halo, wing);
     }
-    out = comp_add_aperture_diffraction(out, inLinear, float2(float(srcX), float(srcY)), true, C);
-    return comp_add_cinematic_flare_full(out, inLinear, float2(float(srcX), float(srcY)), C);
+    out = comp_add_aperture_diffraction_pyr(out, pyrLin, pyr, float2(float(srcX), float(srcY)), C);
+    return comp_add_cinematic_flare_pyr(out, pyrGlow, pyr, float2(float(srcX), float(srcY)), C);
 }
 
 static inline float3 comp_linear_tile_rgb(device const float4* inLinear,

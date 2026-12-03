@@ -2149,9 +2149,13 @@ kernel void composeBH(constant Params& P [[buffer(0)]],
 kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
                             device const float4* inLinear [[buffer(1)]],
                             device uchar4* outRGBA [[buffer(2)]],
+                            device const float4* pyrLin [[buffer(3)]],
+                            device const float4* pyrBright [[buffer(4)]],
+                            device const float4* pyrGlow [[buffer(5)]],
                             uint2 gid [[thread_position_in_grid]])
 {
     if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
+    CompPyrLayout pyr = comp_pyr_layout(C.fullInputWidth, C.fullInputHeight);
 
     uint globalOutX = C.outOffsetX + gid.x;
     uint globalOutY = C.outOffsetY + gid.y;
@@ -2166,7 +2170,7 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
             if (srcX < C.srcOffsetX || srcX >= C.srcOffsetX + C.tileWidth) continue;
             if (srcY < C.srcOffsetY || srcY >= C.srcOffsetY + C.tileHeight) continue;
 
-            float3 rgb = comp_sample_linear_psf_full(inLinear, srcX, srcY, C);
+            float3 rgb = comp_sample_linear_psf_full(inLinear, pyrLin, pyrBright, pyrGlow, pyr, srcX, srcY, C);
             if (comp_eye_local_adaptation_enabled(C)) {
                 rgb = comp_eye_scene_adapt_rgb(rgb,
                                                comp_eye_scene_surround_full(inLinear, srcX, srcY, C),
@@ -2196,6 +2200,68 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
     pix.z = uchar(clamp(color.z * 255.0 + 0.5, 0.0, 255.0));
     pix.w = 255u;
     outRGBA[gid.y * C.outTileWidth + gid.x] = pix;
+}
+
+// ---- Blur pyramid for the full-frame lens effects (see helpers.metalh) ----
+
+// Level 0: 2x2 box of the capped linear image and of the bright pass.
+kernel void composePyrBuild0(constant ComposeParams& C [[buffer(0)]],
+                             device const float4* inLinear [[buffer(1)]],
+                             device float4* pyrLin [[buffer(2)]],
+                             device float4* pyrBright [[buffer(3)]],
+                             uint2 gid [[thread_position_in_grid]])
+{
+    CompPyrLayout p = comp_pyr_layout(C.fullInputWidth, C.fullInputHeight);
+    if (gid.x >= p.w[0] || gid.y >= p.h[0]) return;
+    float3 lin = float3(0.0);
+    float3 br = float3(0.0);
+    float n = 0.0;
+    for (uint sy = 0u; sy < 2u; ++sy) {
+        for (uint sx = 0u; sx < 2u; ++sx) {
+            uint x = gid.x * 2u + sx;
+            uint y = gid.y * 2u + sy;
+            if (x >= C.fullInputWidth || y >= C.fullInputHeight) continue;
+            float3 c = comp_linear_full_rgb(inLinear, x, y, C);
+            lin += comp_pyr_linear_source(c, C);
+            br += comp_flare_bright_pass_scene(c, C);
+            n += 1.0;
+        }
+    }
+    float inv = 1.0 / max(n, 1.0);
+    uint idx = gid.y * p.w[0] + gid.x;
+    pyrLin[idx] = float4(lin * inv, 1.0);
+    pyrBright[idx] = float4(br * inv, 1.0);
+}
+
+// Level k-1 -> k inside one packed buffer: 4x4 tent (four bilinear taps).
+kernel void composePyrDown(constant CompPyrStep& S [[buffer(0)]],
+                           device float4* buf [[buffer(1)]],
+                           uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= S.dstW || gid.y >= S.dstH) return;
+    float2 c = float2(gid) * 2.0 + 0.5;
+    device const float4* src = buf + S.srcOff;
+    float3 acc = comp_pyr_bilinear_raw(src, S.srcW, S.srcH, c + float2(-1.0, -1.0))
+               + comp_pyr_bilinear_raw(src, S.srcW, S.srcH, c + float2( 1.0, -1.0))
+               + comp_pyr_bilinear_raw(src, S.srcW, S.srcH, c + float2(-1.0,  1.0))
+               + comp_pyr_bilinear_raw(src, S.srcW, S.srcH, c + float2( 1.0,  1.0));
+    buf[S.dstOff + gid.y * S.dstW + gid.x] = float4(0.25 * acc, 1.0);
+}
+
+// acc_k = a * base_k + b * upsample(acc_{k+1}); the top level uses b = 0.
+kernel void composePyrUpAdd(constant CompPyrStep& S [[buffer(0)]],
+                            device const float4* base [[buffer(1)]],
+                            device float4* acc [[buffer(2)]],
+                            uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= S.dstW || gid.y >= S.dstH) return;
+    uint idx = S.dstOff + gid.y * S.dstW + gid.x;
+    float3 v = S.a * base[idx].xyz;
+    if (S.b > 0.0) {
+        float2 q = (float2(gid) + 0.5) * 0.5 - 0.5;
+        v += S.b * comp_pyr_bilinear_raw(acc + S.srcOff, S.srcW, S.srcH, q);
+    }
+    acc[idx] = float4(v, 1.0);
 }
 
 kernel void composeBHLinearTile(constant ComposeParams& C [[buffer(0)]],

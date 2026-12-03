@@ -20,6 +20,9 @@ struct RenderPipelines {
     let lumHistLinearTileCloudPipeline: MTLComputePipelineState
     let solveCloudStatsPipeline: MTLComputePipelineState
     let solveExposurePipeline: MTLComputePipelineState
+    let composePyrBuild0Pipeline: MTLComputePipelineState
+    let composePyrDownPipeline: MTLComputePipelineState
+    let composePyrUpAddPipeline: MTLComputePipelineState
     let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
 }
 
@@ -145,7 +148,8 @@ enum MetalPipelines {
             composeLinearTileKernelName, "composeLinearRGBTileLite",
             linearFullFinalComposeName,
             "composeCloudHistLinear", "composeLumHistLinear", "composeLumHistLinearTileCloud",
-            "composeSolveCloudStats", "composeSolveExposure"
+            "composeSolveCloudStats", "composeSolveExposure",
+            "composePyrBuild0", "composePyrDown", "composePyrUpAdd"
         ]
         if compileBHLinearTileCompose { names.insert(linearTileFinalComposeName) }
         if compileCollisionFinalCompose { names.insert(collisionFinalComposeName) }
@@ -269,6 +273,9 @@ enum MetalPipelines {
             lumHistLinearTileCloudPipeline: lumHistLinearTileCloudPipeline,
             solveCloudStatsPipeline: solveCloudStatsPipeline,
             solveExposurePipeline: solveExposurePipeline,
+            composePyrBuild0Pipeline: pipeline("composePyrBuild0"),
+            composePyrDownPipeline: pipeline("composePyrDown"),
+            composePyrUpAddPipeline: pipeline("composePyrUpAdd"),
             mriAtlasSourceRefreshPipeline: compileMRIAtlasSourceRefresh
                 ? pipeline("refreshMRIAtlasSurfaceSource") : nil
         )
