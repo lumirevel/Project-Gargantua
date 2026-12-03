@@ -28,6 +28,10 @@ enum Renderer {
         config.diskAtlasData.removeAll(keepingCapacity: false)
         config.diskVolume0Data.removeAll(keepingCapacity: false)
         config.diskVolume1Data.removeAll(keepingCapacity: false)
+        if !config.diskTimeSweepTimes.isEmpty {
+            try RenderExecution.executeDiskTimeSweep(config: config, params: params, runtime: runtime)
+            return
+        }
         try RenderExecution.execute(config: config, params: params, runtime: runtime)
     }
 

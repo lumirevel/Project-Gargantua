@@ -476,6 +476,34 @@ enum ParamsBuilder {
     if diskPhysicsModeID == 0 && diskCloudPorosityArg > 0.0 && realismProfileID != 8 {
         fail("--disk-cloud-porosity on the thin disk is the mri-eddy gap model; use --source-model mri-eddy-thin-disk-v1")
     }
+    // --disk-time-sweep T0:T1[:DT] --disk-time-sweep-dir DIR
+    // Trace once at --disk-time, then re-compose one frame per sweep time into
+    // DIR/f%03d.png. Valid only where the trace record does not depend on time:
+    // mri-eddy (profile 8) without porosity, whose gap test runs in the tracer.
+    let diskTimeSweepSpec = stringArg("--disk-time-sweep", default: "")
+    let diskTimeSweepDir = stringArg("--disk-time-sweep-dir", default: "")
+    var diskTimeSweepTimes: [Double] = []
+    if !diskTimeSweepSpec.isEmpty {
+        let parts = diskTimeSweepSpec.split(separator: ":").map { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard (parts.count == 2 || parts.count == 3), parts.allSatisfy({ $0 != nil && $0!.isFinite }) else {
+            fail("--disk-time-sweep must be T0:T1 or T0:T1:DT", code: 2)
+        }
+        let t0 = parts[0]!, t1 = parts[1]!
+        let dt = parts.count == 3 ? parts[2]! : 1.0
+        guard dt > 0, t1 >= t0 else { fail("--disk-time-sweep needs DT > 0 and T1 >= T0", code: 2) }
+        let n = Int(((t1 - t0) / dt + 1e-9).rounded(.down)) + 1
+        guard n >= 1 && n <= 100_000 else { fail("--disk-time-sweep: \(n) frames is out of range", code: 2) }
+        diskTimeSweepTimes = (0..<n).map { t0 + Double($0) * dt }
+        if diskTimeSweepDir.isEmpty { fail("--disk-time-sweep requires --disk-time-sweep-dir", code: 2) }
+        if realismProfileID != 8 {
+            fail("--disk-time-sweep supports only --source-model mri-eddy-thin-disk-v1 (the trace must be time-independent)", code: 2)
+        }
+        if diskCloudPorosityArg > 0.0 {
+            fail("--disk-time-sweep cannot be combined with --disk-cloud-porosity: the gap decision is made in the tracer and depends on time; render porosity frames one by one", code: 2)
+        }
+        if cliArguments.contains("--serve") { fail("--disk-time-sweep cannot be combined with --serve", code: 2) }
+        if taaSamplesArg != 1 { fail("--disk-time-sweep requires --taa-samples 1", code: 2) }
+    }
     let cameraProfileJSONPath = visualSettings.cameraProfileJSONPath
     let cameraPsfSigmaArg = visualSettings.cameraPsfSigmaArg
     let cameraReadNoiseArg = visualSettings.cameraReadNoiseArg
@@ -1508,6 +1536,8 @@ enum ParamsBuilder {
         config.kerrAzimuthScaleArg = kerrAzimuthScaleArg
         config.kerrImpactScaleArg = kerrImpactScaleArg
         config.diskFlowTimeArg = diskFlowTimeArg
+        config.diskTimeSweepTimes = diskTimeSweepTimes
+        config.diskTimeSweepDir = diskTimeSweepDir
         config.diskOrbitalBoostArg = resolvedDiskOrbitalBoostArg
         config.diskRadialDriftArg = resolvedDiskRadialDriftArg
         config.diskTurbulenceArg = diskTurbulenceArg

@@ -154,6 +154,64 @@ enum RenderExecution {
         try runFrame(context, config: config, params: inputParams, runtime: runtime, quiet: quiet)
     }
 
+    /// --disk-time-sweep: trace once, compose per frame. With a fixed camera the
+    /// geodesics, hit records (r, phi_BL, retarded ct, g, mu, NT T_eff backbone)
+    /// are identical in every frame; for mri-eddy-thin-disk-v1 without porosity
+    /// the only time-dependent term is the compose-side flux factor
+    /// comp_mri_eddy_flux_factor_v1(r, phi, ct, P.diskFlowTime). So the first
+    /// frame is the ordinary render (written to --output), and each sweep frame
+    /// re-runs only the compose phase (exposure solve included) on the same
+    /// in-memory collision buffer with a new diskFlowTime.
+    static func executeDiskTimeSweep(config: ResolvedRenderConfig, params inputParams: PackedParams, runtime: RenderRuntime) throws {
+        guard config.scientificOutputTransaction == nil else {
+            fail("--disk-time-sweep is not available on the paper-grade product path", code: 2)
+        }
+        guard !config.observerWorldlineEnabled else {
+            fail("--disk-time-sweep cannot be combined with --observer-worldline", code: 2)
+        }
+        try invalidateObserverSlowLightReadbackArtifacts(config: config)
+        let context = try makeFrameContext(config: config, params: inputParams, runtime: runtime)
+        defer { context.close() }
+        let plan = context.plan
+        guard !plan.directLinearEnabled,
+              plan.flags.effectiveUseInMemoryCollisions,
+              plan.flags.effectiveGpuFullCompose,
+              !plan.flags.effectiveUseLinear32Intermediate else {
+            fail("--disk-time-sweep needs the in-memory collision + full-frame GPU compose route; this render uses trace path=\(plan.tracePathSummary)", code: 2)
+        }
+
+        let traceStart = Date()
+        let trace = try runFrame(context, config: config, params: inputParams, runtime: runtime)
+        let traceSeconds = Date().timeIntervalSince(traceStart)
+
+        try FileManager.default.createDirectory(
+            atPath: config.diskTimeSweepDir, withIntermediateDirectories: true
+        )
+        var ext = (config.imageOutPath as NSString).pathExtension
+        if ext.isEmpty { ext = "png" }
+        var frameConfig = config
+        var frameParams = inputParams
+        let sweepStart = Date()
+        for (index, time) in config.diskTimeSweepTimes.enumerated() {
+            frameConfig.imageOutPath = (config.diskTimeSweepDir as NSString)
+                .appendingPathComponent(String(format: "f%03d.%@", index, ext))
+            frameConfig.diskFlowTimeArg = time
+            frameParams.diskFlowTime = Float(time)
+            let frameStart = Date()
+            try runFrame(
+                context, config: frameConfig, params: frameParams, runtime: runtime,
+                quiet: true, cachedTraceResult: trace, composeOnlyFromCachedTrace: true
+            )
+            print(String(format: "disk-time-sweep frame %d t=%g compose=%.2fs -> %@",
+                         index, time, Date().timeIntervalSince(frameStart), frameConfig.imageOutPath))
+            fflush(stdout)
+        }
+        let n = config.diskTimeSweepTimes.count
+        let sweepSeconds = Date().timeIntervalSince(sweepStart)
+        print(String(format: "disk-time-sweep done frames=%d trace+first=%.1fs compose-total=%.1fs per-frame=%.2fs",
+                     n, traceSeconds, sweepSeconds, sweepSeconds / Double(max(n, 1))))
+    }
+
     /// Build the resolution-derived render context (policy, Metal resources, plan,
     /// output file handles). Invariant under camera-only changes.
     static func makeFrameContext(config: ResolvedRenderConfig, params inputParams: PackedParams, runtime: RenderRuntime, quiet: Bool = false) throws -> RenderFrameContext {
@@ -299,7 +357,8 @@ enum RenderExecution {
         runtime: RenderRuntime,
         quiet: Bool = false,
         cachedTraceResult: RenderTracePhaseResult? = nil,
-        refreshMRIAtlasSource: Bool = false
+        refreshMRIAtlasSource: Bool = false,
+        composeOnlyFromCachedTrace: Bool = false
     ) throws -> RenderTracePhaseResult {
         let queue = runtime.queue
         let params = inputParams
@@ -406,7 +465,12 @@ enum RenderExecution {
         }
 
         let traceResult: RenderTracePhaseResult
-        if let cachedTraceResult {
+        if let cachedTraceResult, composeOnlyFromCachedTrace {
+            // --disk-time-sweep: the collision records from the first trace are
+            // still in the in-memory buffer and do not depend on diskFlowTime
+            // (checked by executeDiskTimeSweep); only compose re-runs.
+            traceResult = cachedTraceResult
+        } else if let cachedTraceResult {
             guard refreshMRIAtlasSource else {
                 throw NSError(
                     domain: "Blackhole", code: 151,
@@ -468,7 +532,7 @@ enum RenderExecution {
             )
         )
 
-        if plan.flags.effectiveUseInMemoryCollisions && !plan.flags.effectiveDiscardCollisionOutput && !plan.flags.effectiveUseLinear32Intermediate {
+        if !composeOnlyFromCachedTrace && plan.flags.effectiveUseInMemoryCollisions && !plan.flags.effectiveDiscardCollisionOutput && !plan.flags.effectiveUseLinear32Intermediate {
             guard let collisionBase = frameResources.collisionBase else {
                 fail("in-memory collision buffer unexpectedly missing at flush")
             }

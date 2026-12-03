@@ -130,6 +130,10 @@ struct ResolvedRenderConfig {
     var kerrImpactScaleArg: Double = 0.0
 
     var diskFlowTimeArg: Double = 0.0
+    // --disk-time-sweep: trace once, then re-compose one frame per entry
+    // (fixed camera, mri-eddy only). Empty = ordinary single render.
+    var diskTimeSweepTimes: [Double] = []
+    var diskTimeSweepDir: String = ""
     var diskOrbitalBoostArg: Double = 0.0
     var diskRadialDriftArg: Double = 0.0
     var diskTurbulenceArg: Double = 0.0
