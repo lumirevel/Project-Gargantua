@@ -149,3 +149,26 @@ mutually exclusive.
   | 8000 K | 5.4e-7 |
   | 15000 K | 6.7e-6 |
   | 30000 K | 1.1e-4 |
+
+## Fragmented disk: `--disk-cloud-porosity p` (2026-12-04)
+
+This adds gaps to the mri-eddy disk. It needs the KS thin surface and
+mri-eddy-thin-disk-v1. Any other thin source fails with an error.
+
+- **Field.** The dissipation field moved to `disk_mri_eddy_field_v1` in
+  `disk_models.metal`. The compose stage and the KS tracer now share it, so
+  they see the same field at the same (r, φ_BL, retarded t). With p = 0,
+  compose output is byte-identical to before.
+- **Gaps.** g = dn/√vn is a standard-normal variable. The lowest-p quantile
+  of g (g < z_p, where z_p = Φ⁻¹(p)) is optically thin gas. A gap emits no
+  thermal radiation, and the ray continues to the next plane crossing: the
+  far side, or a lower lensed image.
+- **Soft edges.** Opacity ramps smoothly over |g − z_p| < 0.35. Inside that
+  band, a per-ray, per-crossing hash decides whether the ray passes. With
+  `--ssaa` the edges therefore render as translucent.
+- **Energy conservation.** Clumps carry their annulus' dissipation. Under the
+  flux-weighted measure, g ~ N(σ√vn, 1), so clump flux is divided by
+  1 − Φ(z_p − σ√vn). The soft ramp is approximated by its hard threshold.
+- **Status.** This is a declared statistical source model, like the eddy
+  field itself. Clumps are still razor-thin surfaces: there is no vertical
+  extent and no self-shadowing. That needs KS volume transfer (option B2).

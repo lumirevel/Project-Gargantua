@@ -1672,4 +1672,141 @@ static inline float4 disk_sample_vol1(float rNorm,
     return disk_sample_volume_grid(rNorm, phi, zNorm, P.diskVolumeR1, P.diskVolumePhi1, P.diskVolumeZ1, P, diskVol1Tex);
 }
 
+
+// ---------------------------------------------------------------------------
+// mri-eddy-thin-disk-v1 dissipation field, shared by the compose stage
+// (comp_mri_eddy_flux_factor_v1: flux modulation) and the KS thin-surface
+// tracer (disk gaps, --disk-cloud-porosity).  Both must see the same field at
+// the same (r, phi_BL, retarded t), so the core lives here, ahead of both in
+// integral.metal.  See docs/realism/mri_eddy_thin_disk_v1.md.
+static inline float disk_mri_eddy_hash01(uint x, uint y, uint salt) {
+    uint h = x * 0x9E3779B1u ^ (y + 0x7F4A7C15u) * 0x85EBCA77u ^ (salt + 0x165667B1u) * 0xC2B2AE3Du;
+    h ^= h >> 15u; h *= 0x2C1B3C6Du;
+    h ^= h >> 12u; h *= 0x297A2D39u;
+    h ^= h >> 15u;
+    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
+}
+
+// dn: field / sqrt(undamped variance); vn: damped / undamped variance, so
+// dn / sqrt(vn) ~ N(0, 1).  Returns false where the field is undefined
+// (inside r_in, or a degenerate basis); callers then use the unmodulated disk.
+static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
+                                          constant Params& P,
+                                          thread float& dn, thread float& vn) {
+    constexpr uint modeCount = 24u;
+    constexpr float twoPi = 6.283185307179586;
+    constexpr float bandWidth = 0.6;
+    // MRI stress/velocity correlation times are ~1/Omega; a half-orbit
+    // sin envelope (FWHM ~ 1/3 orbit) keeps eddies near that while letting
+    // each one visibly travel with the flow.
+    constexpr float lifeOrbits = 0.5;
+    // Azimuthal outer scale: m <= 3 global modes are attenuated.  Unchecked,
+    // shear winds them into near-axisymmetric rings that dominate the
+    // finite basis; global simulations do carry some low-m power, so this is
+    // a declared choice, not a claim that it is zero.
+    constexpr float mOuter = 4.0;
+    float rs = max(P.rs, 1e-6);
+    float rInM = max(2.0 * disk_inner_radius_m(P) / rs, 1.0);
+    if (!(rM > rInM) || !isfinite(rM)) return false;
+    float a = (P.metric == 1) ? clamp(P.spin, -0.9999, 0.9999) : 0.0;
+    float lnr = log(rM);
+    float tM = 2.8284271247 * P.diskFlowTime + tSlowM;
+    float omega = 1.0 / (pow(rM, 1.5) + a);
+    // dOmega/dln r for Omega = 1/(r^1.5 + a): -1.5 r^1.5 Omega^2.
+    float shearRate = 1.5 * pow(rM, 1.5) * omega * omega;
+    // Radiation-pressure-dominated Shakura-Sunyaev scale height
+    // H = (3/2)(mdot/eta)(1 - sqrt(r_in/r)) M, floored at gas-pressure-like
+    // H/r = 0.02 and capped at 0.3 (the thin-disk contract).
+    float eta = max(P.diskRadiativeEfficiency, 0.03);
+    float hM = 1.5 * (max(P.diskMdotEdd, 0.0) / eta) * max(1.0 - sqrt(rInM / rM), 0.0);
+    float hOverR = clamp(hM / rM, 0.02, 0.3);
+    // Radiative diffusion through the tau ~ 1 layer erases horizontal
+    // structure below ~2H: k_cut = 2 pi r / (2 H) per ln r (or per radian).
+    float kCut = clamp(3.14159265 / hOverR, 8.0, 80.0);
+    // Mode wavenumbers must not depend on r: m = round(k sin(theta)) would
+    // jump wherever k(r) crosses a half-integer and print radial seams.  The
+    // basis spans the full range once; H/r only enters through the damping.
+    constexpr float kLo = 2.0;
+    constexpr float logKSpan = 4.1588830834; // ln(128 / 2)
+
+    float u = lnr / bandWidth;
+    float b0f = floor(u);
+    float bt = u - b0f;
+    float delta = 0.0;
+    float varDamped = 0.0;
+    float varRef = 0.0;
+    for (uint bi = 0u; bi < 2u; ++bi) {
+        float bandF = b0f + float(bi);
+        float bandW = (bi == 0u) ? cos(0.5 * 3.14159265 * bt) : sin(0.5 * 3.14159265 * bt);
+        int bandI = int(bandF);
+        float rBand = exp(bandF * bandWidth);
+        float omegaBand = 1.0 / (pow(max(rBand, 1.0), 1.5) + a);
+        float tau = lifeOrbits * twoPi / max(omegaBand, 1e-6);
+        float bandOffset = disk_mri_eddy_hash01(as_type<uint>(bandI), 0x51u, 0x7Bu);
+        for (uint layer = 0u; layer < 2u; ++layer) {
+            float s = tM / tau + bandOffset + 0.5 * float(layer);
+            float genF = floor(s);
+            float f = s - genF;
+            float env = sin(3.14159265 * f) * bandW;
+            float age = f * tau;
+            uint gen = as_type<uint>(int(genF));
+            uint key = as_type<uint>(bandI) * 2654435761u + layer * 0x632BE5ABu;
+            for (uint n = 0u; n < modeCount; ++n) {
+                float hK = disk_mri_eddy_hash01(gen, key, n * 4u + 0u);
+                float hA = disk_mri_eddy_hash01(gen, key, n * 4u + 1u);
+                float hP = disk_mri_eddy_hash01(gen, key, n * 4u + 2u);
+                float k = kLo * exp(hK * logKSpan);
+                float ang = twoPi * hA;
+                float kr = k * cos(ang);
+                float m = floor(k * sin(ang) + 0.5);
+                if (abs(m) < 1.0) m = (sin(ang) >= 0.0) ? 1.0 : -1.0;
+                float w = pow(k, -0.3333333) * (k * k / (k * k + kLo * kLo))
+                        * (m * m / (m * m + mOuter * mOuter));
+                float krEff = kr + m * age * shearRate;
+                float kEff2 = krEff * krEff + m * m;
+                float damp = exp(-0.5 * kEff2 / (kCut * kCut));
+                float amp = env * w;
+                float phase = twoPi * hP + kr * lnr + m * (phi - omega * age);
+                delta += amp * damp * sin(phase);
+                varDamped += 0.5 * amp * amp * damp * damp;
+                varRef += 0.5 * amp * amp;
+            }
+        }
+    }
+    if (!(varRef > 1e-12)) return false;
+    dn = delta / sqrt(varRef);
+    vn = varDamped / varRef;
+    return isfinite(dn) && isfinite(vn) && vn > 0.0;
+}
+
+// Standard normal CDF and its inverse (Abramowitz & Stegun 7.1.26 and
+// 26.2.23; |error| < 1.5e-7 and < 4.5e-4).  Used only for the gap threshold
+// and its flux normalisation.
+static inline float disk_std_normal_cdf(float x) {
+    float z = abs(x) * 0.70710678;
+    float t = 1.0 / (1.0 + 0.3275911 * z);
+    float y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t
+                      - 0.284496736) * t + 0.254829592) * t * exp(-z * z);
+    return 0.5 * (1.0 + (x >= 0.0 ? y : -y));
+}
+static inline float disk_std_normal_quantile(float p) {
+    float q = clamp(p, 1e-6, 1.0 - 1e-6);
+    float pp = (q < 0.5) ? q : 1.0 - q;
+    float t = sqrt(-2.0 * log(pp));
+    float x = t - (2.515517 + 0.802853 * t + 0.010328 * t * t)
+                / (1.0 + 1.432788 * t + 0.189269 * t * t + 0.001308 * t * t * t);
+    return (q < 0.5) ? -x : x;
+}
+
+// Gap model (--disk-cloud-porosity p, KS thin surface, mri-eddy only).  The
+// lowest-p quantile of g = dn/sqrt(vn) is optically thin gas: no thermal
+// emission, the ray passes through.  Opacity ramps over |g - z_p| < half
+// width; inside the ramp a per-ray hash decides, so supersampling resolves
+// translucent edges.  Returns the clump opacity in [0, 1].
+constant float kDiskGapRampHalfWidth = 0.35;
+static inline float disk_mri_eddy_clump_opacity_v1(float g, float porosity) {
+    float z = disk_std_normal_quantile(porosity);
+    return smoothstep(z - kDiskGapRampHalfWidth, z + kDiskGapRampHalfWidth, g);
+}
+
 #endif

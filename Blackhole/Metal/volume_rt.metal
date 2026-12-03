@@ -9892,7 +9892,11 @@ static inline bool trace_kerr_ks_disk_event_v1(KerrKSCartState parent,
                                                KerrKSInvariantGateV1 gate,
                                                float rEmitMinM,
                                                float rOuterM,
-                                               thread KerrKSPlaneEventV1& event)
+                                               thread KerrKSPlaneEventV1& event,
+                                               constant Params& P,
+                                               float blSpin,
+                                               float observerT,
+                                               uint raySeed)
 {
     event.found = 0u;
     event.fraction = -1.0;
@@ -9979,6 +9983,30 @@ static inline bool trace_kerr_ks_disk_event_v1(KerrKSCartState parent,
         if (!(rootRadius > rEmitMinM && rootRadius < rOuterM)) {
             continue;   // off-support plane crossing: the ray passes through
         }
+        if (P.diskCloudPorosity > 1e-4 && P.diskTurbulence > 1e-4) {
+            // Fragmented disk (--disk-cloud-porosity, mri-eddy): evaluate the
+            // dissipation field at exactly the (r, phi_BL, retarded t) the
+            // compose stage will use for this hit, and let gaps pass the ray
+            // on to the next crossing (far side, lower lensed image).
+            KerrState blRoot;
+            if (!trace_kerr_ks_bl_state_v1(
+                    root, blSpin, integrationSpin, mass, blRoot)) {
+                return false;
+            }
+            float phiBL = fmod(blRoot.phi, 2.0 * M_PI);
+            if (phiBL < 0.0) phiBL += 2.0 * M_PI;
+            float dn, vn;
+            if (disk_mri_eddy_field_v1(blRoot.r, phiBL, blRoot.t - observerT,
+                                       P, dn, vn)) {
+                float opacity = disk_mri_eddy_clump_opacity_v1(
+                    dn / sqrt(vn), clamp(P.diskCloudPorosity, 0.0, 0.95));
+                // Per-ray, per-crossing draw: keyed on the ray and a coarse
+                // (r, phi) cell so a retried step reproduces the decision.
+                float u = disk_mri_eddy_hash01(
+                    raySeed, uint(blRoot.r * 8.0), uint(phiBL * 64.0) + 0x9A7Eu);
+                if (u >= opacity) continue;   // gap: optically thin gas
+            }
+        }
         event.found = 1u;
         event.fraction = rootFraction;
         event.state = root;
@@ -9998,6 +10026,9 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
     float integrationSpin = -a;
     float massLen = 0.5 * P.rs;
     float diskInner = disk_inner_radius_m(P);
+    uint raySeed = as_type<uint>(dir.x) * 73856093u
+                 ^ as_type<uint>(dir.y) * 19349663u
+                 ^ as_type<uint>(dir.z) * 83492791u;
     float diskInnerM = diskInner / max(massLen, 1e-12);
     float rEmitMinM = disk_emit_min_radius_m(P) / max(massLen, 1e-12);
     float rOuterM = P.re / max(massLen, 1e-12);
@@ -10300,7 +10331,8 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
             diskResolved = trace_kerr_ks_disk_event_v1(
                 parent, trial.state5, parentStep,
                 hermiteDerivative0, hermiteDerivative1, maxFraction,
-                integrationSpin, mass, gate, rEmitMinM, rOuterM, diskEvent
+                integrationSpin, mass, gate, rEmitMinM, rOuterM, diskEvent,
+                P, a, O.eventBL.x, raySeed
             );
         }
         if (!eventCertificateResolved || !directEventResolved ||

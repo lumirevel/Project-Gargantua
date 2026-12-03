@@ -122,7 +122,9 @@ struct LegacyAccretionModel: AccretionModel {
             precisionTexture: 0.0,
             cloudCoverage: 0.0,
             cloudOpticalDepth: 0.0,
-            cloudPorosity: 0.0,
+            // Fragmented thin disk: gap fraction for the KS thin-surface tracer
+            // (mri-eddy only; enforced in ParamsBuilder).
+            cloudPorosity: input.cloudPorosityExplicit ? min(max(input.cloudPorosityRawArg, 0.0), 0.95) : 0.0,
             cloudShadowStrength: 0.0,
             returnBounces: input.returnBouncesExplicit ? input.returnBouncesRawArg : 1,
             rtSteps: 0,

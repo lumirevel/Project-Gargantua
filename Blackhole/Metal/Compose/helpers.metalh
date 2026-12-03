@@ -461,105 +461,27 @@ static inline float comp_emit_phi(const CollisionInfo rec) {
 // Everything here is a declared statistical source model, not a simulation:
 // the spectrum shape, lifetime, and sigma (= diskTurbulence) are choices
 // documented in docs/realism/mri_eddy_thin_disk_v1.md.
-static inline float comp_mri_eddy_hash01(uint x, uint y, uint salt) {
-    uint h = x * 0x9E3779B1u ^ (y + 0x7F4A7C15u) * 0x85EBCA77u ^ (salt + 0x165667B1u) * 0xC2B2AE3Du;
-    h ^= h >> 15u; h *= 0x2C1B3C6Du;
-    h ^= h >> 12u; h *= 0x297A2D39u;
-    h ^= h >> 15u;
-    return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
-}
-
 static inline float comp_mri_eddy_flux_factor_v1(const CollisionInfo rec, constant Params& P) {
-    constexpr uint modeCount = 24u;
-    constexpr float twoPi = 6.283185307179586;
-    constexpr float bandWidth = 0.6;
-    // MRI stress/velocity correlation times are ~1/Omega; a half-orbit
-    // sin envelope (FWHM ~ 1/3 orbit) keeps eddies near that while letting
-    // each one visibly travel with the flow.
-    constexpr float lifeOrbits = 0.5;
-    // Azimuthal outer scale: m <= 3 global modes are attenuated.  Unchecked,
-    // shear winds them into near-axisymmetric rings that dominate the
-    // finite basis; global simulations do carry some low-m power, so this is
-    // a declared choice, not a claim that it is zero.
-    constexpr float mOuter = 4.0;
     float sigma = clamp(P.diskTurbulence, 0.0, 1.5);
     if (!(sigma > 1e-4)) return 1.0;
-    float rs = max(P.rs, 1e-6);
     float rM = 2.0 * comp_emit_radius_norm(rec, P);
-    float rInM = max(2.0 * disk_inner_radius_m(P) / rs, 1.0);
-    if (!(rM > rInM) || !isfinite(rM)) return 1.0;
-    float a = (P.metric == 1) ? clamp(P.spin, -0.9999, 0.9999) : 0.0;
     float phi = comp_emit_phi(rec);
-    float lnr = log(rM);
-    float tSlow = isfinite(rec.ct) ? rec.ct / (0.5 * rs) : 0.0;
-    float tM = 2.8284271247 * P.diskFlowTime + tSlow;
-    float omega = 1.0 / (pow(rM, 1.5) + a);
-    // dOmega/dln r for Omega = 1/(r^1.5 + a): -1.5 r^1.5 Omega^2.
-    float shearRate = 1.5 * pow(rM, 1.5) * omega * omega;
-    // Radiation-pressure-dominated Shakura-Sunyaev scale height
-    // H = (3/2)(mdot/eta)(1 - sqrt(r_in/r)) M, floored at gas-pressure-like
-    // H/r = 0.02 and capped at 0.3 (the thin-disk contract).
-    float eta = max(P.diskRadiativeEfficiency, 0.03);
-    float hM = 1.5 * (max(P.diskMdotEdd, 0.0) / eta) * max(1.0 - sqrt(rInM / rM), 0.0);
-    float hOverR = clamp(hM / rM, 0.02, 0.3);
-    // Radiative diffusion through the tau ~ 1 layer erases horizontal
-    // structure below ~2H: k_cut = 2 pi r / (2 H) per ln r (or per radian).
-    float kCut = clamp(3.14159265 / hOverR, 8.0, 80.0);
-    // Mode wavenumbers must not depend on r: m = round(k sin(theta)) would
-    // jump wherever k(r) crosses a half-integer and print radial seams.  The
-    // basis spans the full range once; H/r only enters through the damping.
-    constexpr float kLo = 2.0;
-    constexpr float logKSpan = 4.1588830834; // ln(128 / 2)
-
-    float u = lnr / bandWidth;
-    float b0f = floor(u);
-    float bt = u - b0f;
-    float delta = 0.0;
-    float varDamped = 0.0;
-    float varRef = 0.0;
-    for (uint bi = 0u; bi < 2u; ++bi) {
-        float bandF = b0f + float(bi);
-        float bandW = (bi == 0u) ? cos(0.5 * 3.14159265 * bt) : sin(0.5 * 3.14159265 * bt);
-        int bandI = int(bandF);
-        float rBand = exp(bandF * bandWidth);
-        float omegaBand = 1.0 / (pow(max(rBand, 1.0), 1.5) + a);
-        float tau = lifeOrbits * twoPi / max(omegaBand, 1e-6);
-        float bandOffset = comp_mri_eddy_hash01(as_type<uint>(bandI), 0x51u, 0x7Bu);
-        for (uint layer = 0u; layer < 2u; ++layer) {
-            float s = tM / tau + bandOffset + 0.5 * float(layer);
-            float genF = floor(s);
-            float f = s - genF;
-            float env = sin(3.14159265 * f) * bandW;
-            float age = f * tau;
-            uint gen = as_type<uint>(int(genF));
-            uint key = as_type<uint>(bandI) * 2654435761u + layer * 0x632BE5ABu;
-            for (uint n = 0u; n < modeCount; ++n) {
-                float hK = comp_mri_eddy_hash01(gen, key, n * 4u + 0u);
-                float hA = comp_mri_eddy_hash01(gen, key, n * 4u + 1u);
-                float hP = comp_mri_eddy_hash01(gen, key, n * 4u + 2u);
-                float k = kLo * exp(hK * logKSpan);
-                float ang = twoPi * hA;
-                float kr = k * cos(ang);
-                float m = floor(k * sin(ang) + 0.5);
-                if (abs(m) < 1.0) m = (sin(ang) >= 0.0) ? 1.0 : -1.0;
-                float w = pow(k, -0.3333333) * (k * k / (k * k + kLo * kLo))
-                        * (m * m / (m * m + mOuter * mOuter));
-                float krEff = kr + m * age * shearRate;
-                float kEff2 = krEff * krEff + m * m;
-                float damp = exp(-0.5 * kEff2 / (kCut * kCut));
-                float amp = env * w;
-                float phase = twoPi * hP + kr * lnr + m * (phi - omega * age);
-                delta += amp * damp * sin(phase);
-                varDamped += 0.5 * amp * amp * damp * damp;
-                varRef += 0.5 * amp * amp;
-            }
-        }
-    }
-    if (!(varRef > 1e-12)) return 1.0;
-    float dn = delta / sqrt(varRef);
-    float vn = varDamped / varRef;
+    float tSlow = isfinite(rec.ct) ? rec.ct / (0.5 * max(P.rs, 1e-6)) : 0.0;
+    float dn, vn;
+    if (!disk_mri_eddy_field_v1(rM, phi, tSlow, P, dn, vn)) return 1.0;
     float lnF = clamp(sigma * dn - 0.5 * sigma * sigma * vn, -6.0, 6.0);
-    return exp(lnF);
+    float factor = exp(lnF);
+    float porosity = clamp(P.diskCloudPorosity, 0.0, 0.95);
+    if (porosity > 1e-4) {
+        // Gaps radiate nothing; the clumps carry the annulus' dissipation.
+        // Under the flux-weighted (tilted) measure g ~ N(sigma sqrt(vn), 1),
+        // so the covered flux fraction is 1 - Phi(z_p - sigma sqrt(vn)).
+        // The soft ramp is approximated by its hard threshold here.
+        float z = disk_std_normal_quantile(porosity);
+        float covered = 1.0 - disk_std_normal_cdf(z - sigma * sqrt(vn));
+        factor /= max(covered, 0.05);
+    }
+    return factor;
 }
 
 static inline float comp_thin_nt_emissivity_norm(float rNorm, constant Params& P) {

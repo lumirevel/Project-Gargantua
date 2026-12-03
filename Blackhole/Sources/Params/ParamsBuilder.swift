@@ -473,6 +473,9 @@ enum ParamsBuilder {
     let cameraProfileID = visualSettings.cameraProfileID
     let realismProfileName = visualSettings.realismProfileName
     let realismProfileID = visualSettings.realismProfileID
+    if diskPhysicsModeID == 0 && diskCloudPorosityArg > 0.0 && realismProfileID != 8 {
+        fail("--disk-cloud-porosity on the thin disk is the mri-eddy gap model; use --source-model mri-eddy-thin-disk-v1")
+    }
     let cameraProfileJSONPath = visualSettings.cameraProfileJSONPath
     let cameraPsfSigmaArg = visualSettings.cameraPsfSigmaArg
     let cameraReadNoiseArg = visualSettings.cameraReadNoiseArg
