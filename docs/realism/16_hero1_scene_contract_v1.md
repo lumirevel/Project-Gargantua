@@ -82,7 +82,7 @@ is seen.
 
 | id | gate | state |
 | --- | --- | --- |
-| H-P1 | Gyoto/SIM5 stack rebuilt from the pinned revisions (`nt_finite_observer_gyoto_sim5_contract_v1.json`); `--prepare-only` passes | missing: `/private/tmp` was wiped, only SIM5 remains.  Needs downloads (Gyoto, Xerces-C, Eigen 3.4.0, Boost 1.85.0) approved by the user |
+| H-P1 | Gyoto/SIM5 stack rebuilt from the pinned revisions (`nt_finite_observer_gyoto_sim5_contract_v1.json`); `--prepare-only` passes | PASS 2026-12-05 (`PASS-PREPARATION-NO-PROMOTION`, report sha256 `400ed506...`).  Downloads approved by the user and checked against published hashes: Gyoto `cedb8e5e` (git-archive and the four pinned source-file hashes exact), Xerces-C 3.3.0 (Apache sha256), Eigen 3.4.0 (tag commit `3147391d`), Boost 1.85.0 (archive sha256).  Toolchain kept outside `/private/tmp` in `~/bh_toolchain/` (the default `/private/tmp` paths are symlinks to it).  Gyoto built library-only as before: core library + KerrBL object; the full stdplug build still stops at `StochasticThinDisk.C` (`std::cyl_bessel_j`, Apple Clang) and FITS plug-ins (CFITSIO absent).  A promotable run still needs the content-addressed toolchain bundle required by the contract |
 | H-P2 | frozen corpus case re-run on the current product within the contract caps | v10 passed; current product not run |
 | H-P3 | HERO-1 case manifest (mass, r_out, camera, screen, energy bins) bound and run with both convergence ladders | not started |
 | H-P4 | renderer spectral output compared, not only collision primitives (`productionRendererSpectrumCompared = true`) | not started; main new code |
