@@ -11759,7 +11759,11 @@ static inline bool trace_commit_volume_hit(thread const VolumeAccum& volumeA,
     return true;
 }
 
-static inline bool trace_single_ray(constant Params& P,
+// noinline: kernels call this up to 5x (renderBHLinearGlobal's 4-subray
+// thin-reference bundle plus the single-ray branch, kept when
+// FC_TRACE_DEBUG_OFF=1). Inlining every copy made that specialization take
+// ~335 s in the Metal backend compile; a call compiles it once (~49 s).
+static __attribute__((noinline)) bool trace_single_ray(constant Params& P,
                                     ObserverStateV1 O,
                                     constant GRMHDPhysicalUnitsV1& U,
                                     constant GRMHDNativeGridV1& N,
