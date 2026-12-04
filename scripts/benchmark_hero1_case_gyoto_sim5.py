@@ -109,6 +109,12 @@ def run_entry(row: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
     out["width"] = int(out["width"])
     out["height"] = int(out["height"])
     out["h"] = float(out["h"])
+    # Optional separate Gyoto step: the renderer's h is an adaptive-step
+    # bound (hMax = 2h, tolerance KERR_TOL) while Gyoto runs a fixed step, so
+    # a case may declare its own external step per run.
+    out["gyotoStep"] = float(row.get("gyotoStep", out["h"]))
+    if not out["gyotoStep"] > 0.0:
+        raise ValueError(f"invalid gyotoStep in {row}")
     return out
 
 
@@ -162,11 +168,13 @@ def case_globals(manifest: dict[str, Any], bench: Any) -> dict[str, Any]:
         raise ValueError("fixture / fine pixel run ids must match the benchmark")
     if len(integrator) != 3 or len(pixel) != 3:
         raise ValueError("ladders must have exactly three rungs")
+    if len({row["gyotoStep"] for row in integrator}) != 3:
+        raise ValueError("integrator ladder must vary the Gyoto step")
     if len({row["h"] for row in integrator}) != 3 or len(
         {(row["width"], row["height"]) for row in integrator}
     ) != 1:
         raise ValueError("integrator ladder must vary h only")
-    if len({row["h"] for row in pixel}) != 1:
+    if len({row["h"] for row in pixel}) != 1 or len({row["gyotoStep"] for row in pixel}) != 1:
         raise ValueError("pixel ladder must vary resolution only")
 
     return {
@@ -236,6 +244,17 @@ def install_case(bench: Any, values: dict[str, Any], prepared: dict[str, Any]) -
         )
         return gates
 
+    frozen_run_external_scene = bench.run_external_scene
+    gyoto_steps = {
+        str(row["id"]): float(row["gyotoStep"])
+        for row in (*values["FULL_RUNS"], values["CAPTURE_PROBE"])
+    }
+
+    def case_run_external_scene(*, production: Any, **kwargs: Any) -> dict[str, Any]:
+        external_production = dict(production)
+        external_production["hM"] = gyoto_steps[str(production["id"])]
+        return frozen_run_external_scene(production=external_production, **kwargs)
+
     calls = {"preparation": 0}
 
     def cached_preparation(args: Any, out_dir: Path) -> dict[str, Any]:
@@ -244,6 +263,7 @@ def install_case(bench: Any, values: dict[str, Any], prepared: dict[str, Any]) -
 
     bench.metadata_contract = case_metadata_contract
     bench.preparation = cached_preparation
+    bench.run_external_scene = case_run_external_scene
     return calls
 
 
@@ -352,6 +372,8 @@ def main() -> int:
         "rewrittenGates": {
             "metadata.physical_source_controls_exact":
                 f"mass compared to the manifest with relative tolerance {MASS_RELATIVE_TOLERANCE}",
+            "external.step":
+                "Gyoto fixed step taken from each run's gyotoStep (defaults to the renderer h)",
         },
         "frozenSelfTest": fixtures,
         "externalPreparation": prepared,
