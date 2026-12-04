@@ -105,3 +105,38 @@ luminance median 3.6e-5, p99 2.8e-3; total luminance 1.6e-6. The procedural
 eddy `noise` lane is the most sensitive (median 9e-4): it is a high-frequency
 field of the emission point. Final PNGs composed from both HDRs on the Mac:
 99.46% of pixels identical, max channel difference 2/255.
+
+### RTX 4090 results (2026-12-04)
+
+RTX 4090 (CUDA 12.8, driver 595.112), `-O3 -arch=native`, default FMA
+contraction. Build of the extracted trace header: 210 s. CUDA time is the best
+of three runs of trace plus collision->linear. Metal time is the sum of the
+per-tile trace command-buffer GPU times on an M1 Pro (`BH_GPU_TIMING=1`, 50 px
+tiles, as the app renders).
+
+| size | Metal trace GPU | CUDA trace + linear | ratio | Metal process wall |
+| --- | --- | --- | --- | --- |
+| 160x90 | - | 110 ms (8x8) | - | 3 s |
+| 640x360 | 17.7 s | 314 ms (16x16) | 56x | 18-28 s |
+| 1280x720 | 67.5 s | 1.044 s (16x16) | 65x | 69-94 s |
+
+Correctness vs the Metal capture, all three sizes:
+- Terminal status is equal on 100% of the 1,166,400 pixels; w-lane class
+  mismatches 0; non-finite pixels 0.
+- Sky escape direction max abs difference is 1.2e-7.
+- Disk-hit T relative difference: median 2.2e-7, p99 4.3e-6.
+- Linear luminance relative difference: median 2.5e-5, p99 2.0e-3. Total
+  luminance: 2.1e-5 (1280x720) and 1.8e-6 (640x360).
+
+The worst pixel at 1280x720 differs by 52% in luminance. Pixels above 2%
+number 779 (0.09% of source pixels). They are spread evenly over the frame and
+are not a structure. The CPU port without FMA shows the same class of pixels
+(160x90 max 38%), so the cause is float-order sensitivity of the volume path,
+not CUDA.
+
+PNG check: compose with `--compose-hdr-in` is not deterministic on the Mac.
+The same Metal HDR composed twice gives 98.97% identical pixels, with 23
+pixels flipping between black and a single saturated channel (255).
+Metal-vs-CUDA HDR gives 98.63% identical pixels with 29 such flips. The PNG
+difference is therefore mostly interpreter-stage noise, and the HDR statistics
+above are the physics comparison.
