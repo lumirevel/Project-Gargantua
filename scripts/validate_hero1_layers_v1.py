@@ -40,7 +40,7 @@ import numpy as np
 # the film look (roll, starfield, glare, tone) is interpreter-side.
 SCENE = [
     "--metric", "schwarzschild", "--spin", "0", "--observer-frame", "static",
-    "--bh-mass", "1.98847e41",                      # 1e8 Msun in g
+    "--bh-mass", "1.98847e40",                      # 1e10 Msun; --bh-mass is in kg
     "--mdot-edd", "0.1", "--eta", "0.057190958417936644", "--fcol", "1",
     "--rcp", "150", "--maxSteps", "20000",
     "--camX", "60", "--camZ", "5", "--fov", "30", "--roll", "0",

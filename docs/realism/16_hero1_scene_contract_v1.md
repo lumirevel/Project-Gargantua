@@ -52,7 +52,7 @@ the smallest physics addition that can be checked against layer 1.
 | source (layer 1) | NT thin annulus, r_in = 6 M, r_out = 2 rcp = 300 M (`--rcp 150`), outer 20 % smoothstep taper, f_col = 1, eta = 1 - sqrt(8/9), no returning radiation | the contract's source with a larger r_out; the HERO-1 case manifest binds it |
 | limb law | `bolometric-linear-v1`, L(mu) = 0.5 + 0.75 mu, in **both** layers | `run_pipeline.sh` defaults mri-eddy sources to `grey-eddington-mono-v1`; the film route must pass `--thin-limb-law bolometric-linear-v1` explicitly (gate H-L1) |
 | fluctuation (layer 2) | sigma = 0.8 (`--disk-turbulence`), `--disk-time` fixed per frame | declared |
-| mass, mdot | 1e8 Msun, 0.1 Eddington | visible colour comes only from T_eff.  Newtonian-NT estimate with the taper: 10 Msun 4.7e6 K at the peak (blue-white Rayleigh-Jeans limit everywhere); 1e8 Msun 8.4e4 K at the peak to 1.3e4 K where the taper starts.  Geometry is mass-invariant (identical terminal ledgers at 10 and 1e8 Msun) |
+| mass, mdot | 1e10 Msun (`--bh-mass 1.98847e40`, **kg**), 0.1 Eddington | chosen by the user 2026-12-05 from 1e8 / 1e10 / 1e11 Msun frames.  Visible colour comes only from T_eff (Newtonian-NT estimate with the taper): 2.7e4 K at the peak, 6.7e3 K at r = 93 M (the foreground under the camera), 3.4e3 K where the taper starts (241 M), then to 0.  So the inner disk is blue-white and the outer disk visibly cooler.  1e10 Msun is within the range of the largest measured black holes.  Geometry is mass-invariant (identical terminal ledgers at every mass) |
 | observer | static, `--camX 60 --camZ 5` (r_s units): r = 120.4 M, inclination 85.2 deg | low over the disk; the lensed far side arches over the shadow |
 | screen | pinhole, fov 30 deg, roll 0 (science) / roll -8 deg (film, declared camera attitude) | science 640x360; film 1920x1080 |
 | background | science: off; film: lensed starfield (interpreter-side choice, see H-F4) | |
@@ -95,7 +95,7 @@ is seen.
 | id | gate | state |
 | --- | --- | --- |
 | H-L1 | the film route resolves the same physics configuration as layer 1 (every render-metadata key except the fluctuation and trace-kernel execution keys), limb law `bolometric-linear-v1` on both | PASS 2026-12-05 (`scripts/validate_hero1_layers_v1.py`).  The render metadata now records `thinLimbLaw` (it was not recorded before).  Control: the film route with the pipeline-default limb law is rejected on `thinLimbLaw` |
-| H-L2 | sigma = 0 on the film route reproduces the layer-1 raw radiance: identical terminal maps, max relative difference <= 1e-5 on disk pixels | PASS 2026-12-05: 7.67e-7 over all disk pixels at 640x360, terminal maps identical; the control fails it |
+| H-L2 | sigma = 0 on the film route reproduces the layer-1 raw radiance: identical terminal maps, max relative difference <= 1e-5 on disk pixels | PASS 2026-12-05 at 1e10 Msun: 7.92e-7 over all disk pixels at 640x360, terminal maps identical; the control fails it (first run, unintentionally at 1e11 Msun: 7.67e-7) |
 | H-L3 | mean preservation on the HERO-1 frame: azimuthal mean of F per radius = 1 within its sampling error, and the bolometric source luminance of layer 2 equals layer 1 | not started (`validate_mri_eddy_field_v1.py` covers the field, not the frame) |
 | H-L4 | ledger: render metadata names layer 2 as a declared, non-admitted fluctuation over the admitted backbone, with sigma, disk time and the model version | partial (realism profile is recorded; no explicit layer statement) |
 
@@ -105,7 +105,7 @@ is seen.
 | --- | --- |
 | H-F1 | raw HDR radiance of the film frame is byte-identical before and after every interpreter change (hash recorded per change) |
 | H-F2 | named observer model: the declared ideal camera (exposure, ISO, shutter, aperture, sensor response) or the eye model; no fitted gain hidden in the raw layer |
-| H-F3 | diagnostics for the chosen look: raw radiance, tone-mapped-no-bloom, bloom/glare-only, exposure histogram; trace the warm outer tint of the `agx` baseline (T_eff >= 1.3e4 K does not explain it: taper edge or the look) |
+| H-F3 | diagnostics for the chosen look: raw radiance, tone-mapped-no-bloom, bloom/glare-only, exposure histogram; the warm outer tint of the early baseline is resolved: `--bh-mass` takes kg, the frame was 1e11 Msun and its outer disk was 2-4e3 K in the raw HDR (colour-temperature map), not a look effect |
 | H-F4 | look choices (tone curve, glare, starfield, white balance or grade) are declared presentation choices in the render metadata and never feed back into layers 1 or 2 |
 | H-F5 | 1920x1080 film frame approved by the user |
 
@@ -128,6 +128,11 @@ is right.
 
 ## Risks
 
+- At 1e10 Msun the outer NT annulus is probably self-gravitating (Toomre
+  Q < 1) well inside r_out = 300 M; NT ignores self-gravity.  The claim is
+  the NT model as declared, not a statement that such a disk is stable.
+  To be quantified before the final frame is labelled.
+
 - H-P4 may expose differences between the production spectral shader and
   the binary64 radiometry (band integration, float precision across the low
   T_eff of the outer taper); fixing them is physics work and must pass G7 on
@@ -135,7 +140,7 @@ is right.
 - The 2026-07 `MTLCompilerService` error 141 blocked runtime evidence then;
   today's renders ran, but the host-stability requirement of document 15
   (recorded success and failure launches) still applies.
-- The 1e8 Msun case changes only T_eff; SIM5's flux at that mass and the
+- The 1e10 Msun case changes only T_eff; SIM5's flux at that mass and the
   Wien-tail precision must be checked explicitly, not inferred from the
   10 Msun pass.
 - A starfield in the film frame is lensed by the same geodesics but is not
