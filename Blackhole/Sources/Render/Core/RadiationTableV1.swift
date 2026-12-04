@@ -90,3 +90,43 @@ struct RadiationTableV1 {
                                 width: meta.nR, height: 2 * meta.nTheta + 1)
     }
 }
+
+// Render-metadata record: what the image is made of and which choices are
+// declared rather than taken from the simulation.
+struct RadiationTableLedgerV1: Codable {
+    var ledger: String
+    var table: RadiationTableMetaV1
+    var scattering: String
+    var tracedSpin: Double
+    var supportInnerRadiusM: Double
+    var fromSimulation: [String]
+    var physicalDeclared: [String]
+    var limitations: [String]
+
+    static func make(config: ResolvedRenderConfig) -> RadiationTableLedgerV1? {
+        guard config.mriEddyPhysicsVersion == 3, let table = config.radiationTableMeta else { return nil }
+        let horizon = 1.0 + (1.0 - config.spinArg * config.spinArg).squareRoot()
+        return RadiationTableLedgerV1(
+            ledger: "radiation-table-v1 (EXPERIMENTAL, docs/realism/super_eddington_scattering_design_v1.md)",
+            table: table,
+            scattering: config.radiationTableScattering.rawValue,
+            tracedSpin: config.spinArg,
+            supportInnerRadiusM: max(exp(table.lnRMin), 1.25 * horizon),
+            fromSimulation: [
+                "rho, T_gas (u_int, gamma 5/3, mu 1), fluid-frame radiation energy density Ehat, u^i (BL)",
+            ],
+            physicalDeclared: [
+                "coherent isotropic Thomson scattering, kappa_es = \(table.kappaEs) cm^2/g (Compton redistribution off)",
+                "free-free absorption of H plasma with the small-angle Gaunt factor max(1, sqrt(3)/pi ln(2.246 kT/h nu))",
+                "J_nu = B_nu(T_rad), T_rad = (Ehat/a)^(1/4): thermal spectral shape of the grey simulated field",
+                "u^t renormalised from u^i in Schwarzschild BL",
+            ],
+            limitations: [
+                "time- and azimuth-averaged data: averages of products differ from products of averages",
+                "inflow equilibrium only within r_reliable = \(table.rReliable) r_g",
+                "table spin \(table.spin); traced at a = \(config.spinArg) because a = 0 routes through the planar tracer",
+                "no medium inside \(String(format: "%.3f", max(exp(table.lnRMin), 1.25 * horizon))) M (BL u^t singular at the horizon)",
+            ]
+        )
+    }
+}

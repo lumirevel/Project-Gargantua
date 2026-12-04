@@ -342,6 +342,9 @@ struct RenderMeta: Codable {
     // EXPERIMENTAL (exp/mri-eddy-calibrated-v2): science vs declared-look
     // ledger of the volume cloud route; nil (omitted) on every other route.
     var mriEddyVolumeLedger: MriEddyVolumeLedgerV2? = nil
+    // EXPERIMENTAL (exp/super-eddington-scattering): simulation table and
+    // scattering choices of --disk-radiation-table; nil (omitted) otherwise.
+    var radiationTableLedger: RadiationTableLedgerV1? = nil
 }
 
 struct ExposureDiagnostics: Codable {
@@ -1881,7 +1884,8 @@ enum RenderOutputs {
             backgroundStarStrength: Double(config.backgroundStarStrengthArg),
             backgroundNebulaStrength: Double(config.backgroundNebulaStrengthArg),
             collisionStride: collisionStride,
-            mriEddyVolumeLedger: MriEddyVolumeLedgerV2.make(config: config)
+            mriEddyVolumeLedger: MriEddyVolumeLedgerV2.make(config: config),
+            radiationTableLedger: RadiationTableLedgerV1.make(config: config)
         )
     }
 
