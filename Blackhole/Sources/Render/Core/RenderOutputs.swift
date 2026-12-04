@@ -345,6 +345,9 @@ struct RenderMeta: Codable {
     // EXPERIMENTAL (exp/super-eddington-scattering): simulation table and
     // scattering choices of --disk-radiation-table; nil (omitted) otherwise.
     var radiationTableLedger: RadiationTableLedgerV1? = nil
+    // Thin-body visible limb law actually packed for the GPU
+    // (--thin-limb-law, or the source-model default of run_pipeline.sh).
+    var thinLimbLaw: String? = nil
 }
 
 struct ExposureDiagnostics: Codable {
@@ -1885,7 +1888,8 @@ enum RenderOutputs {
             backgroundNebulaStrength: Double(config.backgroundNebulaStrengthArg),
             collisionStride: collisionStride,
             mriEddyVolumeLedger: MriEddyVolumeLedgerV2.make(config: config),
-            radiationTableLedger: RadiationTableLedgerV1.make(config: config)
+            radiationTableLedger: RadiationTableLedgerV1.make(config: config),
+            thinLimbLaw: config.thinLimbLawMode == 1 ? "grey-eddington-mono-v1" : "bolometric-linear-v1"
         )
     }
 
