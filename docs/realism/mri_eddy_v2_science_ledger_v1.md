@@ -134,3 +134,32 @@ relief s = 1.0 still differs from the smooth layer by 2.5-2.8 % rms in log
 brightness, 0 failed terminals.  The difference concentrates on the near-side
 silhouette, where the corrugated top occludes the far disk, and stays at the
 pixel level at 640x360.
+
+## Switch and merge gates
+
+v2 is opt-in: `--mri-eddy-physics v1|v2` (default v1), packed into the former
+`_padReturnRad` Params slot as `mriEddyPhysicsVersion` (Float -> UInt32, same
+size and offset, as `thinLimbLawMode` before it).  v2 is refused outside
+`--realism-profile mri-eddy-thin-disk-v1`.  It switches:
+
+- the shared MRI field (thin and volume routes): lifetime 2 orbits, k_phi
+  scale 0.2, relativistic H with the 0.005 H/r floor;
+- on the KS volume: physV2 (relativistic H with the per-spin envelope,
+  alpha-disk column, colour correction), the spin-derived eta, and
+  `--disk-cloud-relief` (refused without v2).
+
+v1 builds the field and the volume exactly as before.  The render ledger is
+written only for v2.  `validate_mri_eddy_field_v1.py --physics v1|v2` checks
+either field (both pass).
+
+Gates (2026-12-05; base = 20c80fc built from a clean worktree, v5 = this
+branch; 160x90 through `run_pipeline.sh --no-build`):
+
+| gate | result |
+| --- | --- |
+| G7 + v1 identity | PNG byte-identical base vs v5 for mri-eddy KS, mri-eddy KS porous, thin reference auto, thin reference BL, mri-eddy-volume-v1 default, and volume porosity 0 |
+| v2 path | `--mri-eddy-physics v2 --disk-cloud-relief 1.0` byte-identical to the ungated v4 build (640x360) |
+| G1-G4 | v1 unchanged by identity; v2 is not a thin-limit route (colour correction and alpha-disk column by design), so G1 does not apply to it |
+| G5 energy | face-on (1, 0, 20) r_s, 160x90 linear: relief 1.0 / smooth = 1.0008-1.0010 per channel |
+| G6 terminals | 0 failed at a = 0.92 (640x360, camZ 5 and (12, 0, 4)) and a = 0.998 (320x180) |
+| G8 cost | (12, 0, 4) r_s, 640x360: v2 relief 20.6 s vs v1 43.5 s wall (two runs each); the v2 alpha-disk column is optically thick, so rays terminate earlier than the v1 default tau0 = 1 |

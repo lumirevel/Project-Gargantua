@@ -29,7 +29,7 @@ struct MriEddyVolumeLedgerV2: Codable {
     var hOverRCapReached: Bool          // H/r hit the 0.3 cap somewhere
 
     static func make(config: ResolvedRenderConfig) -> MriEddyVolumeLedgerV2? {
-        guard config.ksVolumeAspect > 0 else { return nil }
+        guard config.ksVolumeAspect > 0, config.mriEddyPhysicsVersion == 2 else { return nil }
         let porosity = min(max(config.diskCloudPorosityArg, 0), 0.95)
         let sigma = min(max(config.diskTurbulenceArg, 0), 1.5)
         let clumpy = porosity > 1e-4 && sigma > 1e-4
