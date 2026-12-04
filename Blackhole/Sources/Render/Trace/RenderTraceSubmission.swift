@@ -2,6 +2,9 @@ import Foundation
 import Metal
 
 enum RenderTraceSubmission {
+    // Diagnostic: BH_GPU_TIMING=1 prints each trace command buffer's GPU time.
+    static let gpuTimingEnabled = ProcessInfo.processInfo.environment["BH_GPU_TIMING"] == "1"
+
     static func submit(
         input: RenderTracePhaseInput,
         tile: RenderTraceTile,
@@ -16,6 +19,10 @@ enum RenderTraceSubmission {
         traceDispatchGroup.enter()
         let cmd = RenderTraceTileSupport.makeCommandBuffer(input: input, slot: slot, tile: tile)
         cmd.addCompletedHandler { cmdBuf in
+            if gpuTimingEnabled {
+                let ms = (cmdBuf.gpuEndTime - cmdBuf.gpuStartTime) * 1000.0
+                print(String(format: "gpu-timing tile=%d px=%d status=%d gpu_ms=%.2f", tile.ordinal, tile.pixelCount, cmdBuf.status.rawValue, ms))
+            }
             ioQueue.async {
                 defer {
                     inFlightSemaphore.signal()
