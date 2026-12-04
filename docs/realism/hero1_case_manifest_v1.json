@@ -1,0 +1,67 @@
+{
+  "schema": "blackhole-nt-benchmark-case-manifest-v1",
+  "caseId": "hero1-layer1-v1",
+  "declaredUTC": "2026-12-05",
+  "declaredBeforeAnyResult": true,
+  "sceneDocument": "docs/realism/16_hero1_scene_contract_v1.md",
+  "benchmark": "scripts/benchmark_nt_finite_observer_gyoto_sim5.py",
+  "rationale": "Second admission case for the scoped NT finite-observer benchmark: the HERO-1 layer-1 source and observer. Thresholds are the frozen contract's hard thresholds, unchanged.",
+  "physics": {
+    "massSolar": 1.0e10,
+    "mdotEdd": 0.1,
+    "radiativeEfficiency": "1 - sqrt(8/9)",
+    "colorFactor": 1.0,
+    "rInM": 6.0,
+    "rOutM": 300.0,
+    "rcpRs": 150.0
+  },
+  "observer": {
+    "frame": "static",
+    "cameraPositionRs": [60.0, 0.0, 5.0],
+    "derived": {
+      "rM": "2 * hypot(60, 0, 5) = 120.41594578792295",
+      "inclinationRad": "acos(5 / hypot(60, 0, 5)) = 85.236 deg",
+      "phiRad": "atan2(0, 60) = 0"
+    }
+  },
+  "screen": {
+    "fovDegrees": 30.0,
+    "fovAxis": "horizontal (benchmark pixel_center_directions convention)",
+    "rollDegrees": 0.0,
+    "aspect": "16:9"
+  },
+  "renderer": {
+    "maxSteps": 40000,
+    "kerrTolerance": 1.0e-5,
+    "note": "maxSteps only bounds runaway rays; HERO-1 escape radius is ~450 M"
+  },
+  "spectrum": {
+    "energyEdgesKeV": {
+      "geomspace": [3.0e-4, 3.0e-2, 65]
+    },
+    "note": "0.3-30 eV, 64 log bins over two decades (same bin density as the frozen 0.1-10 keV grid). NT peak T_eff ~2.7e4 K (kT ~2.3 eV) at 1e10 Msun, mdot 0.1."
+  },
+  "gyoto": {
+    "escapeRadiusM": 300.01,
+    "escapeRule": "max(observer r, r_out) + 0.01 M: outgoing rays beyond r_out cannot reach the disk",
+    "captureCertificateRadiusM": 2.1,
+    "coplanarCosineMinimum": 1.0e-12,
+    "pastTimeLimitM": -2000.0
+  },
+  "runs": {
+    "integratorLadder": [
+      {"id": "integrator_coarse", "width": 16, "height": 9, "h": 0.04},
+      {"id": "integrator_medium", "width": 16, "height": 9, "h": 0.02},
+      {"id": "integrator_fine", "width": 16, "height": 9, "h": 0.01}
+    ],
+    "directFixture": {"id": "pixel_fine", "width": 32, "height": 18, "h": 0.01},
+    "pixelLadder": [
+      {"id": "pixel_convergence_coarse", "width": 64, "height": 36, "h": 0.01},
+      {"id": "pixel_convergence_medium", "width": 128, "height": 72, "h": 0.01},
+      {"id": "pixel_convergence_fine", "width": 256, "height": 144, "h": 0.01}
+    ],
+    "highResolutionValidityGuard": {"id": "pixel_validity_guard_512x288", "width": 512, "height": 288, "h": 0.01},
+    "captureProbe": {"id": "terminal_capture_probe", "width": 1, "height": 1, "h": 0.01, "expectedTerminal": 2}
+  },
+  "thresholds": "frozen contract hardThresholds, unchanged; never relaxed after a result"
+}
