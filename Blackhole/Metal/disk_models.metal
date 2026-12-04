@@ -1721,12 +1721,15 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
     // set the decorrelation: measured 1/e co-moving correlation time
     // 0.56-0.71 orbits (v1, 0.5 orbits: 0.22), vs ~1 orbit in the
     // literature.
-    constexpr float lifeOrbits = 2.0;
+    // v1 (default): 0.5 orbits, isotropic births, Newtonian H with the 0.02
+    // floor -- bit-identical to the pre-v2 field.  v2 via --mri-eddy-physics.
+    bool physV2 = P.mriEddyPhysicsVersion == 2u;
+    float lifeOrbits = physV2 ? 2.0 : 0.5;
     // Births favour radial wavevectors (k_phi = 0.2 k sin(theta)), so the
     // correlation ellipse is ~4-7 : 1 along the flow and sheared to
     // 9-12 deg trailing (literature 5-10 : 1, 7-19 deg).  v1 was isotropic
     // (2-2.7 : 1, 21-29 deg).
-    constexpr float kPhiScale = 0.2;
+    float kPhiScale = physV2 ? 0.2 : 1.0;
     // Azimuthal outer scale: m <= 3 global modes are attenuated.  Unchecked,
     // shear winds them into near-axisymmetric rings that dominate the
     // finite basis; global simulations do carry some low-m power, so this is
@@ -1756,8 +1759,13 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
     float hM = 1.5 * (max(P.diskMdotEdd, 0.0) / eta) * max(1.0 - sqrt(rInM / rM), 0.0);
     // EXPERIMENTAL: relativistic H (disk_mri_eddy_h_ratio_v2), unclamped;
     // the 0.3 H/r cap below still bounds it.
-    hM *= disk_mri_eddy_h_ratio_v2(rM, rInM, a);
-    float hOverR = clamp(hM / rM, 0.005, 0.3);
+    float hOverR;
+    if (physV2) {
+        hM *= disk_mri_eddy_h_ratio_v2(rM, rInM, a);
+        hOverR = clamp(hM / rM, 0.005, 0.3);
+    } else {
+        hOverR = clamp(hM / rM, 0.02, 0.3);
+    }
     // Radiative diffusion through the tau ~ 1 layer erases horizontal
     // structure below ~2H: k_cut = 2 pi r / (2 H) per ln r (or per radian).
     float kCut = clamp(3.14159265 / hOverR, 8.0, 80.0);
@@ -1796,7 +1804,8 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                 float k = kLo * exp(hK * logKSpan);
                 float ang = twoPi * hA;
                 float kr = k * cos(ang);
-                float m = floor(kPhiScale * k * sin(ang) + 0.5);
+                float m = physV2 ? floor(kPhiScale * k * sin(ang) + 0.5)
+                                 : floor(k * sin(ang) + 0.5);
                 if (abs(m) < 1.0) m = (sin(ang) >= 0.0) ? 1.0 : -1.0;
                 float w = pow(k, -0.3333333) * (k * k / (k * k + kLo * kLo))
                         * (m * m / (m * m + mOuter * mOuter));

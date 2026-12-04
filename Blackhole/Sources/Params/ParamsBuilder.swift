@@ -164,7 +164,19 @@ enum ParamsBuilder {
     // that disagrees changes the mass inflow at fixed mdot/mdot_Edd and, with
     // it, the scale height and column of the volume (a = 0.92 with the a = 0
     // value 0.0572 ran 2.9x too thick, H/r 0.225), so it is refused.
-    if intArg("--disk-volume-ks-v1", default: 0) != 0 && metricArg != 0 {
+    // --mri-eddy-physics v1|v2 (default v1).  v2 is the calibrated
+    // mri-eddy field (docs/realism/mri_eddy_v2_science_ledger_v1.md) and,
+    // on the KS volume route, the relativistic H / alpha-disk column /
+    // colour correction, the spin-derived eta and --disk-cloud-relief.  v1
+    // keeps every route bit-identical to the pre-v2 renderer.
+    let mriEddyPhysicsName = stringArg("--mri-eddy-physics", default: "v1").lowercased()
+    let mriEddyPhysicsVersion: Int
+    switch mriEddyPhysicsName {
+    case "v1": mriEddyPhysicsVersion = 1
+    case "v2": mriEddyPhysicsVersion = 2
+    default: fail("--mri-eddy-physics must be v1 or v2", code: 2)
+    }
+    if mriEddyPhysicsVersion == 2 && intArg("--disk-volume-ks-v1", default: 0) != 0 && metricArg != 0 {
         let etaNT = 1.0 - (1.0 - 2.0 / (3.0 * diskKerrISCOM(spinArg))).squareRoot()
         let etaGiven = cliArguments.contains("--eta") || cliArguments.contains("--disk-radiative-efficiency")
         if etaGiven && abs(diskRadiativeEfficiencyArg - etaNT) > 5.0e-4 {
@@ -1160,6 +1172,9 @@ enum ParamsBuilder {
     // the disk policy keeps zeroing diskCloudOpticalDepth (no procedural or
     // precision cloud is active on this route).
     let ksVolumeEnabled = intArg("--disk-volume-ks-v1", default: 0) != 0
+    if mriEddyPhysicsVersion == 2 && realismProfileID != 8 {
+        fail("--mri-eddy-physics v2 applies only to --realism-profile mri-eddy-thin-disk-v1 (and its KS volume)", code: 2)
+    }
     let ksVolumeAspectArg = doubleArg("--disk-cloud-aspect", default: 1.5)
     var ksVolumeColumnNorm = 1.0
     // EXPERIMENTAL (exp/mri-eddy-calibrated-v2): --disk-cloud-relief s is the
@@ -1197,6 +1212,9 @@ enum ParamsBuilder {
             aspect: ksVolumeAspectArg)
         if !(ksVolumeReliefArg >= 0.0) || !(ksVolumeReliefArg <= 2.0) {
             fail("--disk-cloud-relief must be in [0, 2] (sigma of ln rho above 2H)", code: 2)
+        }
+        if ksVolumeReliefArg > 1e-4 && mriEddyPhysicsVersion != 2 {
+            fail("--disk-cloud-relief needs --mri-eddy-physics v2", code: 2)
         }
         if ksVolumeReliefArg > 1e-4 && diskCloudPorosityArg > 1e-4 {
             fail("--disk-cloud-relief and --disk-cloud-porosity are exclusive (relief has no holes); set --disk-cloud-porosity 0", code: 2)
@@ -1375,6 +1393,7 @@ enum ParamsBuilder {
         config.ksVolumeColumnNorm = ksVolumeEnabled ? ksVolumeTau0 * ksVolumeColumnNorm : 1.0
         config.ksVolumeTau0 = ksVolumeEnabled ? ksVolumeTau0 : 0.0
         config.ksVolumeRelief = ksVolumeEnabled ? ksVolumeReliefArg : 0.0
+        config.mriEddyPhysicsVersion = mriEddyPhysicsVersion
         config.thinLimbLawMode = thinLimbLawMode
         config.spectralEncoding = spectralEncoding
         config.spectralEncodingID = spectralEncodingID

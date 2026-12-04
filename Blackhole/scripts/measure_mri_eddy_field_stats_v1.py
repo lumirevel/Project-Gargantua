@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from validate_mri_eddy_field_v1 import flux_factor  # noqa: E402
 
 A, RIN, ETA = 0.92, 2.18, 0.0572
-FIELD = {}  # extra flux_factor keywords (life_orbits, k_phi_scale, m_outer)
+FIELD = {}  # extra flux_factor keywords (physics, life_orbits, k_phi_scale, m_outer)
 
 
 def h_over_r(r, mdot):
@@ -121,15 +121,17 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mdot", type=float, default=5.4e-7)
     ap.add_argument("--sigma", type=float, default=0.8)
+    ap.add_argument("--physics", choices=("v1", "v2"), default="v1")
     ap.add_argument("--life-orbits", type=float)
     ap.add_argument("--k-phi-scale", type=float)
     ap.add_argument("--m-outer", type=float)
     args = ap.parse_args()
+    FIELD["physics"] = args.physics
     for k in ("life_orbits", "k_phi_scale", "m_outer"):
         if getattr(args, k) is not None:
             FIELD[k] = getattr(args, k)
     epochs = (0.0, 1234.0, 5678.0, 9999.0)
-    print(f"mdot={args.mdot:g} sigma={args.sigma} a={A} field={FIELD or 'v1'}")
+    print(f"mdot={args.mdot:g} sigma={args.sigma} a={A} field={FIELD}")
     for r0 in (6.0, 10.0, 20.0):
         hr = h_over_r(r0, args.mdot)
         H = hr * r0

@@ -164,7 +164,7 @@ struct PackedParams {
     var returnRadEnabled: UInt32
     var returnRadRInM: Float          // LUT inner radius (meters)
     var returnRadInvLogSpan: Float    // 1 / ln(rOut/rIn)
-    var _padReturnRad: Float
+    var mriEddyPhysicsVersion: UInt32   // 1 = mri-eddy v1 (default), 2 = calibrated v2 (was Float padding; same size)
     var returnRadLut0: SIMD4<Float>   // E samples 0..3
     var returnRadLut1: SIMD4<Float>   // E samples 4..7
     var returnRadLut2: SIMD4<Float>   // E samples 8..11

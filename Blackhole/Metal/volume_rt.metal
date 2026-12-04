@@ -10785,20 +10785,21 @@ static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
     m.slab.rInH = max(diskInnerM, 1.0);
     float eta = max(P.diskRadiativeEfficiency, 0.03);
     m.slab.hScale = 1.5 * max(P.diskMdotEdd, 0.0) / eta;
-    // EXPERIMENTAL (exp/mri-eddy-calibrated-v2): an alpha-disk at mdot 0.1,
-    // 1e8 Msun stays radiation-dominated to 300 M with H/r = 0.0085 there;
-    // the 0.02 floor made the outer slab 1.4-2.4x too thick.
-    m.slab.hFloor = 0.005;
+    // v2 (--mri-eddy-physics v2) only: an alpha-disk at mdot 0.1, 1e8 Msun
+    // stays radiation-dominated to 300 M with H/r = 0.0085 there, so the
+    // 0.02 floor made the outer slab 1.4-2.4x too thick.  v1 keeps 0.02.
+    bool v2 = P.mriEddyPhysicsVersion == 2u;
+    m.slab.hFloor = v2 ? 0.005 : 0.02;
     m.slab.hCap = 0.3;
-    // EXPERIMENTAL: the support covers 4 physical H.  hEnvelope is the
-    // largest H_phys / H_N = clamp(q_N R) / clamp(q_N) over the emitting
-    // radii for this spin (no clamp on R = H/H_N: a = 0.92 needs 1.54,
-    // a = 0.998 ~20, scripts/kerr_scale_height_ratio_v1.py), sampled on 128
-    // log-spaced radii with a 5 % margin.  The sample fails closed if a
-    // point between the nodes still exceeds it.
-    m.physV2 = 7u;
+    m.physV2 = v2 ? 7u : 0u;
     m.hEnvelope = 1.0;
-    {
+    if (v2) {
+        // The support covers 4 physical H.  hEnvelope is the largest
+        // H_phys / H_N = clamp(q_N R) / clamp(q_N) over the emitting radii
+        // for this spin (no clamp on R = H/H_N: a = 0.92 needs 1.54,
+        // a = 0.998 ~38, scripts/kerr_scale_height_ratio_v1.py), sampled on
+        // 128 log-spaced radii with a 5 % margin.  The sample fails closed
+        // if a point between the nodes still exceeds it.
         float rA = m.slab.rInH * (1.0 + 1.0e-3);
         float rB = max(m.slab.rHi, rA * 1.01);
         float lr = log(rB / rA);
@@ -10811,7 +10812,7 @@ static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
             if (isfinite(need)) m.hEnvelope = max(m.hEnvelope, 1.05 * need);
         }
     }
-    m.slab.zMaxInH = 4.0 * m.hEnvelope;
+    m.slab.zMaxInH = v2 ? 4.0 * m.hEnvelope : 4.0;
     m.slab.rFloor = 0.5 * horizonRadius;
     // The host packs tau0 * w into pcdSourceC.w (the disk policy keeps
     // diskCloudOpticalDepth at 0 on this route); the sample uses only the
@@ -10823,7 +10824,7 @@ static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
     m.sigmaTurb = clamp(P.diskTurbulence, 0.0, 1.5);
     // pcdSourceC.x is the profile-5/6 hot crescent elsewhere; the host packs
     // --disk-cloud-relief there on this route (profile 8 never reads it).
-    m.reliefSigma = (m.porosity > 1e-4) ? 0.0 : clamp(P.pcdSourceC.x, 0.0, 2.0);
+    m.reliefSigma = (!v2 || m.porosity > 1e-4) ? 0.0 : clamp(P.pcdSourceC.x, 0.0, 2.0);
     return m;
 }
 

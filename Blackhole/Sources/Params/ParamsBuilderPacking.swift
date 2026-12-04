@@ -196,7 +196,7 @@ extension ParamsBuilder {
             returnRadEnabled: 0,
             returnRadRInM: 0,
             returnRadInvLogSpan: 0,
-            _padReturnRad: 0,
+            mriEddyPhysicsVersion: UInt32(config.mriEddyPhysicsVersion),
             returnRadLut0: SIMD4<Float>(repeating: 1.0),
             returnRadLut1: SIMD4<Float>(repeating: 1.0),
             returnRadLut2: SIMD4<Float>(repeating: 1.0),

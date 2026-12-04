@@ -47,8 +47,18 @@ def hash01(x, y, salt):
 
 
 def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
-                life_orbits=2.0, k_phi_scale=0.2, m_outer=4.0):
-    """Vectorized port; returns (F, delta_normalized, damped_variance)."""
+                physics="v1", life_orbits=None, k_phi_scale=None, m_outer=4.0):
+    """Vectorized port; returns (F, delta_normalized, damped_variance).
+
+    physics "v1" mirrors the default shader field; "v2" the calibrated field
+    of --mri-eddy-physics v2 (lifetime 2 orbits, k_phi scale 0.2,
+    relativistic H, H/r floor 0.005).  life_orbits / k_phi_scale override
+    the version's value (measurement scans only)."""
+    v2 = physics == "v2"
+    if life_orbits is None:
+        life_orbits = 2.0 if v2 else 0.5
+    if k_phi_scale is None:
+        k_phi_scale = 0.2 if v2 else 1.0
     rM = np.asarray(rM, dtype=np.float64)
     phi = np.asarray(phi, dtype=np.float64)
     tM = np.asarray(tM, dtype=np.float64)
@@ -58,9 +68,10 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
     omega = 1.0 / (rM ** 1.5 + a)
     shear = 1.5 * rM ** 1.5 * omega ** 2
     hM = 1.5 * (max(mdot, 0.0) / max(eta, 0.03)) * np.maximum(1.0 - np.sqrt(rInM / rM), 0.0)
-    # EXPERIMENTAL v2: relativistic H ratio (disk_mri_eddy_h_ratio_v2), unclamped.
-    hM = hM * _h_ratio(rM, rInM, a)
-    h_over_r = np.clip(hM / rM, 0.005, 0.3)
+    if v2:
+        # relativistic H ratio (disk_mri_eddy_h_ratio_v2), unclamped
+        hM = hM * _h_ratio(rM, rInM, a)
+    h_over_r = np.clip(hM / rM, 0.005 if v2 else 0.02, 0.3)
     k_cut = np.clip(np.pi / h_over_r, 8.0, 80.0)
     log_span = np.log(128.0 / k_lo)
     u = lnr / band_width
@@ -94,7 +105,7 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
                 k = k_lo * np.exp(hk * log_span)
                 ang = 2.0 * np.pi * ha
                 kr = k * np.cos(ang)
-                m = np.floor(k_phi_scale * k * np.sin(ang) + 0.5)
+                m = np.floor((k_phi_scale * k if v2 else k) * np.sin(ang) + 0.5)
                 m = np.where(np.abs(m) < 1.0, np.where(np.sin(ang) >= 0.0, 1.0, -1.0), m)
                 w = k ** (-1.0 / 3.0) * (k * k / (k * k + k_lo * k_lo)) * (m * m / (m * m + m_outer ** 2))
                 kr_eff = kr + m * age * shear
@@ -113,6 +124,7 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--sigma", type=float, default=0.8)
+    ap.add_argument("--physics", choices=("v1", "v2"), default="v1")
     args = ap.parse_args()
     rng = np.random.default_rng(7)
     failures = []
@@ -121,7 +133,7 @@ def main():
     for r in (4.0, 8.0, 15.0, 30.0):
         n = 6000
         F, _, _ = flux_factor(np.full(n, r), rng.uniform(-np.pi, np.pi, n),
-                              rng.uniform(-5000, 5000, n), sigma=args.sigma)
+                              rng.uniform(-5000, 5000, n), sigma=args.sigma, physics=args.physics)
         mean = F.mean()
         sem = F.std() / np.sqrt(n)
         ok = abs(mean - 1.0) < max(4.0 * sem, 0.01)
@@ -132,7 +144,7 @@ def main():
     # 2. temporal continuity: dt = 0.05 M, worst step over many generations.
     for r in (4.0, 10.0, 25.0):
         t = np.arange(-3000.0, 3000.0, 0.05)
-        F, _, _ = flux_factor(np.full(t.shape, r), np.full(t.shape, 0.7), t, sigma=args.sigma)
+        F, _, _ = flux_factor(np.full(t.shape, r), np.full(t.shape, 0.7), t, sigma=args.sigma, physics=args.physics)
         step = np.abs(np.diff(np.log(F))).max()
         omega = 1.0 / (r ** 1.5 + 0.92)
         # A wave advected at Omega with m <= ~k_cut moves its phase by at
@@ -147,8 +159,8 @@ def main():
     worst = 0.0
     for t0 in (0.0, 777.0, 1.0e4):
         r0 = np.exp(np.linspace(np.log(2.3), np.log(60.0), 20000))
-        F0, _, _ = flux_factor(r0, np.full(r0.shape, 0.3), np.full(r0.shape, t0), sigma=args.sigma)
-        F1, _, _ = flux_factor(r0 * (1.0 + 1e-6), np.full(r0.shape, 0.3), np.full(r0.shape, t0), sigma=args.sigma)
+        F0, _, _ = flux_factor(r0, np.full(r0.shape, 0.3), np.full(r0.shape, t0), sigma=args.sigma, physics=args.physics)
+        F1, _, _ = flux_factor(r0 * (1.0 + 1e-6), np.full(r0.shape, 0.3), np.full(r0.shape, t0), sigma=args.sigma, physics=args.physics)
         worst = max(worst, float(np.abs(np.log(F1) - np.log(F0)).max()))
     ok = worst < 2e-3
     print(f"[radial-continuity] max|dlnF| for dln r=1e-6: {worst:.2e} {'ok' if ok else 'FAIL'}")
@@ -158,8 +170,8 @@ def main():
     # 3. azimuthal seam.
     r = rng.uniform(3.0, 40.0, 2000)
     t = rng.uniform(-4000, 4000, 2000)
-    Fa, _, _ = flux_factor(r, np.full(r.shape, -np.pi), t, sigma=args.sigma)
-    Fb, _, _ = flux_factor(r, np.full(r.shape, np.pi), t, sigma=args.sigma)
+    Fa, _, _ = flux_factor(r, np.full(r.shape, -np.pi), t, sigma=args.sigma, physics=args.physics)
+    Fb, _, _ = flux_factor(r, np.full(r.shape, np.pi), t, sigma=args.sigma, physics=args.physics)
     seam = np.abs(np.log(Fa) - np.log(Fb)).max()
     ok = seam < 1e-6
     print(f"[seam] max|lnF(-pi)-lnF(+pi)|={seam:.2e} {'ok' if ok else 'FAIL'}")
@@ -173,7 +185,7 @@ def main():
     for t0 in (0.0, 1.0e4):
         grads, sds = [], []
         for ph in np.linspace(-np.pi, np.pi, 12, endpoint=False):
-            F, _, _ = flux_factor(rr, np.full(rr.shape, ph), np.full(rr.shape, t0), sigma=args.sigma)
+            F, _, _ = flux_factor(rr, np.full(rr.shape, ph), np.full(rr.shape, t0), sigma=args.sigma, physics=args.physics)
             lnF = np.log(F)
             grads.append(np.abs(np.diff(lnF) / np.diff(np.log(rr))).max())
             sds.append(lnF.std())
