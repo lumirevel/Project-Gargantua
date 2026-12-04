@@ -62,8 +62,9 @@ def main() -> int:
     print(f"both disk hit: {len(both_hit)}")
     print(f"  T rel diff        {quant([rel(a[2], b[2]) for a, b in both_hit])}")
     print(f"  emit r rel diff   {quant([rel(a[13], b[13]) for a, b in both_hit])}")
-    gvals = [max(abs(a[4 + k] - b[4 + k]) for k in range(3)) for a, b in both_hit]
-    print(f"  v_disk abs diff   {quant(gvals)}")
+    gvals = [max(rel(a[4 + k], b[4 + k]) for k in range(3)) for a, b in both_hit]
+    print(f"  v_disk rel diff   {quant(gvals)}")
+    print(f"  noise rel diff    {quant([rel(a[12], b[12]) for a, b in both_hit])}")
 
     la = records(args.reference / "linear.bin", 16, "<4f")
     lb = records(args.candidate / "linear.bin", 16, "<4f")

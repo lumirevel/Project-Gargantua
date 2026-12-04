@@ -4,8 +4,8 @@
 # Builds the ported trace + collision->linear stages, replays every capture in
 # captures/, compares with the Metal output stored next to it, and writes
 # results/<capture>/linear.bin for the Mac to compose into a PNG.
-# Bring back: results/summary.txt and results/*/linear.bin (or the whole
-# results/ directory as a tarball: tar czf results.tgz results).
+# Bring back summary + HDR frames (about 20 MB):
+#   tar czf results.tgz results/summary.txt results/*/linear.bin
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p results
