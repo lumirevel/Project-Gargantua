@@ -172,3 +172,24 @@ CPU port vs Metal on the volume route, 160x90 (`-ffp-contract=off`):
 
 Metal on the volume route: 160x90 in 7-8 s (thin: 3 s). The original video
 took 158 s per 1280x720 frame.
+
+### SSAA for the video pipeline
+
+`SSAA=2 make_video_bundle.sh ... 3840x2160 48` traces at 7680x4320 and records
+`7680 4320 2` in `video_size.txt`. `compose_video.sh` then composes with
+`--downsample 2`, as `run_pipeline.sh --ssaa 2` does (`--width 2W --height 2H --downsample 2`).
+The downsample happens in the interpreter compose, so the GPU returns
+full-trace-size HDR. One frame is 530 MB raw; `run_video_on_gpu.sh` stores
+frames with `zstd -1` (lossless, about 56% on a volume-route frame) or
+`gzip -1`.
+
+Check at 320x180 ssaa 2 (trace 640x360, disk time 0):
+- A capture-only frame is byte-identical to a full Metal capture (all params).
+- The CPU-port HDR and the Metal HDR, both composed with downsample 2:
+  94.85% of pixels identical, max channel difference 5/255.
+- The app's direct render and the compose of its own HDR differ (mean
+  2.0/255). Auto exposure differs by 0.34% between the gpu-full-compose and
+  hdr32-file compose paths. This is an interpreter-path difference, the same
+  for every frame of a composed video.
+
+Mac compose of a 7680x4320 HDR to 3840x2160: 10 s.

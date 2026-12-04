@@ -11,6 +11,9 @@
 # replays (large frames otherwise select the fused hdr32-direct trace).  The
 # cloud statistics pass runs on the GPU from compose_params_presolve.bin.
 #
+# SSAA=N (env, default 1) traces at (W*N)x(H*N) and lets the Mac compose
+# downsample by N (--downsample N), as run_pipeline.sh --ssaa N does.
+#
 # A gate capture (full Metal render at 640x360 of the first frame, with its
 # collisions and linear HDR) goes into the bundle so the GPU run can check
 # itself against Metal before rendering the frames.
@@ -20,7 +23,9 @@ ROOT="$(cd "$HERE/../.." && pwd)"
 DD="${1:?derived data}"; OUT="${2:?out dir}"; ARGS_FILE="${3:?args file}"
 SIZE="${4:?WxH}"; FRAMES="${5:?frame count}"; STEP="${6:-1}"; START="${7:-0}"
 BIN="$DD/Build/Products/Release/Blackhole"
-W=${SIZE%x*}; H=${SIZE#*x}
+SSAA="${SSAA:-1}"
+OW=${SIZE%x*}; OH=${SIZE#*x}
+W=$((OW * SSAA)); H=$((OH * SSAA))
 B="$OUT/bh_video_probe"
 rm -rf "$B"
 mkdir -p "$B/gen" "$B/captures"
@@ -29,13 +34,13 @@ read -r -a RAW < "$ARGS_FILE"
 ARGS=()
 for ((i = 0; i < ${#RAW[@]}; i++)); do
   case "${RAW[$i]}" in
-    --disk-time|--width|--height|--output) i=$((i + 1)) ;;
+    --disk-time|--width|--height|--output|--downsample) i=$((i + 1)) ;;
     *) ARGS+=("${RAW[$i]}") ;;
   esac
 done
 printf '%s ' "${ARGS[@]}" > "$B/render_args.txt"
 echo >> "$B/render_args.txt"
-echo "$W $H" > "$B/video_size.txt"
+echo "$W $H $SSAA" > "$B/video_size.txt"
 
 cp "$HERE/render.cu" "$HERE/msl_shim.h" "$HERE/compare_frame.py" "$HERE/run_video_on_gpu.sh" "$B/"
 python3 "$HERE/extract_msl.py" --metal-root "$ROOT/Blackhole" \
@@ -49,7 +54,7 @@ gate="$B/captures/gate"
 start=$(date +%s)
 BH_DUMP_TRACE_IO="$gate" "$BIN" "${ARGS[@]}" --disk-time "$t0" --width 640 --height 360 \
   --trace-hdr-direct off --output "$OUT/gate_640x360.png" > "$OUT/gate.log" 2>&1
-rm -f "$gate"/trace_params_*.bin
+find "$gate" -name "trace_params_*.bin" -delete
 echo "gate: Metal 640x360 disk-time $t0, $(( $(date +%s) - start )) s"
 
 : > "$B/frames.txt"
@@ -58,14 +63,14 @@ for ((i = 0; i < FRAMES; i++)); do
   t=$(awk -v s="$START" -v d="$STEP" -v i="$i" 'BEGIN { printf "%g", s + i * d }')
   cap="$B/captures/$name"
   BH_DUMP_TRACE_IO="$cap" BH_DUMP_TRACE_IO_ONLY=1 "$BIN" "${ARGS[@]}" --disk-time "$t" \
-    --width "$W" --height "$H" --trace-hdr-direct off --output "$OUT/capture_$name.png" \
+    --width "$W" --height "$H" --downsample "$SSAA" --trace-hdr-direct off --output "$OUT/capture_$name.png" \
     > "$OUT/capture_$name.log" 2>&1
   [[ -f "$cap/capture_complete.txt" && -f "$cap/compose_params_presolve.bin" ]] || {
     echo "capture $name failed, see $OUT/capture_$name.log"; exit 1; }
-  rm -f "$cap"/trace_params_*.bin
+  find "$cap" -name "trace_params_*.bin" -delete
   echo "$name $t" >> "$B/frames.txt"
 done
-echo "captured $FRAMES frames at ${W}x${H}"
+echo "captured $FRAMES frames: trace ${W}x${H}, output ${OW}x${OH} (ssaa $SSAA)"
 
 # Every frame must replay the same kernel variant at the requested size.
 python3 - "$B" "$W" "$H" <<'PY'
