@@ -3661,6 +3661,73 @@ static inline bool trace_schwarzschild_outer_escape(thread const SchwarzschildSt
     return state.r * massLen >= escapeRadius && isfinite(rhs.r) && rhs.r > 0.0;
 }
 
+// Azimuth still swept by an outgoing Schwarzschild null geodesic between
+// u_e = M/r_e (the finite escape sphere) and infinity:
+//     Delta phi = int_0^{u_e} du / sqrt(1/b^2 - u^2 (1 - 2u)),   b = |L/E| / M.
+// Evaluated with 8-point Gauss-Legendre on a smooth integrand:
+//  - b^2 >= 27: u = u_t sin(theta), u_t the outer turning point
+//    (u_t^2 (1 - 2 u_t) = 1/b^2); the square-root singularity cancels and the
+//    integrand is sqrt(1+s) / sqrt(1 + s - 2 u_t (1 + s + s^2)), s = sin(theta);
+//  - b^2 < 27: no turning point, 1/b^2 - u^2 (1 - 2u) >= 1/b^2 - 1/27 > 0.
+// Flat-space limit: asin(b u_e).
+static inline float trace_schwarzschild_remaining_azimuth_v1(float uE, float b) {
+    if (!(uE > 0.0) || !(b > 0.0) || !isfinite(uE) || !isfinite(b)) return 0.0;
+    const float gx[4] = {0.1834346425, 0.5255324099, 0.7966664774, 0.9602898565};
+    const float gw[4] = {0.3626837834, 0.3137066459, 0.2223810345, 0.1012285363};
+    float invB2 = 1.0 / (b * b);
+    float sum = 0.0;
+    if (b * b < 27.0) {
+        float halfSpan = 0.5 * uE;
+        for (uint i = 0u; i < 4u; ++i) {
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+                float u = halfSpan * (1.0 + float(sgn) * gx[i]);
+                float F = invB2 - u * u * (1.0 - 2.0 * u);
+                sum += gw[i] / sqrt(max(F, 1.0e-30));
+            }
+        }
+        return halfSpan * sum;
+    }
+    // Outer turning point: Newton on g(u) = u^2 - 2u^3 - 1/b^2 from the
+    // flat-space root 1/b.  g is increasing on (0, 1/3) and g(1/b) = -2/b^3,
+    // so u_t > 1/b; the clamp keeps the iterate on the outer branch.
+    float ut = 1.0 / b;
+    for (uint k = 0u; k < 8u; ++k) {
+        float g = ut * ut * (1.0 - 2.0 * ut) - invB2;
+        float dg = 2.0 * ut - 6.0 * ut * ut;
+        if (!(dg > 1.0e-12)) break;
+        ut -= g / dg;
+    }
+    ut = clamp(ut, 1.0 / b, 1.0 / 3.0);
+    float thetaE = asin(clamp(uE / ut, 0.0, 1.0));
+    float halfSpan = 0.5 * thetaE;
+    for (uint i = 0u; i < 4u; ++i) {
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            float s = sin(halfSpan * (1.0 + float(sgn) * gx[i]));
+            float den = (1.0 + s) - 2.0 * ut * (1.0 + s + s * s);
+            sum += gw[i] * sqrt((1.0 + s) / max(den, 1.0e-30));
+        }
+    }
+    return halfSpan * sum;
+}
+
+// Sky direction of a Schwarzschild ray that reached the outer escape sphere.
+// At infinity an outgoing null geodesic travels radially at the asymptotic
+// azimuth phi_inf = phi_e + sgn(L) Delta phi, so the background is looked up
+// along that direction, not along the launch direction.  Returned in the
+// CollisionInfo miss convention: the negated backward travel direction
+// (exactly -launch direction when M -> 0).
+static inline float3 trace_schwarzschild_escape_sky_dir_v1(
+    thread const SchwarzschildState& state,
+    float backwardQPhiOverE,
+    float3 rayPlaneX,
+    float3 rayPlaneY)
+{
+    float dphi = trace_schwarzschild_remaining_azimuth_v1(
+        1.0 / max(state.r, 1.0e-6), abs(backwardQPhiOverE));
+    float phiInf = state.phi + ((backwardQPhiOverE >= 0.0) ? dphi : -dphi);
+    return -(cos(phiInf) * rayPlaneX + sin(phiInf) * rayPlaneY);
+}
+
 // The camera step is intentionally small through the strong-field/source
 // region, but keeping that same absolute cap all the way to a distant finite
 // escape sphere can exhaust the accepted-step budget on an otherwise smooth
@@ -3915,7 +3982,10 @@ static inline void trace_record_terminal_diagnostics(thread CollisionInfo& info,
 
 // ABI-preserving Kerr convergence telemetry for rays without an emission
 // sample.  These fields are otherwise undefined for a miss; direct_world.xyz
-// remains untouched so the physical background direction is unchanged.
+// remains untouched.  NOTE: on Kerr routes that is still the negated launch
+// direction, so a starfield behind a Kerr hole is not lensed yet (Schwarzschild
+// misses carry the asymptotic escape direction, see
+// trace_schwarzschild_escape_sky_dir_v1).
 // CollisionInfo encodes, for non-hit Kerr surface rays only:
 //   ct                 = final BL r/M
 //   T                  = final BL theta
@@ -4321,6 +4391,10 @@ static inline bool trace_schwarzschild_surface_ray(constant Params& P,
         accepted < P.maxSteps && guard >= P.maxSteps * 12) {
         info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
     }
+    if (info.terminalStatus == RayTerminalStatusOuterEscape && info.hit == 0u) {
+        info.direct_world.xyz = trace_schwarzschild_escape_sky_dir_v1(
+            state, backwardQPhiOverE, newX, newY);
+    }
     trace_record_terminal_diagnostics(info, state.r * massLen,
                                       escapeRadius, accepted, affineSpanM);
     trace_store_schwarzschild_invariant_diagnostic(
@@ -4488,6 +4562,10 @@ static inline bool trace_schwarzschild_volume_ray(constant Params& P,
         schwarzschild_hamiltonian_bl_time_m(state) * massLen,
         impactRs, P, info
     );
+    if (!hit && info.terminalStatus == RayTerminalStatusOuterEscape) {
+        info.direct_world.xyz = trace_schwarzschild_escape_sky_dir_v1(
+            state, backwardQPhiOverE, newX, newY);
+    }
     trace_store_schwarzschild_invariant_diagnostic(
         info, invariantDiagnostic, maxNullResidual, backwardQPhiOverE
     );
