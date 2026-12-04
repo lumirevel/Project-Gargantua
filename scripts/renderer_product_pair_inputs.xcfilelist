@@ -45,6 +45,7 @@ $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposeLegacyPhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposePhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderThreadgroups.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MetalPipelines.swift
+$(SRCROOT)/Blackhole/Sources/Render/Core/PipelineArchiveCache.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RenderExecution.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RenderOutputs.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RenderResourcePolicy.swift

@@ -121,9 +121,15 @@ enum MetalPipelines {
         compileCollisionCompose: Bool = true,
         compileCollisionFinalCompose: Bool = true,
         compileBHLinearTileCompose: Bool = true,
-        compileMRIAtlasSourceRefresh: Bool = false
+        compileMRIAtlasSourceRefresh: Bool = false,
+        archiveLibrarySHA256: String = ""
     ) throws -> RenderPipelines {
         let tracePipelines = ProcessInfo.processInfo.environment["BH_TRACE_PIPELINES"] == "1"
+        let archiveCache = PipelineArchiveCache(
+            device: device, librarySHA256: archiveLibrarySHA256, trace: tracePipelines
+        )
+        let constantsKey = "m\(metric)p\(physicsMode)v\(visibleMode)d\(traceDebugOff)"
+            + "w\(grmhdWeightMode)e\(visibleEmissionMode)c\(covariantGRMHDRT)"
         let ksPrimaryCandidate =
             traceKernelName.hasPrefix("renderBHKSCartesianPrimaryCandidate")
         let traceLiteName: String
@@ -228,6 +234,12 @@ enum MetalPipelines {
                 name: name,
                 constantValues: constants
             )
+            if let archiveCache {
+                return try archiveCache.pipeline(
+                    device: device, function: function,
+                    name: name, constantsKey: constantsKey
+                )
+            }
             return try device.makeComputePipelineState(function: function)
         }
 

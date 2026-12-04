@@ -828,7 +828,8 @@ enum RenderSetup {
             compileCollisionCompose: compileCollisionCompose,
             compileCollisionFinalCompose: compileCollisionFinalCompose || scientificLinearCompose,
             compileBHLinearTileCompose: compileBHLinearTileCompose || scientificLinearCompose || mriPreviewEyeCompose,
-            compileMRIAtlasSourceRefresh: mriAtlasTransportCache
+            compileMRIAtlasSourceRefresh: mriAtlasTransportCache,
+            archiveLibrarySHA256: loadedLibrary.sha256
         )
 
         return RenderRuntime(
