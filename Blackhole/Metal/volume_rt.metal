@@ -3728,6 +3728,77 @@ static inline float3 trace_schwarzschild_escape_sky_dir_v1(
     return -(cos(phiInf) * rayPlaneX + sin(phiInf) * rayPlaneY);
 }
 
+// Sky direction of a Kerr ray that reached the outer escape sphere, from its
+// Boyer-Lindquist state (M = 1) and the conserved q_t, q_phi of the backward
+// tangent q = -k.  Same miss convention as
+// trace_schwarzschild_escape_sky_dir_v1: the negated backward travel
+// direction at infinity.  World axes are the BL spherical axes (z = spin axis,
+// phi = atan2(y, x)), as for the camera event.
+//
+// Beyond r_e the ray continues as the Schwarzschild geodesic with the same
+// osculating plane and impact parameter, plus the leading frame-dragging term:
+//  - plane: e_r(theta, phi) and t ~ p_theta e_theta + (q_phi / sin theta)
+//    e_phi, the local orbital angular momentum direction (r q^theta ->
+//    p_theta / r, r sin(theta) q^phi -> q_phi / (r sin theta));
+//  - b^2 = (p_theta^2 + q_phi^2 / sin^2 theta) / q_t^2
+//        = (Q + q_phi^2 + a^2 q_t^2 cos^2 theta) / q_t^2,
+//    the celestial-plane radius alpha^2 + beta^2 that a distant observer at
+//    inclination theta assigns to the ray (exact at a = 0);
+//  - phi_inf - phi_e = Delta phi_Schw(u_e, b) in that plane, then a rotation
+//    about the spin axis by the frame-dragging part of d phi / d lambda_Mino,
+//    -2 a r q_t / Delta, integrated along the outgoing line:
+//        -2 a int_0^{u_e} u du / sqrt(1 - b^2 u^2)
+//      = -2 a u_e^2 / (1 + sqrt(1 - b^2 u_e^2)),   |.| <= 2 |a| M^2 / r_e^2.
+// Omitted spin terms are O(a^2 M^2 / r_e^2) (oblate BL coordinates; theta_e
+// versus theta_inf in the a^2 cos^2 theta part of b) and O(a M^3 / r_e^3).
+// The escape sphere encloses the observer with a 12.5% margin: for the default
+// observer (r_obs = 44 M, r_e = 49.5 M) that bound is ~4e-4 rad, and moving
+// r_e out to 396 M changed GEO-KS sky directions by <= 1.7e-4 rad (a = 0.92).
+static inline float3 trace_kerr_escape_sky_dir_v1(thread const KerrState& state,
+                                                  float a,
+                                                  KerrRayConstants rayConstants)
+{
+    float cosTheta = 0.0;
+    float sinTheta = sincos(state.theta, cosTheta);
+    float cosPhi = 0.0;
+    float sinPhi = sincos(state.phi, cosPhi);
+    float3 eR = float3(sinTheta * cosPhi, sinTheta * sinPhi, cosTheta);
+    float3 eTheta = float3(cosTheta * cosPhi, cosTheta * sinPhi, -sinTheta);
+    float3 ePhi = float3(-sinPhi, cosPhi, 0.0);
+    float sinSafe = copysign(max(abs(sinTheta), 1.0e-6), sinTheta);
+    float3 tangential = state.ptheta * eTheta +
+                        (rayConstants.qPhi / sinSafe) * ePhi;
+    float angular = length(tangential);
+    float qT = rayConstants.qT;
+    float uE = 1.0 / max(state.r, 1.0e-6);
+    if (!(qT > 0.0) || !isfinite(angular) || !(angular > 0.0)) return -eR;
+    float b = angular / qT;
+    float dphi = trace_schwarzschild_remaining_azimuth_v1(uE, b);
+    float3 planar = cos(dphi) * eR + sin(dphi) * (tangential / angular);
+    float bu = b * uE;
+    float dragPhi = -2.0 * a * uE * uE /
+                    (1.0 + sqrt(max(1.0 - bu * bu, 0.0)));
+    float cosDrag = 0.0;
+    float sinDrag = sincos(dragPhi, cosDrag);
+    float3 dirInf = float3(cosDrag * planar.x - sinDrag * planar.y,
+                           sinDrag * planar.x + cosDrag * planar.y,
+                           planar.z);
+    return -dirInf;
+}
+
+// Kerr misses: on OuterEscape without a contribution, direct_world.xyz takes
+// the asymptotic sky direction; direct_world.w (q_t telemetry) is untouched.
+// A volume contribution committed afterwards overwrites the whole record.
+static inline void trace_store_kerr_escape_sky_dir_v1(thread CollisionInfo& info,
+                                                      thread const KerrState& state,
+                                                      float a,
+                                                      KerrRayConstants rayConstants)
+{
+    if (info.terminalStatus != RayTerminalStatusOuterEscape ||
+        info.hit != 0u) return;
+    info.direct_world.xyz = trace_kerr_escape_sky_dir_v1(state, a, rayConstants);
+}
+
 // The camera step is intentionally small through the strong-field/source
 // region, but keeping that same absolute cap all the way to a distant finite
 // escape sphere can exhaust the accepted-step budget on an otherwise smooth
@@ -3982,10 +4053,9 @@ static inline void trace_record_terminal_diagnostics(thread CollisionInfo& info,
 
 // ABI-preserving Kerr convergence telemetry for rays without an emission
 // sample.  These fields are otherwise undefined for a miss; direct_world.xyz
-// remains untouched.  NOTE: on Kerr routes that is still the negated launch
-// direction, so a starfield behind a Kerr hole is not lensed yet (Schwarzschild
-// misses carry the asymptotic escape direction, see
-// trace_schwarzschild_escape_sky_dir_v1).
+// is not written here: escaped Kerr rays get the asymptotic sky direction from
+// trace_store_kerr_escape_sky_dir_v1, every other miss keeps the negated launch
+// direction.
 // CollisionInfo encodes, for non-hit Kerr surface rays only:
 //   ct                 = final BL r/M
 //   T                  = final BL theta
@@ -4861,6 +4931,7 @@ static inline bool trace_kerr_surface_legacy_thin_ray(constant Params& P,
         accepted, rejected, affineSpanM, lastAttemptedH,
         lastEmbeddedError, maxScaledNullResidual, rayConstants, carterQ
     );
+    trace_store_kerr_escape_sky_dir_v1(info, state, a, rayConstants);
     return false;
 }
 
@@ -5050,6 +5121,7 @@ static inline bool trace_kerr_surface_thick_ray(constant Params& P,
         accepted, rejected, affineSpanM, lastAttemptedH,
         lastEmbeddedError, maxScaledNullResidual, rayConstants, carterQ
     );
+    trace_store_kerr_escape_sky_dir_v1(info, state, a, rayConstants);
     return false;
 }
 
@@ -6286,6 +6358,7 @@ static inline bool trace_kerr_volume_ray(constant Params& P,
         accepted, rejected, affineSpanM, lastAttemptedH,
         lastEmbeddedError, maxScaledNullResidual, rayConstants, carterQ
     );
+    trace_store_kerr_escape_sky_dir_v1(info, state, a, rayConstants);
     if (info.terminalStatus == RayTerminalStatusInvalidState &&
         firstVolumeFailureReason != RTCovariantSegmentFailureNone) {
         // Invalid rays are never composed as physical background samples.
@@ -12015,7 +12088,8 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
 
     // Miss telemetry in the legacy Kerr terminal layout (BL r, theta,
     // {last h, max embedded error, max normalized |2H|, rejected},
-    // q_t, Carter Q).  direct_world.xyz keeps the launch direction.
+    // q_t, Carter Q).  An escaped miss stores the asymptotic sky direction
+    // below; every other miss keeps the launch direction in direct_world.xyz.
     KerrKSCartGeometry finalGeometry;
     float finalRadius = 0.0;
     float finalTheta = 0.0;
@@ -12049,6 +12123,15 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         // radiance; the background behind it is not composited (v1).
         trace_kerr_ks_volume_commit_v1(info, volAcc, dir, rayConstants.qT);
         return true;
+    }
+    if (info.terminalStatus == RayTerminalStatusOuterEscape) {
+        // The KS azimuth differs from BL by Phi_s(r) = O(a/r); BL is the
+        // camera's chart and Phi_s -> 0 at infinity.
+        KerrState escapeBL;
+        if (trace_kerr_ks_bl_state_v1(state, a, integrationSpin, mass,
+                                      escapeBL)) {
+            trace_store_kerr_escape_sky_dir_v1(info, escapeBL, a, rayConstants);
+        }
     }
     return false;
 }
