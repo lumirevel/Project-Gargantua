@@ -2648,6 +2648,14 @@ static inline float3 comp_star_layer(float u, float v, float sinTheta,
     return sum;
 }
 
+// A ray that crossed the horizon receives no light: the sky (starfield) is
+// painted on outer escapes only, never inside the shadow.  Compose encodes a
+// capture as black with the resolved-background sentinel (w = -2), which the
+// exposure histogram already skips like the deferred sky (w = -3).
+static inline bool comp_ray_captured_v1(const CollisionInfo rec) {
+    return rec.hit == 0u && rec.terminalStatus == RayTerminalStatusHorizonCapture;
+}
+
 static inline float3 comp_background_starfield_display(float3 dir, constant ComposeParams& C) {
     if (C.backgroundMode == 0u) return float3(0.0);
 
@@ -3644,7 +3652,7 @@ static __attribute__((noinline)) float3 comp_collision_tile_rgb(device const Col
     uint lidx = ly * C.tileWidth + lx;
     CollisionInfo rec = inInfo[lidx];
     if (comp_ray_terminal_analysis_active(C)) return comp_ray_terminal_analysis_raw(rec, C);
-    if (rec.hit == 0u) return comp_background_linear(rec.direct_world.xyz, C);
+    if (rec.hit == 0u) return comp_ray_captured_v1(rec) ? float3(0.0) : comp_background_linear(rec.direct_world.xyz, C);
     return comp_linear_rgb(rec, P, C);
 }
 

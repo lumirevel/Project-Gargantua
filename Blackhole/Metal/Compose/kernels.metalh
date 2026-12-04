@@ -13,6 +13,7 @@ static inline float4 renderBH_linear_from_collision(bool traced,
         if (C.analysisMode == 65u) {
             return float4(float3(0.0), 2.0);
         }
+        if (traced && comp_ray_captured_v1(rec)) return float4(float3(0.0), -2.0);
         float3 bg = comp_background_linear(rec.direct_world.xyz, C);
         return float4(bg, -2.0);
     }
@@ -1075,6 +1076,10 @@ kernel void composeLinearRGB(constant Params& P [[buffer(0)]],
         }
         // Deferred sky: store the escape direction (w = -3) and evaluate the
         // starfield after the exposure solve; C.exposure is not final here.
+        if (comp_ray_captured_v1(rec)) {
+            outLinear[gidx] = float4(float3(0.0), -2.0);
+            return;
+        }
         outLinear[gidx] = float4(rec.direct_world.xyz, -3.0);
         return;
     }
@@ -1140,6 +1145,10 @@ kernel void composeLinearRGBLite(constant Params& P [[buffer(0)]],
         }
         // Deferred sky: store the escape direction (w = -3) and evaluate the
         // starfield after the exposure solve; C.exposure is not final here.
+        if (comp_ray_captured_v1(rec)) {
+            outLinear[gidx] = float4(float3(0.0), -2.0);
+            return;
+        }
         outLinear[gidx] = float4(rec.direct_world.xyz, -3.0);
         return;
     }
@@ -1190,6 +1199,10 @@ kernel void composeLinearRGBTile(constant Params& P [[buffer(0)]],
         }
         // Deferred sky: store the escape direction (w = -3) and evaluate the
         // starfield after the exposure solve; C.exposure is not final here.
+        if (comp_ray_captured_v1(rec)) {
+            outLinear[gid] = float4(float3(0.0), -2.0);
+            return;
+        }
         outLinear[gid] = float4(rec.direct_world.xyz, -3.0);
         return;
     }
@@ -1247,6 +1260,10 @@ kernel void composeLinearRGBTileLite(constant Params& P [[buffer(0)]],
         }
         // Deferred sky: store the escape direction (w = -3) and evaluate the
         // starfield after the exposure solve; C.exposure is not final here.
+        if (comp_ray_captured_v1(rec)) {
+            outLinear[gid] = float4(float3(0.0), -2.0);
+            return;
+        }
         outLinear[gid] = float4(rec.direct_world.xyz, -3.0);
         return;
     }
