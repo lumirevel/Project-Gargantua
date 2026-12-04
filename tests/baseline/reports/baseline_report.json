@@ -25,18 +25,18 @@
       "name": "fast_gpu_det",
       "output_ext": "png",
       "run1": {
-        "sha256": "c441ab824ffde1e15aeb3f132267a8e2b0adf785440415e84229e96ca1ecd0fa",
-        "size_bytes": 7713,
-        "stderr": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/fast_gpu_det.run1.stderr.log",
-        "stdout": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/fast_gpu_det.run1.stdout.log",
-        "wall_sec": 1.1237053750000001
+        "sha256": "99b56d069bee7d777f3a2c576541e420f50d4bbf8592ad0d4427b9ab975d12b5",
+        "size_bytes": 11668,
+        "stderr": "/private/tmp/bh_ks/cap/fast_gpu_det.run1.stderr.log",
+        "stdout": "/private/tmp/bh_ks/cap/fast_gpu_det.run1.stdout.log",
+        "wall_sec": 3.91303975
       },
       "run2": {
-        "sha256": "c441ab824ffde1e15aeb3f132267a8e2b0adf785440415e84229e96ca1ecd0fa",
-        "size_bytes": 7713,
-        "stderr": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/fast_gpu_det.run2.stderr.log",
-        "stdout": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/fast_gpu_det.run2.stdout.log",
-        "wall_sec": 1.1356833750000002
+        "sha256": "99b56d069bee7d777f3a2c576541e420f50d4bbf8592ad0d4427b9ab975d12b5",
+        "size_bytes": 11668,
+        "stderr": "/private/tmp/bh_ks/cap/fast_gpu_det.run2.stderr.log",
+        "stdout": "/private/tmp/bh_ks/cap/fast_gpu_det.run2.stdout.log",
+        "wall_sec": 0.8741030840000006
       }
     },
     {
@@ -65,31 +65,31 @@
       "output_ext": "png",
       "perf_anchor": {
         "max_allowed_factor": 1.03,
-        "mean_sec": 9.203940250199999,
+        "mean_sec": 5.73276905,
         "measured_runs": 5,
-        "std_sec": 0.032096728118615754,
+        "std_sec": 0.03595323283954714,
         "times_sec": [
-          9.234256375000001,
-          9.157231834000001,
-          9.174700207999997,
-          9.235534833999992,
-          9.217978000000002
+          5.73518975,
+          5.7166706670000025,
+          5.7645814999999985,
+          5.7738099999999974,
+          5.6735933329999995
         ],
         "warmup_runs": 1
       },
       "run1": {
-        "sha256": "f8750ea05ca2e7559bd19e115ae67e8bde231977164dbd498c8b0145524ff36a",
-        "size_bytes": 128682,
-        "stderr": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/medium_gpu_perf.run1.stderr.log",
-        "stdout": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/medium_gpu_perf.run1.stdout.log",
-        "wall_sec": 9.242255167
+        "sha256": "c5ecd0666e9b460c9d40d490cda06f287c86b2401af25de62d39c9ac73fca916",
+        "size_bytes": 208468,
+        "stderr": "/private/tmp/bh_ks/cap/medium_gpu_perf.run1.stderr.log",
+        "stdout": "/private/tmp/bh_ks/cap/medium_gpu_perf.run1.stdout.log",
+        "wall_sec": 5.6887029590000004
       },
       "run2": {
-        "sha256": "f8750ea05ca2e7559bd19e115ae67e8bde231977164dbd498c8b0145524ff36a",
-        "size_bytes": 128682,
-        "stderr": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/medium_gpu_perf.run2.stderr.log",
-        "stdout": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/medium_gpu_perf.run2.stdout.log",
-        "wall_sec": 9.083213584
+        "sha256": "c5ecd0666e9b460c9d40d490cda06f287c86b2401af25de62d39c9ac73fca916",
+        "size_bytes": 208468,
+        "stderr": "/private/tmp/bh_ks/cap/medium_gpu_perf.run2.stderr.log",
+        "stdout": "/private/tmp/bh_ks/cap/medium_gpu_perf.run2.stdout.log",
+        "wall_sec": 5.749092833000001
       }
     },
     {
@@ -116,22 +116,22 @@
       "name": "visible_gpu",
       "output_ext": "png",
       "run1": {
-        "sha256": "7af36939b69a5b931a9aabf08b496d6db6a33e587e8ce94d7ec9deb53c6c374f",
-        "size_bytes": 45746,
-        "stderr": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/visible_gpu.run1.stderr.log",
-        "stdout": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/visible_gpu.run1.stdout.log",
-        "wall_sec": 1.6151538339999973
+        "sha256": "733e697a6997cab7f92745a8e3cd21f846c6919b3cb0becaa77e1450bc69aca7",
+        "size_bytes": 31838,
+        "stderr": "/private/tmp/bh_ks/cap/visible_gpu.run1.stderr.log",
+        "stdout": "/private/tmp/bh_ks/cap/visible_gpu.run1.stdout.log",
+        "wall_sec": 228.563818292
       },
       "run2": {
-        "sha256": "7af36939b69a5b931a9aabf08b496d6db6a33e587e8ce94d7ec9deb53c6c374f",
-        "size_bytes": 45746,
-        "stderr": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/visible_gpu.run2.stderr.log",
-        "stdout": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/reports/runs/visible_gpu.run2.stdout.log",
-        "wall_sec": 1.3480279590000066
+        "sha256": "733e697a6997cab7f92745a8e3cd21f846c6919b3cb0becaa77e1450bc69aca7",
+        "size_bytes": 31838,
+        "stderr": "/private/tmp/bh_ks/cap/visible_gpu.run2.stderr.log",
+        "stdout": "/private/tmp/bh_ks/cap/visible_gpu.run2.stdout.log",
+        "wall_sec": 2.5289290409999694
       }
     }
   ],
-  "created_at": "2026-04-21T15:21:21",
+  "created_at": "2026-12-04T11:21:57",
   "manifest": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole/tests/baseline/manifest.json",
   "repo_root": "/Users/kimryeong-gyo/Documents/개인 프로젝트/Blackhole",
   "thresholds": {
