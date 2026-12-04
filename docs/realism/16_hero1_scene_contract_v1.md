@@ -1,0 +1,146 @@
+# HERO-1: one scene, finished on both sides (contract v1)
+
+Status: ACCEPTED as the working target (2026-12-05).  Branch
+`exp/hero1-scene`.
+
+## Why
+
+The project goal (`00_project_goal.md`) is paper-grade physics with
+film-grade images.  Until now work spread over many regimes (KS volume,
+mri-eddy v1/v2, GRMHD, super-Eddington scattering, CUDA) and no bundle in
+`15_paper_grade_end_to_end_acceptance.md` is admitted; most evidence is
+`PASS-SCOPED / FAIL-PROMOTION`.  HERO-1 fixes one finish line: one exact
+scene, admitted as a paper-grade bundle in its science layer and finished
+as a film frame in its film layer, with nothing in the film layer able to
+change the science layer.
+
+Everything outside HERO-1 is frozen until it is done: Kerr/KS cutover,
+mri-eddy volume, GRMHD, super-Eddington, CUDA, slow light, moving observers.
+
+## Two layers
+
+```text
+layer 1  science frame   NT thin annulus, no fluctuation        -> admission (document 15)
+layer 2  film frame      layer 1 + mean-preserving fluctuation  -> declared, checked against layer 1
+         + interpreter   exposure, tone, glare, stars, grade    -> presentation only
+```
+
+Layer 1 is the implemented `analytic-thin-schwarzschild-static-v1` profile,
+the only admission candidate in document 15 and the one with the closest
+external evidence (v10: Gyoto + SIM5 at 192x128, zero topology mismatch,
+max relative g error 1.25e-5, integrated spectrum 6.21e-5, no fitted
+normalization).
+
+Layer 2 is `mri-eddy-thin-disk-v1` (`mri_eddy_thin_disk_v1.md`): the same
+NT `T_eff(r)` record times a log-normal flux factor
+`F = exp(sigma delta - sigma^2 v / 2)`, `<F> = 1` at every radius, so the
+radial flux profile and the luminosity stay NT on average.  The fluctuation
+shape (spectrum, lifetime, m <= 3 attenuation, sigma) is a declared
+modelling choice, not a simulation result.
+
+Why two layers: a pure NT disk is axisymmetric and smooth by definition; on
+the HERO-1 camera it renders as a featureless glow, and neither a lensed
+starfield nor camera glare changes that (baseline renders, 2026-12-05).  The
+fluctuation layer is what makes the frame read as a film image, and it is
+the smallest physics addition that can be checked against layer 1.
+
+## The scene
+
+| item | value | note |
+| --- | --- | --- |
+| metric | Schwarzschild, a = 0 | admission candidate |
+| source (layer 1) | NT thin annulus, r_in = 6 M, r_out = 2 rcp = 300 M (`--rcp 150`), outer 20 % smoothstep taper, f_col = 1, eta = 1 - sqrt(8/9), no returning radiation | the contract's source with a larger r_out; the HERO-1 case manifest binds it |
+| limb law | `bolometric-linear-v1`, L(mu) = 0.5 + 0.75 mu, in **both** layers | `run_pipeline.sh` defaults mri-eddy sources to `grey-eddington-mono-v1`; the film route must pass `--thin-limb-law bolometric-linear-v1` explicitly (gate H-L1) |
+| fluctuation (layer 2) | sigma = 0.8 (`--disk-turbulence`), `--disk-time` fixed per frame | declared |
+| mass, mdot | 1e8 Msun, 0.1 Eddington | visible colour comes only from T_eff.  Newtonian-NT estimate with the taper: 10 Msun 4.7e6 K at the peak (blue-white Rayleigh-Jeans limit everywhere); 1e8 Msun 8.4e4 K at the peak to 1.3e4 K where the taper starts.  Geometry is mass-invariant (identical terminal ledgers at 10 and 1e8 Msun) |
+| observer | static, `--camX 60 --camZ 5` (r_s units): r = 120.4 M, inclination 85.2 deg | low over the disk; the lensed far side arches over the shadow |
+| screen | pinhole, fov 30 deg, roll 0 (science) / roll -8 deg (film, declared camera attitude) | science 640x360; film 1920x1080 |
+| background | science: off; film: lensed starfield (interpreter-side choice, see H-F4) | |
+
+The existing frozen corpus (10 Msun, r = 100 M, i = 45 deg, fov 90) stays
+the first admission case; HERO-1 adds a second case manifest with the
+layer-1 values above.  The claim covers exactly these two configurations.
+
+## Checks already run (2026-12-05, product `e48c939`, 640x360)
+
+- Baseline renders: 0 invalid, step-limit or unresolved terminals on every
+  HERO-1 frame (pure NT, + starfield, + glare, + fluctuation).
+- Layer 2 at sigma = 0 against layer 1 (raw linear32 HDR, fixed exposure,
+  212 088 disk pixels, identical terminal maps):
+  - same limb law (`bolometric-linear-v1` on both): max relative difference
+    7.7e-7, float rounding of the `ClassicLite`/`Classic` kernel pair;
+  - pipeline defaults (grey-Eddington on the mri-eddy route only): p99
+    relative difference 0.95.  The "film" route was silently on a different
+    limb law.  Hence H-L1.
+
+Renders are outside the repository: `/private/tmp/bh_ks/hero/`.
+
+## Layer 1 finish line (admission)
+
+All items are required by document 15; none may be relaxed after a result
+is seen.
+
+| id | gate | state |
+| --- | --- | --- |
+| H-P1 | Gyoto/SIM5 stack rebuilt from the pinned revisions (`nt_finite_observer_gyoto_sim5_contract_v1.json`); `--prepare-only` passes | missing: `/private/tmp` was wiped, only SIM5 remains.  Needs downloads (Gyoto, Xerces-C, Eigen 3.4.0, Boost 1.85.0) approved by the user |
+| H-P2 | frozen corpus case re-run on the current product within the contract caps | v10 passed; current product not run |
+| H-P3 | HERO-1 case manifest (mass, r_out, camera, screen, energy bins) bound and run with both convergence ladders | not started |
+| H-P4 | renderer spectral output compared, not only collision primitives (`productionRendererSpectrumCompared = true`) | not started; main new code |
+| H-P5 | mutation controls (sign error, stale product, wrong unit, omitted event, observer-dependent source, altered comparator) rejected, extended to H-P4 | partial |
+| H-P6 | post-render attestation: raw outputs re-hashed, device/function-constant identity, exhaustive terminal ledger, `unresolved = 0` | partial |
+| H-P7 | energy ledger for the annulus: emitted = escaped + captured (+ returned = 0 declared) | not started |
+
+## Layer 2 finish line (declared fluctuation)
+
+| id | gate | state |
+| --- | --- | --- |
+| H-L1 | the film route resolves the same physics configuration as layer 1 (every render-metadata key except the fluctuation and trace-kernel execution keys), limb law `bolometric-linear-v1` on both | PASS 2026-12-05 (`scripts/validate_hero1_layers_v1.py`).  The render metadata now records `thinLimbLaw` (it was not recorded before).  Control: the film route with the pipeline-default limb law is rejected on `thinLimbLaw` |
+| H-L2 | sigma = 0 on the film route reproduces the layer-1 raw radiance: identical terminal maps, max relative difference <= 1e-5 on disk pixels | PASS 2026-12-05: 7.67e-7 over all disk pixels at 640x360, terminal maps identical; the control fails it |
+| H-L3 | mean preservation on the HERO-1 frame: azimuthal mean of F per radius = 1 within its sampling error, and the bolometric source luminance of layer 2 equals layer 1 | not started (`validate_mri_eddy_field_v1.py` covers the field, not the frame) |
+| H-L4 | ledger: render metadata names layer 2 as a declared, non-admitted fluctuation over the admitted backbone, with sigma, disk time and the model version | partial (realism profile is recorded; no explicit layer statement) |
+
+## Film finish line (interpreter only)
+
+| id | gate |
+| --- | --- |
+| H-F1 | raw HDR radiance of the film frame is byte-identical before and after every interpreter change (hash recorded per change) |
+| H-F2 | named observer model: the declared ideal camera (exposure, ISO, shutter, aperture, sensor response) or the eye model; no fitted gain hidden in the raw layer |
+| H-F3 | diagnostics for the chosen look: raw radiance, tone-mapped-no-bloom, bloom/glare-only, exposure histogram; trace the warm outer tint of the `agx` baseline (T_eff >= 1.3e4 K does not explain it: taper edge or the look) |
+| H-F4 | look choices (tone curve, glare, starfield, white balance or grade) are declared presentation choices in the render metadata and never feed back into layers 1 or 2 |
+| H-F5 | 1920x1080 film frame approved by the user |
+
+Colour note: a physically correct thin disk is blue-white in the visible in
+its hot inner part; warmer film colours are a declared presentation choice
+(H-F4), never a temperature change.
+
+## Order
+
+Decided 2026-12-05: H-P6 and H-P7 (attestation, energy ledger) are deferred
+until the result is shown to others; they do not change whether the result
+is right.
+
+1. H-L1, H-L2: done.
+2. H-F1 ... H-F3: film frame on the interpreter side (the visible progress).
+3. H-P1 (user approves downloads), H-P2.
+4. H-P3, H-P4, H-P5, H-L3.
+5. H-F4, H-F5, H-L4: final frame and its ledger, user approval.
+6. Deferred: H-P6, H-P7.
+
+## Risks
+
+- H-P4 may expose differences between the production spectral shader and
+  the binary64 radiometry (band integration, float precision across the low
+  T_eff of the outer taper); fixing them is physics work and must pass G7 on
+  all other routes.
+- The 2026-07 `MTLCompilerService` error 141 blocked runtime evidence then;
+  today's renders ran, but the host-stability requirement of document 15
+  (recorded success and failure launches) still applies.
+- The 1e8 Msun case changes only T_eff; SIM5's flux at that mass and the
+  Wien-tail precision must be checked explicitly, not inferred from the
+  10 Msun pass.
+- A starfield in the film frame is lensed by the same geodesics but is not
+  part of any admitted claim; it stays an interpreter-side declared layer
+  until a background-source contract exists.
+- An artefact-like curved boundary appears in the upper-left background of
+  the starfield baseline; not yet identified (disk outer edge or a
+  starfield-layer defect).
