@@ -54,7 +54,9 @@ FILM_BASE = ["--source-model", "mri-eddy-thin-disk-v1", "--disk-time", "40"]
 
 # Metadata keys allowed to differ: they name the fluctuation layer.
 FLUCTUATION_KEYS = {"realismProfile", "diskFlowTime", "diskTurbulence",
-                    "diskTurbulenceInner", "diskTurbulenceOuter"}
+                    "diskTurbulenceInner", "diskTurbulenceOuter",
+                    # H-L4 layer statement, present only on the film route
+                    "thinSourceLayerLedger"}
 # Execution-path keys: the NT route traces with the 32-byte lite collision
 # kernel, the film route with the 64-byte classic kernel.  They are not
 # physics; H-L2 checks that both paths give the same radiance.

@@ -112,6 +112,7 @@ $(SRCROOT)/Blackhole/Sources/Render/Core/RenderSetupKSTimelikeWorldline.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/Resources.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/ScientificOutputQuarantine.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/ScientificOutputTransaction.swift
+$(SRCROOT)/Blackhole/Sources/Render/Core/ThinSourceLayerLedgerV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Planning/RenderExecutionPlan.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/HistogramMath.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/Progress.swift
