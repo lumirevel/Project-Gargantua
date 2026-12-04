@@ -18,6 +18,14 @@ H-F3  diagnostics for the chosen look:
       and a shadow check: horizon-capture pixels (raw w = -2) must be black
       (<= 1/255) in tone_mapped_no_glare.
 
+--ssaa s (1, 2, 4): the raw HDR is s times the output size per axis (a film
+render with --ssaa s writes it so); compose resolves every raw pixel by its
+own terminal code, shades it and averages the s x s block (the pipeline's
+--ssaa compose).  The PSF sigma is given in output pixels and multiplied by
+s for the compose, which works in raw pixels.  Orientation uses the block
+majority of the disk mask; the shadow check uses blocks that are captured in
+every sub-pixel.
+
 Compose is interpreter-only; nothing here re-renders the raw HDR.
 
 Usage (system python with numpy + PIL):
@@ -89,6 +97,7 @@ def main() -> int:
     ap.add_argument("--camera-psf-sigma", type=float, default=1.2)
     ap.add_argument("--camera-diffraction", type=float, default=0.5)
     # Declared background layer (H-F4); None keeps the renderer default.
+    ap.add_argument("--ssaa", type=int, default=1, choices=(1, 2, 4))
     ap.add_argument("--bg-star-density", type=float, default=None)
     ap.add_argument("--bg-star-strength", type=float, default=None)
     ap.add_argument("--bg-nebula-strength", type=float, default=None)
@@ -99,7 +108,11 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     raw_meta = json.loads(Path(str(a.raw) + ".json").read_text())
-    W, H = int(raw_meta["width"]), int(raw_meta["height"])
+    RW, RH = int(raw_meta["width"]), int(raw_meta["height"])
+    S = a.ssaa
+    if RW % S or RH % S:
+        raise SystemExit(f"raw {RW}x{RH} is not a multiple of --ssaa {S}")
+    W, H = RW // S, RH // S
     raw_sha_before = sha256(a.raw)
 
     look = ["--presentation", a.presentation, "--look", a.look, "--background", a.background,
@@ -108,8 +121,10 @@ def main() -> int:
                       ("--bg-nebula-strength", a.bg_nebula_strength)):
         if val is not None:
             look += [flag, repr(val)]
-    glare = ["--camera-flare", repr(a.camera_flare), "--camera-psf-sigma", repr(a.camera_psf_sigma),
+    glare = ["--camera-flare", repr(a.camera_flare), "--camera-psf-sigma", repr(a.camera_psf_sigma * S),
              "--camera-diffraction", repr(a.camera_diffraction)]
+    if S > 1:
+        look += ["--ssaa", str(S)]
     final = compose(a.repo, a.raw, out / "final.png", W, H, look + glare)
     no_glare = compose(a.repo, a.raw, out / "tone_mapped_no_glare.png", W, H, look + NO_GLARE)
 
@@ -117,12 +132,17 @@ def main() -> int:
 
     # Raw HDR: rows are stored bottom-up relative to the PNG; pick the
     # orientation from the data (disk mask vs lit no-glare pixels) and record it.
-    hdr = np.fromfile(a.raw, "<f4").reshape(H, W, 4)
+    hdr = np.fromfile(a.raw, "<f4").reshape(RH, RW, 4)
     term = hdr[..., 3]
     ng = load_rgb(out / "tone_mapped_no_glare.png")
     fin = load_rgb(out / "final.png")
     lit = ng.max(-1) > 0
-    disk = term == TERMINAL_DISK
+
+    def blocks(m: np.ndarray) -> np.ndarray:  # (H, W, S*S) sub-pixel view
+        return m.reshape(H, S, W, S).transpose(0, 2, 1, 3).reshape(H, W, S * S)
+
+    disk_full = term == TERMINAL_DISK
+    disk = blocks(disk_full).mean(-1) >= 0.5
     agree = {flip: float(((disk[::-1] if flip else disk) == lit).mean()) for flip in (False, True)}
     flip = agree[True] > agree[False]
     orient = (lambda m: m[::-1]) if flip else (lambda m: m)
@@ -130,7 +150,7 @@ def main() -> int:
     # H-F3 raw log-luminance (disk pixels only, display-mapped over the p0.1..max range).
     Y = (hdr[..., :3].astype(np.float64) @ LUMA)
     logY = np.full(Y.shape, np.nan)
-    pos = disk & (Y > 0)
+    pos = disk_full & (Y > 0)
     logY[pos] = np.log10(Y[pos])
     lo, hi = np.nanpercentile(logY, 0.1), np.nanmax(logY)
     v = np.where(pos, np.clip((logY - lo) / max(hi - lo, 1e-9), 0, 1), 0.0)
@@ -155,7 +175,7 @@ def main() -> int:
     hist_img.save(out / "exposure_histogram.png")
 
     # Shadow check (the 3b571e0 compose fix): captures are black without glare.
-    cap = orient(term == TERMINAL_CAPTURED)
+    cap = orient(blocks(term == TERMINAL_CAPTURED).all(-1))
     shadow = {"capturedPixels": int(cap.sum()),
               "noGlareMax": int(ng[cap].max()) if cap.any() else None,
               "noGlareMean": float(ng[cap].mean()) if cap.any() else None,
@@ -176,6 +196,8 @@ def main() -> int:
     report = {
         "schema": "hero1-film-record-v1",
         "contract": "docs/realism/16_hero1_scene_contract_v1.md",
+        "ssaa": {"factor": S, "outputSize": [W, H], "rawSize": [RW, RH],
+                 "psfSigmaOutputPx": a.camera_psf_sigma, "psfSigmaRawPx": a.camera_psf_sigma * S},
         "raw": {"path": str(a.raw), "sha256Before": raw_sha_before, "sha256After": raw_sha_after,
                 "identity": {k: raw_meta.get(k) for k in RAW_IDENTITY_KEYS},
                 "terminalCounts": {str(float(k)): int(c) for k, c in zip(*np.unique(term, return_counts=True))},
