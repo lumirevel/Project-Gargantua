@@ -458,8 +458,24 @@ enum RenderComposeFullGPUPhase {
                 lumSolveEnc.setBuffer(solveResultBuf, offset: 0, index: 3)
                 lumSolveEnc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
                 lumSolveEnc.endEncoding()
+                if TraceIODump.enabled && !input.directLinearEnabled {
+                    TraceIODump.writeOnce("compose_base_params.bin", buffer: composeBaseBuf,
+                                          count: MemoryLayout<PackedParams>.stride)
+                    TraceIODump.writeOnce("compose_params.bin", buffer: composeParamBuf,
+                                          count: MemoryLayout<ComposeParams>.stride)
+                }
                 lumCmd.commit()
                 lumCmd.waitUntilCompleted()
+                if TraceIODump.enabled && !input.directLinearEnabled,
+                   let collisionBufferForCompose {
+                    TraceIODump.writeOnce("collisions.bin", buffer: collisionBufferForCompose,
+                                          count: count * stride, queue: queue)
+                    TraceIODump.writeOnce("linear.bin", buffer: composeLinearFullBuf,
+                                          count: count * MemoryLayout<SIMD4<Float>>.stride,
+                                          queue: queue)
+                    TraceIODump.writeText("compose_layout.json",
+                        "{\"count\": \(count), \"collisionStride\": \(stride), \"width\": \(width), \"height\": \(height)}")
+                }
             } else if let composeLinearTileBuf {
                 guard let lumTileParamBuf = device.makeBuffer(length: MemoryLayout<ComposeParams>.stride, options: .storageModeShared) else {
                     fail("failed to allocate tiled luminance prepass param buffer")

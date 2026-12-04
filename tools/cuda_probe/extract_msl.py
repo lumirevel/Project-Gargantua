@@ -21,19 +21,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-AMALGAMATION = """\
-#define M_PI 3.14159265358979323846f
-#include "Metal/cie_cmf.metalh"
-#define BH_INCLUDE_GR_MATH 1
-#include "Metal/gr_math.metal"
-#undef BH_INCLUDE_GR_MATH
-#define BH_INCLUDE_DISK_MODELS 1
-#include "Metal/disk_models.metal"
-#undef BH_INCLUDE_DISK_MODELS
-#define BH_INCLUDE_VOLUME_RT 1
-#include "Metal/volume_rt.metal"
-#undef BH_INCLUDE_VOLUME_RT
-"""
+def unit_source(unit: Path) -> str:
+    """The Metal translation unit Xcode compiles, minus the Metal stdlib
+    include (msl_shim.h provides those names)."""
+    lines = unit.read_text(encoding="utf-8").splitlines()
+    keep = [line for line in lines
+            if line.strip() not in ("#include <metal_stdlib>", "using namespace metal;")]
+    return "\n".join(keep) + "\n"
 
 IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 KEYWORDS = {
@@ -45,11 +39,11 @@ KEYWORDS = {
 }
 
 
-def preprocess(metal_root: Path, defines: list[str]) -> str:
+def preprocess(metal_root: Path, unit: Path, defines: list[str]) -> str:
     cmd = ["clang", "-E", "-P", "-x", "c++", "-std=c++17",
            f"-I{metal_root}", f"-I{metal_root / 'Metal'}", "-"]
     cmd[3:3] = [f"-D{d}" for d in defines]
-    done = subprocess.run(cmd, input=AMALGAMATION, text=True,
+    done = subprocess.run(cmd, input=unit_source(unit), text=True,
                           capture_output=True, cwd=metal_root)
     if done.returncode != 0:
         sys.exit(f"preprocess failed:\n{done.stderr}")
@@ -94,6 +88,9 @@ def item_names(item: str) -> set[str]:
     fc = FC_DECL.fullmatch(item.strip())
     if fc:
         return {fc.group(2)}
+    sampler_decl = SAMPLER_DECL.fullmatch(item.strip())
+    if sampler_decl:
+        return {sampler_decl.group(1)}
     head = re.sub(r"__attribute__\s*\(\(.*?\)\)", "", item.split("{", 1)[0])
     m = re.match(r"(?:typedef\s+)?(?:struct|enum|union|class)\s+([A-Za-z_]\w*)", head)
     names: set[str] = set()
@@ -126,15 +123,17 @@ def item_names(item: str) -> set[str]:
     return names
 
 
-def closure(items: list[str], root: str) -> list[int]:
+def closure(items: list[str], roots: list[str]) -> list[int]:
     defs: dict[str, list[int]] = {}
     for idx, item in enumerate(items):
         for name in item_names(item):
             defs.setdefault(name, []).append(idx)
-    if root not in defs:
-        sys.exit(f"kernel {root} not found")
+    todo: list[int] = []
+    for root in roots:
+        if root not in defs:
+            sys.exit(f"kernel {root} not found")
+        todo.extend(defs[root])
     keep: set[int] = set()
-    todo = list(defs[root])
     while todo:
         idx = todo.pop()
         if idx in keep:
@@ -158,20 +157,68 @@ FC_DECL = re.compile(
 )
 
 
-STRUCT_FIELDS: set[str] = set()
+SWIZZLE_NAME = re.compile(r"[xyzw]{2,4}|[rgba]{2,4}")
+# Struct fields whose names look like swizzles (KerrInvMetric::grr, ...).
+# Every `.name` access is rewritten to `.name()`, so such fields are renamed
+# to `name_f` and the struct gains `name()` accessors returning references.
+SWIZZLE_FIELDS: set[str] = set()
+
+
+def struct_swizzle_fields(item: str) -> list[tuple[str, str]]:
+    """(type, name) of swizzle-named fields declared in a struct item."""
+    if not (re.match(r"(typedef\s+)?struct\b", item) and "{" in item):
+        return []
+    body = item[item.find("{") + 1:item.rfind("}")]
+    found = []
+    for decl in body.split(";"):
+        decl = re.sub(r"\[\[[^\]]*\]\]", "", decl).strip()
+        m = re.fullmatch(r"([A-Za-z_][\w:<>, ]*?)\s+([A-Za-z_]\w*)", decl)
+        if m and SWIZZLE_NAME.fullmatch(m.group(2)):
+            found.append((m.group(1).strip(), m.group(2)))
+    return found
 
 
 def collect_struct_fields(items: list[str]) -> None:
-    """Field names like `grr` look like swizzles; never rewrite those."""
     for item in items:
-        if re.match(r"(typedef\s+)?struct\b", item) and "{" in item:
-            body = item[item.find("{") + 1:item.rfind("}")]
-            for decl in body.split(";"):
-                decl = re.sub(r"\[\[[^\]]*\]\]", "", decl).split("[", 1)[0]
-                for part in decl.split(","):
-                    idents = IDENT.findall(part)
-                    if idents:
-                        STRUCT_FIELDS.add(idents[-1])
+        for _, name in struct_swizzle_fields(item):
+            SWIZZLE_FIELDS.add(name)
+
+
+def rename_swizzle_fields(item: str) -> str:
+    fields = struct_swizzle_fields(item)
+    if not fields:
+        return item
+    out = item
+    accessors = []
+    for ctype, name in fields:
+        out = re.sub(rf"(\b{re.escape(ctype)}\s+){name}\s*;", rf"\g<1>{name}_f;", out, count=1)
+        accessors.append(f"    BH_HD {ctype}& {name}() {{ return {name}_f; }}\n"
+                         f"    BH_HD const {ctype}& {name}() const {{ return {name}_f; }}")
+    close = out.rfind("}")
+    return out[:close] + "\n".join(accessors) + "\n" + out[close:]
+
+
+SAMPLER_DECL = re.compile(r"constexpr\s+sampler\s+(\w+)\s*\(.*\)\s*;", re.S)
+SWIZZLE_WRITE = re.compile(
+    r"^(\s*)([\w.\[\]()]+?)\.([xyzw]{2,4}|[rgba]{2,4})\(\)\s*(=|\+=|-=|\*=|/=)(?!=)\s*(.*);\s*$")
+
+
+def rewrite_swizzle_writes(text: str) -> str:
+    """`v.yzw = e;` -> per-component stores (the shim's swizzles are values)."""
+    out = []
+    for line in text.split("\n"):
+        m = SWIZZLE_WRITE.match(line)
+        if not m or m.group(3) in SWIZZLE_FIELDS:
+            # Field accessors return references; plain assignment works.
+            out.append(line)
+            continue
+        indent, target, sw, op, expr = m.groups()
+        value = f"({expr})" if op == "=" else f"{target}.{sw}() {op[0]} ({expr})"
+        lane = {"r": "x", "g": "y", "b": "z", "a": "w"}
+        stores = " ".join(f"{target}.{lane.get(c, c)} = bh_sw_.{'xyzw'[k]};"
+                          for k, c in enumerate(sw))
+        out.append(f"{indent}{{ auto bh_sw_ = {value}; {stores} }}")
+    return "\n".join(out)
 
 
 def transform(item: str) -> str:
@@ -179,13 +226,18 @@ def transform(item: str) -> str:
     if fc:
         ctype, name, index = fc.groups()
         return f"static constexpr {ctype} {name} = BH_FC_{index};"
-    out = item
+    sampler_decl = SAMPLER_DECL.fullmatch(item.strip())
+    if sampler_decl:
+        # Program-scope Metal samplers become macros naming an inert sampler.
+        return f"#define {sampler_decl.group(1)} sampler()"
+    out = re.sub(r"__attribute__\s*\(\(\s*always_inline\s*\)\)\s*", "", item)
     is_function = False
     head = out.split("{", 1)[0]
     if re.match(r"kernel\s+void\b", out):
         out = re.sub(r"^kernel\s+void\b", "BH_FN void", out)
         is_function = True
-    elif ("(" in head and "=" not in head.split("(", 1)[0]
+    elif (not head.lstrip().startswith("constexpr")
+          and "(" in head and "=" not in head.split("(", 1)[0]
           and not re.match(r"(typedef\s+)?(struct|enum|union|class)\b", head)
           and ("{" in out or out.rstrip().endswith(");"))):
         # Function definition or forward declaration (prototype).
@@ -197,11 +249,11 @@ def transform(item: str) -> str:
     if out != item and "__attribute__" in item and "noinline" in item:
         out = re.sub(r"^BH_FN\b", "BH_FN_NOINLINE", out)
     out = re.sub(r"\[\[[^\[\]]*\]\]", "", out)
-    out = SWIZZLE.sub(
-        lambda m: m.group(0) if m.group(1) in STRUCT_FIELDS
-        else f".{m.group(1)}()", out)
+    out = rename_swizzle_fields(out)
+    out = SWIZZLE.sub(lambda m: f".{m.group(1)}()", out)
     out = FLOAT_LIT.sub(lambda m: m.group(1) + "f", out)
     if is_function:
+        out = rewrite_swizzle_writes(out)
         # Address spaces: Metal `constant` data is read-only, so it becomes
         # `const` (lets CUDA bind it to __constant__ memory); `device`,
         # `thread` and `threadgroup` carry no meaning here.
@@ -215,27 +267,33 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--metal-root", type=Path, required=True,
                         help="directory holding integral.metal and Metal/")
-    parser.add_argument("--kernel", required=True)
+    parser.add_argument("--unit", default="integral.metal",
+                        help="translation unit under --metal-root (integral.metal "
+                             "or compose_only.metal)")
+    parser.add_argument("--kernel", required=True, action="append",
+                        help="root kernel (repeatable)")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("-D", dest="defines", action="append",
                         default=["BH_ENABLE_KERR_REFERENCE_KERNEL=1"])
     args = parser.parse_args()
 
-    text = preprocess(args.metal_root.resolve(), args.defines)
+    root = args.metal_root.resolve()
+    text = preprocess(root, root / args.unit, args.defines)
     items = split_items(text)
     keep = closure(items, args.kernel)
     collect_struct_fields(items)
     body = "\n\n".join(transform(items[i]) for i in keep)
-    swizzle_writes = re.findall(r"\.\w+\(\)\s*[-+*/]?=(?!=)", body)
+    swizzle_writes = [w for w in re.findall(r"\.([xyzw]{2,4}|[rgba]{2,4})\(\)\s*[-+*/]?=(?!=)", body)
+                      if w not in SWIZZLE_FIELDS]
     if swizzle_writes:
-        sys.exit(f"swizzle assignment needs manual handling: {swizzle_writes[:5]}")
+        sys.exit(f"unrewritten swizzle assignment: {swizzle_writes[:5]}")
     header = (
         "// GENERATED by tools/cuda_probe/extract_msl.py from the Metal sources.\n"
-        f"// kernel: {args.kernel}; items: {len(keep)} of {len(items)}.\n"
+        f"// unit: {args.unit}; kernels: {', '.join(args.kernel)}; items: {len(keep)} of {len(items)}.\n"
         "// Do not edit: regenerate instead.\n"
     )
     args.out.write_text(header + body + "\n", encoding="utf-8")
-    print(f"{args.kernel}: kept {len(keep)} of {len(items)} top-level items, "
+    print(f"{', '.join(args.kernel)}: kept {len(keep)} of {len(items)} top-level items, "
           f"{body.count(chr(10)) + 1} lines -> {args.out}")
     return 0
 

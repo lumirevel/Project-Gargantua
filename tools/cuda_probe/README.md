@@ -73,3 +73,35 @@ unchanged (`run_on_gpu.sh`, default `nvcc -O3 -arch=native`, FMA on).
   sits closer to Metal than the strict-FMA-off CPU build.
 - Scope reminder: trace kernel only. Emission, volume transport and compose
   are not ported, so a full frame would gain less than 30x.
+
+## Render-kernel port (production trace path)
+
+The video scenes (`--source-model mri-eddy-volume-v1`, camera-rendered) trace
+with `renderBHClassicGlobal` (CollisionInfo64 records) and convert records to
+linear HDR radiance with `composeLinearRGB`. Both are extracted
+(`trace_generated.h` from `integral.metal`, `compose_generated.h` from
+`compose_only.metal`) and replayed by `render.cu` on the CPU or CUDA. The
+interpreter/camera stages stay on the Mac: the app composes the ported HDR
+with `--compose-hdr-in`.
+
+Capture: this branch adds an opt-in, host-only hook. With
+`BH_DUMP_TRACE_IO=DIR` the app writes the exact kernel inputs (full-frame
+PackedParams, ComposeParams after the cloud solve, ObserverStateV1, GRMHD
+units/grid, function constants) and the Metal outputs (`collisions.bin`,
+`linear.bin`). With the variable unset nothing changes; with it set the
+rendered PNG is byte-identical to a run without it (checked 160x90).
+
+```bash
+tools/cuda_probe/make_render_bundle.sh /private/tmp/bh_ks/dd_cuda OUT args.txt 160x90 640x360 1280x720
+# NVIDIA machine
+tar xzf bh_render_probe.tar.gz && bash bh_render_probe/run_render_on_gpu.sh
+# Mac: compose a ported HDR into the final image
+Blackhole $(cat args.txt) --width W --height H --compose-hdr-in results/WxH/linear.bin --output port.png
+```
+
+CPU port vs Metal, 160x90 volume scene (2026-12-04): terminal status equal on
+14400/14400 pixels; disk-hit T relative difference median 3.4e-7; linear HDR
+luminance median 3.6e-5, p99 2.8e-3; total luminance 1.6e-6. The procedural
+eddy `noise` lane is the most sensitive (median 9e-4): it is a high-frequency
+field of the emission point. Final PNGs composed from both HDRs on the Mac:
+99.46% of pixels identical, max channel difference 2/255.

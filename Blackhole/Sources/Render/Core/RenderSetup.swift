@@ -807,6 +807,15 @@ enum RenderSetup {
         let grmhdWeightModeFC = config.grmhdSmoothWeightModeID
         let visibleEmissionModeFC = config.visibleEmissionModelID
         let covariantGRMHDRTFC = covariantGRMHDRTSpecialization(config)
+        if TraceIODump.enabled {
+            TraceIODump.writeText("function_constants.json", """
+            {"traceKernel": "\(traceKernelName)", "linearTraceKernel": "\(linearTraceKernelName)", \
+            "activeTraceKind": "\(String(describing: activeTraceKind))", \
+            "fc": [\(metricFC), \(physicsModeFC), \(visibleModeFC), \(traceDebugOffFC), \
+            \(grmhdWeightModeFC), \(visibleEmissionModeFC), \(covariantGRMHDRTFC)], \
+            "width": \(config.width), "height": \(config.height)}
+            """)
+        }
         let pipelines = try MetalPipelines.makeRenderPipelines(
             device: device,
             library: library,

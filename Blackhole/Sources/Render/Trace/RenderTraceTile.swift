@@ -100,6 +100,14 @@ enum RenderTraceTileSupport {
         enc.setBytes(&grmhdPhysicalUnits, length: MemoryLayout<GRMHDPhysicalUnitsV1>.stride, index: 5)
         var grmhdNativeGrid = input.grmhdNativeGrid
         enc.setBytes(&grmhdNativeGrid, length: MemoryLayout<GRMHDNativeGridV1>.stride, index: 8)
+        if TraceIODump.enabled {
+            TraceIODump.writeOnce("observer_state.bin", value: observerState)
+            TraceIODump.writeOnce("grmhd_units.bin", value: grmhdPhysicalUnits)
+            TraceIODump.writeOnce("grmhd_grid.bin", value: grmhdNativeGrid)
+            TraceIODump.writeOnce("trace_params_\(tile.originX)_\(tile.originY).bin",
+                                  buffer: slot.traceParamBuf,
+                                  count: MemoryLayout<PackedParams>.stride)
+        }
         if input.observerWorldlineEnabled {
             guard input.directLinearEnabled,
                   input.observerWorldlineSampleBuffers.count == 1 else {
