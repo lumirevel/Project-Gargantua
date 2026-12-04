@@ -1,0 +1,117 @@
+import Foundation
+
+// EXPERIMENTAL (exp/mri-eddy-calibrated-v2).  Render-metadata ledger of the
+// mri-eddy-volume-v1 cloud look: every input that shapes the clouds is filed
+// as
+//   scienceCalibrated  - matched to a published measurement,
+//   physicalDeclared   - the mechanism is physical, the coefficient is chosen,
+//   declaredLook       - no literature support; an aesthetic choice that a
+//                        science-only render turns off,
+// with its value and basis (docs/realism/mri_eddy_v2_science_ledger_v1.md).
+// It also reports the relativistic scale-height envelope the shader computes
+// per ray (host mirror, same formula, finer radial sampling) and whether the
+// thin-disk model is still valid there.
+struct MriEddyVolumeLedgerV2: Codable {
+    struct Entry: Codable {
+        var name: String
+        var value: Double
+        var basis: String
+    }
+
+    var ledger: String
+    var scienceCalibrated: [Entry]
+    var physicalDeclared: [Entry]
+    var declaredLook: [Entry]
+    var scienceOnly: Bool               // no active declaredLook entry
+    var scaleHeightEnvelope: Double     // max H_phys / H_N (shader: 128 nodes, 5 % margin)
+    var maxPhysicalHOverR: Double
+    var thinDiskValid: Bool             // max H/r <= 0.1
+    var hOverRCapReached: Bool          // H/r hit the 0.3 cap somewhere
+
+    static func make(config: ResolvedRenderConfig) -> MriEddyVolumeLedgerV2? {
+        guard config.ksVolumeAspect > 0 else { return nil }
+        let porosity = min(max(config.diskCloudPorosityArg, 0), 0.95)
+        let sigma = min(max(config.diskTurbulenceArg, 0), 1.5)
+        let clumpy = porosity > 1e-4 && sigma > 1e-4
+
+        var science: [Entry] = [
+            Entry(name: "eddyLifetimeOrbits", value: 2.0,
+                  basis: "measured co-moving correlation time 0.56-0.71 orbits; MRI turbulence ~1 orbit (Hirose 2009; Lee & Gammie 2021: 2 pi / Omega)"),
+            Entry(name: "azimuthalWavenumberScale", value: 0.2,
+                  basis: "measured anisotropy 4-7:1, trailing tilt 9-12 deg; MRI correlation ellipse 5-10:1 at 7-20 deg (Guan 2009; Ryan 2017; Lee & Gammie 2021)"),
+            Entry(name: "turbulenceSigma", value: sigma,
+                  basis: "at 0.8: rms log T_eff 0.03-0.04 dex, between gas-T fluctuations 2-4 % (Kaul 2025) and simulated T_eff spread 0.1-0.2 dex (Dexter & Agol 2011)"),
+            Entry(name: "relativisticScaleHeight", value: 1.0,
+                  basis: "H = H_N (F_PT / F_N) Omega_N^2 / omega_z^2 with the Kerr vertical epicyclic frequency; no clamp on H / H_N"),
+            Entry(name: "radiativeEfficiency", value: config.diskRadiativeEfficiencyArg,
+                  basis: "eta = 1 - E_isco(spin), Novikov-Thorne; derived from the spin, a disagreeing --disk-radiative-efficiency is refused"),
+            Entry(name: "colourCorrection", value: 1.0,
+                  basis: "f_col(T_eff) of Done et al. 2012 eq. 1, diluted blackbody f^-4 B(f T); may overestimate (the paper notes it at 2e8 Msun, 5 % Eddington)"),
+        ]
+        var physical: [Entry] = [
+            Entry(name: "alphaViscosity", value: 0.1,
+                  basis: "column tau = kappa_es Sigma / 2 of a radiation-dominated alpha-disk; alpha 0.1 assumed (simulations give 0.01-0.1); valid only where radiation pressure dominates"),
+            Entry(name: "columnTauMultiplier", value: config.ksVolumeTau0,
+                  basis: "--disk-cloud-optical-depth multiplies the alpha-disk column; 1 = alpha 0.1"),
+            Entry(name: "photosphericFilterInH", value: 2.0,
+                  basis: "radiative diffusion through the tau ~ 1 layer smooths horizontal structure below ~H; the factor 2 and the Gaussian cut are chosen"),
+            Entry(name: "spectralSlope", value: -1.0 / 3.0,
+                  basis: "mode amplitude k^-1/3 per log k = E(k) ~ k^-5/3 (Kolmogorov); MRI spectra are k^-3/2 .. k^-5/3"),
+        ]
+        if config.ksVolumeRelief > 1e-4 && !clumpy {
+            physical.append(Entry(name: "surfaceRelief", value: config.ksVolumeRelief,
+                                  basis: "mean-preserving log-normal rho above 2H in the MRI field, no holes; radiation-MHD shearing boxes show ~10x density fluctuations above and below the mean outside ~2H (Blaes, Hirose & Krolik 2007 Sec. 5); the sigma, the 1-2H ramp and the density-dissipation correlation (same field) are chosen"))
+        }
+        var look: [Entry] = []
+#if BH_MRI_EDDY_NO_M_ATTEN
+        look.append(Entry(name: "lowAzimuthalModeAttenuation", value: 0.0,
+                          basis: "attenuation OFF: measured trailing tilt 4-5 deg (literature 7-20 deg) and lambda_phi ~ r (rings); a departure from the calibration"))
+#else
+        science.append(Entry(name: "lowAzimuthalModeAttenuation", value: 4.0,
+                             basis: "finite-basis calibration: with m^2/(m^2+16) the field measures tilt 8-12 deg, lambda_phi 1.2-3.6 H; without it tilt 4-5 deg and lambda_phi ~ r (sheared m <= 3 rings), outside Guan 2009 / Ryan 2017"))
+#endif
+        if clumpy {
+            look.append(Entry(name: "porosity", value: porosity,
+                              basis: "void fraction of the clumpy layer; MRI simulations report no such fraction (photon-bubble contrasts > 100, Turner 2005, motivate clumps but not this value); 0 = science-only"))
+            look.append(Entry(name: "clumpAspect", value: config.ksVolumeAspect,
+                              basis: "clump vertical extent kappa_c in H; not measured"))
+        }
+
+        // Host mirror of the shader's envelope (volume_rt.metal medium builder).
+        let mM = max(config.rsD, 1e-30) * 0.5
+        let rIn = max(config.diskInnerRadiusCompose / mM, 1.0)
+        let a = config.spinArg
+        let eta = max(config.diskRadiativeEfficiencyArg, 0.03)
+        let hScale = 1.5 * max(config.diskMdotEddArg, 0) / eta
+        let hFloor = 0.005, hCap = 0.3
+        var envelope = 1.0, maxHR = 0.0
+        var capped = false
+        let rA = rIn * (1 + 1e-3), rB = max(1000.0, rA * 1.01)
+        let n = 2048
+        for i in 0..<n {
+            let r = rA * exp(log(rB / rA) * Double(i) / Double(n - 1))
+            let qN = hScale * max(1 - (rIn / r).squareRoot(), 0) / r
+            let fN = (3.0 / (8.0 * Double.pi)) * pow(r, -3) * max(1 - (rIn / r).squareRoot(), 0)
+            let rel = fN > 0 ? diskPageThorneFluxShape(rM: r, rInM: rIn, spin: a) / fN : 0
+            let x = pow(r, 1.5)
+            let vert = 1 - 4 * a / x + 3 * a * a / (r * r)
+            let om = x + a
+            let R = (rel > 0 && rel <= 8 && vert > 0) ? rel * om * om / (r * r * r * vert) : 0
+            let hr = min(max(qN * R, hFloor), hCap)
+            if qN * R >= hCap { capped = true }
+            maxHR = max(maxHR, hr)
+            let need = hr / min(max(qN, hFloor), hCap)
+            if need.isFinite { envelope = max(envelope, need) }
+        }
+        return MriEddyVolumeLedgerV2(
+            ledger: "mri-eddy-volume-v1 / exp-mri-eddy-calibrated-v2",
+            scienceCalibrated: science,
+            physicalDeclared: physical,
+            declaredLook: look,
+            scienceOnly: look.isEmpty,
+            scaleHeightEnvelope: envelope,
+            maxPhysicalHOverR: maxHR,
+            thinDiskValid: maxHR <= 0.1,
+            hOverRCapReached: capped)
+    }
+}
