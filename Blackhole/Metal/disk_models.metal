@@ -1687,6 +1687,25 @@ static inline float disk_mri_eddy_hash01(uint x, uint y, uint salt) {
     return float(h & 0x00FFFFFFu) * (1.0 / 16777216.0);
 }
 
+// EXPERIMENTAL (exp/mri-eddy-calibrated-v2): relativistic correction to the
+// radiation-pressure scale height, H = kappa F / (c omega_z^2), relative to
+// the Newtonian H_N = 1.5 (mdot/eta)(1 - sqrt(r_in/r)) M:
+//   R = (F_PT / F_N) * Omega_N^2 / omega_z^2,
+//   omega_z^2 = Omega^2 (1 - 4 a r^-1.5 + 3 a^2 r^-2),  Omega = 1/(r^1.5 + a)
+// (prograde Kerr circular orbit, BL r in M).  F_PT / F_N is
+// disk_nt_flux_correction; 0 where that fails dark.  Reference and the
+// envelope bound: scripts/kerr_scale_height_ratio_v1.py.
+static inline float disk_mri_eddy_h_ratio_v2(float rM, float rInM, float a) {
+    float rel = disk_nt_flux_correction(rM, rInM, a);
+    float x = pow(rM, 1.5);
+    float vert = 1.0 - 4.0 * a / x + 3.0 * a * a / (rM * rM);
+    if (!(rel > 0.0) || !(vert > 0.0)) return 0.0;
+    float om = x + a;
+    float kz = om * om / (rM * rM * rM * vert);
+    float R = rel * kz;
+    return isfinite(R) ? R : 0.0;
+}
+
 // dn: field / sqrt(undamped variance); vn: damped / undamped variance, so
 // dn / sqrt(vn) ~ N(0, 1).  Returns false where the field is undefined
 // (inside r_in, or a degenerate basis); callers then use the unmodulated disk.
@@ -1696,15 +1715,31 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
     constexpr uint modeCount = 24u;
     constexpr float twoPi = 6.283185307179586;
     constexpr float bandWidth = 0.6;
-    // MRI stress/velocity correlation times are ~1/Omega; a half-orbit
-    // sin envelope (FWHM ~ 1/3 orbit) keeps eddies near that while letting
-    // each one visibly travel with the flow.
-    constexpr float lifeOrbits = 0.5;
+    // EXPERIMENTAL calibration (exp/mri-eddy-calibrated-v2; see
+    // docs/realism/mri_eddy_literature_comparison_v1.md).  A two-orbit
+    // envelope lets shear, through the photospheric damping of wound modes,
+    // set the decorrelation: measured 1/e co-moving correlation time
+    // 0.56-0.71 orbits (v1, 0.5 orbits: 0.22), vs ~1 orbit in the
+    // literature.
+    constexpr float lifeOrbits = 2.0;
+    // Births favour radial wavevectors (k_phi = 0.2 k sin(theta)), so the
+    // correlation ellipse is ~4-7 : 1 along the flow and sheared to
+    // 9-12 deg trailing (literature 5-10 : 1, 7-19 deg).  v1 was isotropic
+    // (2-2.7 : 1, 21-29 deg).
+    constexpr float kPhiScale = 0.2;
     // Azimuthal outer scale: m <= 3 global modes are attenuated.  Unchecked,
     // shear winds them into near-axisymmetric rings that dominate the
     // finite basis; global simulations do carry some low-m power, so this is
     // a declared choice, not a claim that it is zero.
-    constexpr float mOuter = 4.0;
+    // EXPERIMENTAL: m^2 / (m^2 + mOuter^2) suppresses m <= 3 -- a declared
+    // look choice (no literature basis).  A science-only build passes
+    // MTL_PREPROCESSOR_DEFINITIONS='BH_MRI_EDDY_M_OUTER=0.0' together with
+    // SWIFT_ACTIVE_COMPILATION_CONDITIONS BH_MRI_EDDY_NO_M_ATTEN so the
+    // render-metadata ledger matches.
+#ifndef BH_MRI_EDDY_M_OUTER
+#define BH_MRI_EDDY_M_OUTER 4.0
+#endif
+    constexpr float mOuter = BH_MRI_EDDY_M_OUTER;
     float rs = max(P.rs, 1e-6);
     float rInM = max(2.0 * disk_inner_radius_m(P) / rs, 1.0);
     if (!(rM > rInM) || !isfinite(rM)) return false;
@@ -1719,7 +1754,10 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
     // H/r = 0.02 and capped at 0.3 (the thin-disk contract).
     float eta = max(P.diskRadiativeEfficiency, 0.03);
     float hM = 1.5 * (max(P.diskMdotEdd, 0.0) / eta) * max(1.0 - sqrt(rInM / rM), 0.0);
-    float hOverR = clamp(hM / rM, 0.02, 0.3);
+    // EXPERIMENTAL: relativistic H (disk_mri_eddy_h_ratio_v2), unclamped;
+    // the 0.3 H/r cap below still bounds it.
+    hM *= disk_mri_eddy_h_ratio_v2(rM, rInM, a);
+    float hOverR = clamp(hM / rM, 0.005, 0.3);
     // Radiative diffusion through the tau ~ 1 layer erases horizontal
     // structure below ~2H: k_cut = 2 pi r / (2 H) per ln r (or per radian).
     float kCut = clamp(3.14159265 / hOverR, 8.0, 80.0);
@@ -1758,7 +1796,7 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                 float k = kLo * exp(hK * logKSpan);
                 float ang = twoPi * hA;
                 float kr = k * cos(ang);
-                float m = floor(k * sin(ang) + 0.5);
+                float m = floor(kPhiScale * k * sin(ang) + 0.5);
                 if (abs(m) < 1.0) m = (sin(ang) >= 0.0) ? 1.0 : -1.0;
                 float w = pow(k, -0.3333333) * (k * k / (k * k + kLo * kLo))
                         * (m * m / (m * m + mOuter * mOuter));

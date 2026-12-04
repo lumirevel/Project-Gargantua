@@ -157,7 +157,21 @@ enum ParamsBuilder {
             "warn: GRMHD volume tracing with maxSteps=\(maxStepsArg) may miss the emitting volume and render black; prefer the preset default or >=1000 for validation renders\n".utf8
         ))
     }
-    let diskRadiativeEfficiencyArg = min(max(doubleArgAny(["--eta", "--disk-radiative-efficiency"], default: 0.1), 0.01), 0.42)
+    var diskRadiativeEfficiencyArg = min(max(doubleArgAny(["--eta", "--disk-radiative-efficiency"], default: 0.1), 0.01), 0.42)
+    // EXPERIMENTAL (exp/mri-eddy-calibrated-v2): on mri-eddy-volume-v1 the
+    // radiative efficiency follows the spin, eta = 1 - E_isco with
+    // E_isco = sqrt(1 - 2 / (3 r_isco)) (Novikov-Thorne).  A hand-set eta
+    // that disagrees changes the mass inflow at fixed mdot/mdot_Edd and, with
+    // it, the scale height and column of the volume (a = 0.92 with the a = 0
+    // value 0.0572 ran 2.9x too thick, H/r 0.225), so it is refused.
+    if intArg("--disk-volume-ks-v1", default: 0) != 0 && metricArg != 0 {
+        let etaNT = 1.0 - (1.0 - 2.0 / (3.0 * diskKerrISCOM(spinArg))).squareRoot()
+        let etaGiven = cliArguments.contains("--eta") || cliArguments.contains("--disk-radiative-efficiency")
+        if etaGiven && abs(diskRadiativeEfficiencyArg - etaNT) > 5.0e-4 {
+            fail(String(format: "mri-eddy-volume-v1: --disk-radiative-efficiency %.4f disagrees with the Novikov-Thorne value %.4f for spin %.4f; drop it (the route derives eta from the spin)", diskRadiativeEfficiencyArg, etaNT, spinArg), code: 2)
+        }
+        diskRadiativeEfficiencyArg = min(max(etaNT, 0.01), 0.42)
+    }
     // --disk-peak-temperature K replaces --disk-mdot-edd: the accretion rate is
     // solved so the Page--Thorne T_eff peak equals K (DiskPeakTemperature.swift).
     let diskPeakTemperatureArg = doubleArg("--disk-peak-temperature", default: 0.0)
@@ -1148,6 +1162,12 @@ enum ParamsBuilder {
     let ksVolumeEnabled = intArg("--disk-volume-ks-v1", default: 0) != 0
     let ksVolumeAspectArg = doubleArg("--disk-cloud-aspect", default: 1.5)
     var ksVolumeColumnNorm = 1.0
+    // EXPERIMENTAL (exp/mri-eddy-calibrated-v2): --disk-cloud-relief s is the
+    // sigma of ln rho in the layers above 2H (mean-preserving log-normal in
+    // the MRI field; Blaes, Hirose & Krolik 2007 report factor ~10 density
+    // fluctuations there, no holes).  0 = off.  Exclusive with porosity,
+    // which cuts holes instead.
+    let ksVolumeReliefArg = doubleArg("--disk-cloud-relief", default: 0.0)
     let ksVolumeTau0 = doubleArg("--disk-cloud-optical-depth", default: 0.0)
     if ksVolumeEnabled {
         if realismProfileID != 8 {
@@ -1175,6 +1195,14 @@ enum ParamsBuilder {
             porosity: min(max(diskCloudPorosityArg, 0.0), 0.95),
             sigma: min(max(diskTurbulenceArg, 0.0), 1.5),
             aspect: ksVolumeAspectArg)
+        if !(ksVolumeReliefArg >= 0.0) || !(ksVolumeReliefArg <= 2.0) {
+            fail("--disk-cloud-relief must be in [0, 2] (sigma of ln rho above 2H)", code: 2)
+        }
+        if ksVolumeReliefArg > 1e-4 && diskCloudPorosityArg > 1e-4 {
+            fail("--disk-cloud-relief and --disk-cloud-porosity are exclusive (relief has no holes); set --disk-cloud-porosity 0", code: 2)
+        }
+    } else if cliArguments.contains("--disk-cloud-relief") {
+        fail("--disk-cloud-relief applies only to --source-model mri-eddy-volume-v1", code: 2)
     } else if cliArguments.contains("--disk-cloud-aspect") {
         fail("--disk-cloud-aspect applies only to --source-model mri-eddy-volume-v1", code: 2)
     }
@@ -1345,6 +1373,8 @@ enum ParamsBuilder {
         config.kerrChartMode = kerrChartMode
         config.ksVolumeAspect = ksVolumeEnabled ? ksVolumeAspectArg : 0.0
         config.ksVolumeColumnNorm = ksVolumeEnabled ? ksVolumeTau0 * ksVolumeColumnNorm : 1.0
+        config.ksVolumeTau0 = ksVolumeEnabled ? ksVolumeTau0 : 0.0
+        config.ksVolumeRelief = ksVolumeEnabled ? ksVolumeReliefArg : 0.0
         config.thinLimbLawMode = thinLimbLawMode
         config.spectralEncoding = spectralEncoding
         config.spectralEncodingID = spectralEncodingID

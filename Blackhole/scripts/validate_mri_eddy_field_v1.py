@@ -23,6 +23,14 @@ import numpy as np
 M32 = np.uint64(0xFFFFFFFF)
 
 
+def _h_ratio(rM, rInM, a):
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from kerr_scale_height_ratio_v1 import ratio
+    f = np.vectorize(lambda r: ratio(float(r), a, rInM)[2] if r > rInM * (1 + 1e-7) else 0.0)
+    return f(rM)
+
+
 def hash01(x, y, salt):
     x = np.asarray(x, dtype=np.int64).astype(np.uint64) & M32
     y = np.asarray(y, dtype=np.int64).astype(np.uint64) & M32
@@ -38,18 +46,21 @@ def hash01(x, y, salt):
     return (h & np.uint64(0xFFFFFF)).astype(np.float64) / 16777216.0
 
 
-def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572):
+def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
+                life_orbits=2.0, k_phi_scale=0.2, m_outer=4.0):
     """Vectorized port; returns (F, delta_normalized, damped_variance)."""
     rM = np.asarray(rM, dtype=np.float64)
     phi = np.asarray(phi, dtype=np.float64)
     tM = np.asarray(tM, dtype=np.float64)
     rM, phi, tM = np.broadcast_arrays(rM, phi, tM)
-    mode_count, band_width, life_orbits, m_outer, k_lo = 24, 0.6, 0.5, 4.0, 2.0
+    mode_count, band_width, k_lo = 24, 0.6, 2.0
     lnr = np.log(rM)
     omega = 1.0 / (rM ** 1.5 + a)
     shear = 1.5 * rM ** 1.5 * omega ** 2
     hM = 1.5 * (max(mdot, 0.0) / max(eta, 0.03)) * np.maximum(1.0 - np.sqrt(rInM / rM), 0.0)
-    h_over_r = np.clip(hM / rM, 0.02, 0.3)
+    # EXPERIMENTAL v2: relativistic H ratio (disk_mri_eddy_h_ratio_v2), unclamped.
+    hM = hM * _h_ratio(rM, rInM, a)
+    h_over_r = np.clip(hM / rM, 0.005, 0.3)
     k_cut = np.clip(np.pi / h_over_r, 8.0, 80.0)
     log_span = np.log(128.0 / k_lo)
     u = lnr / band_width
@@ -83,7 +94,7 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572)
                 k = k_lo * np.exp(hk * log_span)
                 ang = 2.0 * np.pi * ha
                 kr = k * np.cos(ang)
-                m = np.floor(k * np.sin(ang) + 0.5)
+                m = np.floor(k_phi_scale * k * np.sin(ang) + 0.5)
                 m = np.where(np.abs(m) < 1.0, np.where(np.sin(ang) >= 0.0, 1.0, -1.0), m)
                 w = k ** (-1.0 / 3.0) * (k * k / (k * k + k_lo * k_lo)) * (m * m / (m * m + m_outer ** 2))
                 kr_eff = kr + m * age * shear

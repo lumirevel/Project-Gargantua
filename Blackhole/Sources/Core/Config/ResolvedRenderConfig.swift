@@ -251,6 +251,8 @@ struct ResolvedRenderConfig {
     var ksVolumeAspect: Double = 0.0       // KS-VOL-4: kappa_c, 0 = off
     var thinLimbLawMode: UInt32 = 0         // 0 bolometric-linear-v1, 1 grey-eddington-mono-v1
     var ksVolumeColumnNorm: Double = 1.0   // KS-VOL-4: tau0 * w(p, kappa_c)
+    var ksVolumeTau0: Double = 0.0         // KS-VOL-4: raw --disk-cloud-optical-depth (ledger)
+    var ksVolumeRelief: Double = 0.0       // EXPERIMENTAL: --disk-cloud-relief, surface sigma of ln rho
     var diskPolarizedRTEnabled: Bool = false
     var diskPolarizationFracArg: Double = 0.0
     var diskFaradayRotScaleArg: Double = 0.0
