@@ -44,7 +44,9 @@ let maxDiff = hist.lastIndex { $0 > 0 } ?? 0
 print("\(wa)x\(ha): identical pixels \(hist[0]) (\(String(format: "%.2f", 100.0 * Double(hist[0]) / Double(n)))%), " +
       "max channel diff \(maxDiff), mean abs diff \(String(format: "%.4f", sumAbs / Double(n * 3)))")
 var line = "pixels by max channel diff:"
-for d in 1...maxDiff where hist[d] > 0 && (d <= 4 || d == maxDiff) { line += " \(d):\(hist[d])" }
+if maxDiff > 0 {
+    for d in 1...maxDiff where hist[d] > 0 && (d <= 4 || d == maxDiff) { line += " \(d):\(hist[d])" }
+}
 let over4 = hist[5...].reduce(0, +)
 print(line + (over4 > 0 ? "  (>4: \(over4))" : ""))
 if args.count > 3 {

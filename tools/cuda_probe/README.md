@@ -140,3 +140,35 @@ pixels flipping between black and a single saturated channel (255).
 Metal-vs-CUDA HDR gives 98.63% identical pixels with 29 such flips. The PNG
 difference is therefore mostly interpreter-stage noise, and the HDR statistics
 above are the physics comparison.
+
+### Correction: the video scene runs the KS volume route (2026-12-04)
+
+The RTX 4090 render-port results above were measured on the **thin-surface
+route**, not on the route of the `mri_eddy_volume_v1` video. `args.txt` was
+built from the video script's binary-level flags. But `run_pipeline.sh`
+appends the `mri-eddy-volume-v1` science-regime defaults:
+`--disk-volume-ks-v1 1 --kerr-chart ks --realism-profile mri-eddy-thin-disk-v1 --thin-limb-law grey-eddington-mono-v1 --look linear --background off`
+plus disk settings. Without them the binary renders the thin surface. On the
+thin surface `--disk-time` changes only the procedural `noise` lane, and
+compose applies that lane as a cloud texture. The full flag set is in
+`video_args_mri_eddy_volume_v1.txt`. A capture made with these flags is
+byte-identical (params and Metal linear HDR) to one made through
+`run_pipeline.sh` (160x90).
+
+On the volume route the trace record carries the final radiance (w = 2), and
+radiance is time-dependent: disk time 0 vs 2 changes luminance by a median of
+27% per pixel. The kernel and function constants are the same
+(`renderBHClassicGlobal`, fc 1,0,0,1,0,0,0); PackedParams select the route.
+
+CPU port vs Metal on the volume route, 160x90 (`-ffp-contract=off`):
+- Terminal status is equal on 14400/14400 pixels.
+- Linear luminance relative difference: median 7.3e-4, p99 4.2e-2, max 0.47.
+  Total luminance: 1.1e-4.
+- Final PNGs composed from both HDRs: 93.76% identical, max channel difference
+  4/255, mean 0.033. Auto exposure from the two HDRs differs by 0.9%.
+- Composing the same HDR twice is byte-identical on this route.
+- The volume march amplifies float differences more than the thin surface
+  does (adaptive sub-steps, exp/pow implementations).
+
+Metal on the volume route: 160x90 in 7-8 s (thin: 3 s). The original video
+took 158 s per 1280x720 frame.
