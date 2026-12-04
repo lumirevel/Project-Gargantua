@@ -1,0 +1,17 @@
+# Render variants whose Metal pipelines prewarm_pipelines.sh compiles ahead of
+# use (one tiny 160x90 render each; results land in the pipeline archive and
+# the OS Metal cache). One variant per line: <name> <run_pipeline.sh args>.
+# Leave out --no-build, --width/--height and --output (the script adds them).
+# Pipeline choice depends on these flags (function constants, --debug,
+# presentation mode, source model), not on the scene, so one line per
+# distinct combination is enough. Not listed: camera-raw + --exposure-mode
+# fixed (pre-existing GPU hang under investigation).
+
+baseline-perlin       --pipeline gpu-only --ssaa 1 --disk-mode thin --disk-model perlin --look balanced --dither 0
+baseline-grmhd-vis    --pipeline gpu-only --ssaa 1 --disk-mode grmhd --disk-hdf5-sample --disk-hdf5-sample-seed 42 --visible-mode on
+eddy-thin-debug       --debug --tile-size 50 --maxSteps 10000 --metric kerr --spin 0.92 --preset realistic --presentation-mode camera-rendered --bh-mass 1.989e38 --disk-mdot-edd 0.1 --disk-radiative-efficiency 0.0572 --source-model mri-eddy-thin-disk-v1 --kerr-chart ks --disk-time 3
+eddy-thin             --tile-size 50 --maxSteps 10000 --metric kerr --spin 0.92 --preset realistic --presentation-mode camera-rendered --bh-mass 1.989e38 --disk-mdot-edd 0.1 --disk-radiative-efficiency 0.0572 --source-model mri-eddy-thin-disk-v1 --kerr-chart ks --disk-time 3
+eddy-volume           --tile-size 50 --maxSteps 10000 --metric kerr --spin 0.92 --preset realistic --presentation-mode camera-rendered --bh-mass 1.989e38 --disk-peak-temperature 8000 --disk-radiative-efficiency 0.0572 --source-model mri-eddy-volume-v1 --disk-time 3
+eddy-volume-debug     --debug --tile-size 50 --maxSteps 10000 --metric kerr --spin 0.92 --preset realistic --presentation-mode camera-rendered --bh-mass 1.989e38 --disk-peak-temperature 8000 --disk-radiative-efficiency 0.0572 --source-model mri-eddy-volume-v1 --disk-time 3
+thin-ref-ks-debug     --debug --tile-size 50 --maxSteps 10000 --metric kerr --spin 0.92 --preset realistic --presentation-mode camera-rendered --bh-mass 1.989e38 --disk-mdot-edd 0.1 --disk-radiative-efficiency 0.0572 --source-model thin-disk-visible-reference
+thin-ref-bl-debug     --debug --tile-size 50 --maxSteps 10000 --metric kerr --spin 0.92 --preset realistic --presentation-mode camera-rendered --bh-mass 1.989e38 --disk-mdot-edd 0.1 --disk-radiative-efficiency 0.0572 --source-model thin-disk-visible-reference --kerr-chart bl

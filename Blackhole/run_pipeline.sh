@@ -8025,6 +8025,14 @@ if [[ "$NO_BUILD" -eq 0 ]]; then
     -derivedDataPath "$DERIVED_DATA_PATH" \
     build >/dev/null
   log_item "status" "completed"
+  # Compile the common variants' pipelines in the background once per new
+  # metallib (no-op when already done for this metallib). BH_PREWARM=0 skips.
+  if [[ "${BH_PREWARM:-1}" != "0" ]]; then
+    if prewarm_log="$("$SCRIPT_DIR/prewarm_pipelines.sh" --background 2>/dev/null)" \
+        && [[ -n "$prewarm_log" ]]; then
+      log_item "prewarm" "background, log $prewarm_log"
+    fi
+  fi
 else
   log_section "Build"
   log_item "status" "skipped (--no-build)"
