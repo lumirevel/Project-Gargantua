@@ -56,6 +56,7 @@ struct RenderRuntime {
     let composePyrDownPipeline: MTLComputePipelineState
     let composePyrUpAddPipeline: MTLComputePipelineState
     let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
+    let compiledTraceKind: TraceKernelKind?
     let grmhdUnitsReadbackPipeline: MTLComputePipelineState?
     let observerWorldlineReadbackPipeline: MTLComputePipelineState?
     let ksObserverWorldlineReadbackPipeline: MTLComputePipelineState?
@@ -685,6 +686,15 @@ enum RenderSetup {
             fail("observer worldline shutter requires the validated direct-linear HDR path; \(resourcePolicy.directLinearUnsafeReason)")
         }
         let compileCollisionCompose = !(setupFlags.effectiveUseDirectLinear || setupFlags.effectiveUseLinear32Intermediate)
+        // Same rule as RenderExecutionPlan.activeTracePipeline (which checks
+        // the result), so only the trace kernel this render dispatches compiles.
+        let activeTraceKind: TraceKernelKind = {
+            if setupFlags.effectiveUseDirectLinear { return .linear }
+            return resourcePolicy.collisionLite32Enabled(
+                directLinearEnabled: false,
+                useLinear32Intermediate: setupFlags.effectiveUseLinear32Intermediate
+            ) ? .lite : .full
+        }()
         let fullFrameComposeFits =
             resourcePolicy.workingSetCap <= 0 ||
             resourcePolicy.projectedFullComposeBytes <= Int(Double(resourcePolicy.workingSetCap) * 0.92)
@@ -814,6 +824,7 @@ enum RenderSetup {
             mriPreviewEyeCompose: mriPreviewEyeCompose,
             normalizedCollisionDiagnosticCompose:
                 normalizedCollisionDiagnosticCompose,
+            onlyTrace: activeTraceKind,
             compileCollisionCompose: compileCollisionCompose,
             compileCollisionFinalCompose: compileCollisionFinalCompose || scientificLinearCompose,
             compileBHLinearTileCompose: compileBHLinearTileCompose || scientificLinearCompose || mriPreviewEyeCompose,
@@ -878,6 +889,7 @@ enum RenderSetup {
             composePyrDownPipeline: pipelines.composePyrDownPipeline,
             composePyrUpAddPipeline: pipelines.composePyrUpAddPipeline,
             mriAtlasSourceRefreshPipeline: pipelines.mriAtlasSourceRefreshPipeline,
+            compiledTraceKind: pipelines.compiledTraceKind,
             grmhdUnitsReadbackPipeline: grmhdUnitsReadbackPipeline,
             observerWorldlineReadbackPipeline: observerWorldlineReadbackPipeline,
             ksObserverWorldlineReadbackPipeline:

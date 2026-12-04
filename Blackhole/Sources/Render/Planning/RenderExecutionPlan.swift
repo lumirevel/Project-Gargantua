@@ -126,6 +126,11 @@ enum RenderExecutionPlanning {
         let traceTileTotal = max(1, traceTilesX * traceTilesY)
 
         let activeTracePipeline: MTLComputePipelineState = {
+            let kind: TraceKernelKind = directLinearEnabled
+                ? .linear : (collisionLite32Enabled ? .lite : .full)
+            if let compiled = runtime.compiledTraceKind, compiled != kind {
+                fail("trace kernel \(kind) requested but setup compiled only \(compiled)")
+            }
             if directLinearEnabled { return runtime.traceLinearPipeline }
             if collisionLite32Enabled { return runtime.traceLitePipeline }
             return runtime.tracePipeline

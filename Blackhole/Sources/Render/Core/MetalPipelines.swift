@@ -24,6 +24,18 @@ struct RenderPipelines {
     let composePyrDownPipeline: MTLComputePipelineState
     let composePyrUpAddPipeline: MTLComputePipelineState
     let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
+    /// nil: all three trace kernels were compiled. Otherwise only this one
+    /// was, and the other two trace fields alias it and must not be dispatched.
+    let compiledTraceKind: TraceKernelKind?
+}
+
+/// The three geodesic trace kernels a render can dispatch (see
+/// RenderExecutionPlan.activeTracePipeline). Each is a full trace
+/// specialization costing ~30-60 s of cold backend compile.
+enum TraceKernelKind: Equatable {
+    case full     // collision payload (traceKernelName)
+    case lite     // collision lite32 payload
+    case linear   // direct-linear HDR
 }
 
 enum MetalPipelines {
@@ -105,6 +117,7 @@ enum MetalPipelines {
         scientificLinearCompose: Bool = false,
         mriPreviewEyeCompose: Bool = false,
         normalizedCollisionDiagnosticCompose: Bool = false,
+        onlyTrace: TraceKernelKind? = nil,
         compileCollisionCompose: Bool = true,
         compileCollisionFinalCompose: Bool = true,
         compileBHLinearTileCompose: Bool = true,
@@ -142,8 +155,16 @@ enum MetalPipelines {
             : (mriPreviewEyeCompose
                 ? "composeBHLinearTileMRIPreviewEye" : "composeBHLinearTile")
 
+        // Only one trace kernel is dispatched per render; when the caller knows
+        // which (onlyTrace), compile just that one instead of all three.
+        func traceName(_ kind: TraceKernelKind) -> String {
+            switch kind {
+            case .full: return traceKernelName
+            case .lite: return traceLiteName
+            case .linear: return traceLinearKernelName
+            }
+        }
         var names: Set<String> = [
-            traceKernelName, traceLiteName, traceLinearKernelName,
             "composeLinearRGB", "composeLinearRGBLite",
             composeLinearTileKernelName, "composeLinearRGBTileLite",
             linearFullFinalComposeName,
@@ -151,6 +172,13 @@ enum MetalPipelines {
             "composeSolveCloudStats", "composeSolveExposure",
             "composePyrBuild0", "composePyrDown", "composePyrUpAdd"
         ]
+        if let only = onlyTrace {
+            names.insert(traceName(only))
+        } else {
+            names.insert(traceKernelName)
+            names.insert(traceLiteName)
+            names.insert(traceLinearKernelName)
+        }
         if compileBHLinearTileCompose { names.insert(linearTileFinalComposeName) }
         if compileCollisionFinalCompose { names.insert(collisionFinalComposeName) }
         if compileCollisionCompose {
@@ -232,9 +260,12 @@ enum MetalPipelines {
             return p
         }
 
-        let tracePipeline = pipeline(traceKernelName)
-        let traceLitePipeline = pipeline(traceLiteName)
-        let traceLinearPipeline = pipeline(traceLinearKernelName)
+        func compiledTrace(_ kind: TraceKernelKind) -> MTLComputePipelineState {
+            pipeline(traceName(onlyTrace ?? kind))
+        }
+        let tracePipeline = compiledTrace(.full)
+        let traceLitePipeline = compiledTrace(.lite)
+        let traceLinearPipeline = compiledTrace(.linear)
         let composeLinearPipeline = pipeline("composeLinearRGB")
         let composeLinearLitePipeline = pipeline("composeLinearRGBLite")
         let composeLinearTilePipeline = pipeline(composeLinearTileKernelName)
@@ -277,7 +308,8 @@ enum MetalPipelines {
             composePyrDownPipeline: pipeline("composePyrDown"),
             composePyrUpAddPipeline: pipeline("composePyrUpAdd"),
             mriAtlasSourceRefreshPipeline: compileMRIAtlasSourceRefresh
-                ? pipeline("refreshMRIAtlasSurfaceSource") : nil
+                ? pipeline("refreshMRIAtlasSurfaceSource") : nil,
+            compiledTraceKind: onlyTrace
         )
     }
 }
