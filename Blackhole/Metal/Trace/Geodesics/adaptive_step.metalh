@@ -1,0 +1,167 @@
+static inline bool trace_kerr_state_finite(thread const KerrState& state) {
+    return isfinite(state.t) && isfinite(state.r) &&
+           isfinite(state.theta) && isfinite(state.phi) &&
+           isfinite(state.pr) && isfinite(state.ptheta);
+}
+
+// One accepted/rejected Kerr DP5(4) trial shared by the production thin
+// surface tracer and the opt-in external-reference corpus kernel below.  The
+// return value uses RayTerminalStatusDiskHit only as an accepted-step sentinel;
+// no disk event has been committed at that point.  Keeping this controller in
+// one helper prevents a validation-only mirror from drifting away from the
+// production adaptive-step policy.
+static inline uint trace_kerr_adaptive_step(thread const KerrState& state,
+                                            float a,
+                                            KerrRayConstants rayConstants,
+                                            float hMin,
+                                            float hMaxLocal,
+                                            float tolerance,
+                                            thread float& hStep,
+                                            thread KerrState& trial,
+                                            thread float& hUsed,
+                                            thread float& errNorm,
+                                            thread float& nullResidual) {
+    hStep = clamp(hStep, hMin, hMaxLocal);
+    hUsed = hStep;
+    kerr_dp45_trial(state, hStep, a, rayConstants,
+                    trial, errNorm, nullResidual);
+
+    if (!(isfinite(errNorm) && isfinite(nullResidual) &&
+          trace_kerr_state_finite(trial))) {
+        if (hStep > hMin * 1.01) {
+            hStep = max(hMin, hStep * 0.25);
+            return RayTerminalStatusUnset;
+        }
+        return RayTerminalStatusInvalidState;
+    }
+
+    // Keep a source-independent L0 invariant ceiling on every production
+    // Kerr endpoint.  This cap is the predeclared binary32 BL safety envelope
+    // exercised by the signed SIM5 trajectory benchmark; it is intentionally
+    // separate from the tighter local RT quadrature contract.
+    float scaledNullResidual = trace_kerr_scaled_null_residual(
+        trial, a, rayConstants
+    );
+    if (!isfinite(scaledNullResidual) ||
+        scaledNullResidual > trace_kerr_geodesic_scaled_null_cap_v1()) {
+        if (hStep > hMin * 1.01) {
+            hStep = max(hMin, hStep * 0.25);
+            return RayTerminalStatusUnset;
+        }
+        return RayTerminalStatusInvalidState;
+    }
+
+    float drJump = abs(trial.r - state.r);
+    float dThetaJump = abs(trial.theta - state.theta);
+    float dPhiJump = abs(trial.phi - state.phi);
+    float rScale = max(state.r, 1.0);
+    bool jumpBad = (drJump > 0.20 * rScale) ||
+                   (dThetaJump > 0.12) ||
+                   (dPhiJump > 0.8);
+    if (jumpBad) errNorm = max(errNorm, tolerance * 32.0);
+
+    if (errNorm <= tolerance) {
+        float ratio = max(errNorm / tolerance, 1e-8);
+        float grow = clamp(0.9 * pow(ratio, -0.2), 0.25, 2.5);
+        hStep = clamp(hStep * grow, hMin, hMaxLocal);
+        if (abs(nullResidual) > 1e-6) {
+            hStep = max(hMin, hStep * 0.5);
+        }
+        return RayTerminalStatusDiskHit;
+    }
+    if (hStep <= hMin * 1.01) {
+        return RayTerminalStatusAdaptiveRejectLimit;
+    }
+
+    float ratio = max(errNorm / tolerance, 1e-8);
+    float shrink = clamp(0.9 * pow(ratio, -0.25), 0.1, 0.5);
+    hStep = max(hMin, hStep * shrink);
+    return RayTerminalStatusUnset;
+}
+
+static inline uint trace_schwarzschild_adaptive_step(thread const SchwarzschildState& state,
+                                                      float backwardQPhiOverE,
+                                                      float hMin,
+                                                      float hMaxLocal,
+                                                      float tolerance,
+                                                      thread float& hStep,
+                                                      thread SchwarzschildState& trial,
+                                                      thread float& hUsed,
+                                                      thread float& errNorm,
+                                                      thread float& normalizedNullResidual) {
+    hStep = clamp(hStep, hMin, hMaxLocal);
+    hUsed = hStep;
+    bool finiteTrial = schwarzschild_dp45_trial(
+        state, hStep, backwardQPhiOverE,
+        trial, errNorm, normalizedNullResidual
+    );
+    if (!finiteTrial) {
+        if (hStep > hMin * 1.01) {
+            hStep = max(hMin, hStep * 0.25);
+            return RayTerminalStatusUnset;
+        }
+        return RayTerminalStatusInvalidState;
+    }
+
+    float rScale = max(state.r, 1.0);
+    bool jumpBad = abs(trial.r - state.r) > 0.20 * rScale ||
+                   abs(trial.phi - state.phi) > 0.8;
+    float nullTolerance = max(8.0 * tolerance, 5.0e-5);
+    if (jumpBad || abs(normalizedNullResidual) > nullTolerance) {
+        errNorm = max(errNorm, tolerance * 32.0);
+    }
+
+    if (errNorm <= tolerance) {
+        float ratio = max(errNorm / tolerance, 1.0e-8);
+        float grow = clamp(0.9 * pow(ratio, -0.2), 0.25, 2.5);
+        hStep = clamp(hStep * grow, hMin, hMaxLocal);
+        return RayTerminalStatusDiskHit; // accepted-step sentinel, not a terminal write
+    }
+    if (hStep <= hMin * 1.01) {
+        return RayTerminalStatusAdaptiveRejectLimit;
+    }
+
+    float ratio = max(errNorm / tolerance, 1.0e-8);
+    float shrink = clamp(0.9 * pow(ratio, -0.25), 0.1, 0.5);
+    hStep = max(hMin, hStep * shrink);
+    return RayTerminalStatusUnset;
+}
+
+static inline bool trace_schwarzschild_refine_horizon_event(thread const SchwarzschildState& stateStart,
+                                                             thread const SchwarzschildState& crossedTrial,
+                                                             float hUsed,
+                                                             float backwardQPhiOverE,
+                                                             float horizonRadiusM,
+                                                             thread SchwarzschildState& eventState,
+                                                             thread float& eventH,
+                                                             thread float& eventNullResidual) {
+    if (!(stateStart.r > horizonRadiusM) || !(crossedTrial.r <= horizonRadiusM) ||
+        !(hUsed > 0.0)) return false;
+    float lo = 0.0;
+    float hi = hUsed;
+    eventState = crossedTrial;
+    for (int i = 0; i < 12; ++i) {
+        float mid = 0.5 * (lo + hi);
+        SchwarzschildState probe = stateStart;
+        float probeErr = 0.0;
+        float probeNull = 0.0;
+        if (!schwarzschild_dp45_trial(stateStart, mid, backwardQPhiOverE,
+                                      probe, probeErr, probeNull)) {
+            // The regular-chart event solve must never turn an unevaluated
+            // midpoint into the captured side of the bracket. Fail closed so
+            // the caller records an invalid event instead of fabricating a
+            // horizon crossing with a mismatched state/affine endpoint.
+            return false;
+        }
+        if (probe.r <= horizonRadiusM) {
+            hi = mid;
+            eventState = probe;
+            eventNullResidual = probeNull;
+        } else {
+            lo = mid;
+        }
+    }
+    eventH = hi;
+    return schwarzschild_hamiltonian_state_finite(eventState) &&
+           eventState.r <= horizonRadiusM * (1.0 + 2.0e-6);
+}

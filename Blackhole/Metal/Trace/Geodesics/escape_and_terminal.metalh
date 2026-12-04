@@ -1,0 +1,475 @@
+// The production escape event is a finite spherical/BL radial surface, not a
+// projected cylindrical disk radius. Keep it safely outside both the source
+// domain and the observer so a camera can never begin already escaped.
+static inline float trace_outer_escape_radius_for_observer_m(constant Params& P,
+                                                              float observerRadius) {
+    // The multiplier is capped at re + max(2 rs, re/2): a wide disk (rcp 150 rs,
+    // re = 300 M) otherwise put the surface at 900 M, where the float32
+    // interval certificate could not resolve the crossing and grazing escape
+    // rays failed closed (Q=11).  Escape only has to enclose the source and
+    // the observer; for re <= ~20 M the observer margin dominates and the
+    // radius is unchanged.
+    float sourceOuter = max(P.re, P.rs);
+    float configured = min(max(P.kerrEscapeMult, 1.0) * sourceOuter,
+                           sourceOuter + max(2.0 * P.rs, 0.5 * sourceOuter));
+    float observerMargin = max(2.0 * P.rs, 0.125 * observerRadius);
+    return max(configured, observerRadius + observerMargin);
+}
+
+static inline float trace_outer_escape_radius_m(constant Params& P) {
+    return trace_outer_escape_radius_for_observer_m(P, length(P.camPos));
+}
+
+static inline bool trace_schwarzschild_outer_escape(thread const SchwarzschildState& state,
+                                                     float backwardQPhiOverE,
+                                                     float massLen,
+                                                     float escapeRadius) {
+    // q^r>0 means the backward ray is moving outward toward the declared
+    // finite boundary. A ray beyond the surface while returning inward is not
+    // an escape and must remain eligible for another encounter.
+    if (!schwarzschild_hamiltonian_state_finite(state)) return false;
+    SchwarzschildDeriv rhs;
+    float nullResidual = 0.0;
+    if (!schwarzschild_rhs_hamiltonian(state, backwardQPhiOverE, rhs,
+                                       nullResidual)) return false;
+    return state.r * massLen >= escapeRadius && isfinite(rhs.r) && rhs.r > 0.0;
+}
+
+// Azimuth still swept by an outgoing Schwarzschild null geodesic between
+// u_e = M/r_e (the finite escape sphere) and infinity:
+//     Delta phi = int_0^{u_e} du / sqrt(1/b^2 - u^2 (1 - 2u)),   b = |L/E| / M.
+// Evaluated with 8-point Gauss-Legendre on a smooth integrand:
+//  - b^2 >= 27: u = u_t sin(theta), u_t the outer turning point
+//    (u_t^2 (1 - 2 u_t) = 1/b^2); the square-root singularity cancels and the
+//    integrand is sqrt(1+s) / sqrt(1 + s - 2 u_t (1 + s + s^2)), s = sin(theta);
+//  - b^2 < 27: no turning point, 1/b^2 - u^2 (1 - 2u) >= 1/b^2 - 1/27 > 0.
+// Flat-space limit: asin(b u_e).
+static inline float trace_schwarzschild_remaining_azimuth_v1(float uE, float b) {
+    if (!(uE > 0.0) || !(b > 0.0) || !isfinite(uE) || !isfinite(b)) return 0.0;
+    const float gx[4] = {0.1834346425, 0.5255324099, 0.7966664774, 0.9602898565};
+    const float gw[4] = {0.3626837834, 0.3137066459, 0.2223810345, 0.1012285363};
+    float invB2 = 1.0 / (b * b);
+    float sum = 0.0;
+    if (b * b < 27.0) {
+        float halfSpan = 0.5 * uE;
+        for (uint i = 0u; i < 4u; ++i) {
+            for (int sgn = -1; sgn <= 1; sgn += 2) {
+                float u = halfSpan * (1.0 + float(sgn) * gx[i]);
+                float F = invB2 - u * u * (1.0 - 2.0 * u);
+                sum += gw[i] / sqrt(max(F, 1.0e-30));
+            }
+        }
+        return halfSpan * sum;
+    }
+    // Outer turning point: Newton on g(u) = u^2 - 2u^3 - 1/b^2 from the
+    // flat-space root 1/b.  g is increasing on (0, 1/3) and g(1/b) = -2/b^3,
+    // so u_t > 1/b; the clamp keeps the iterate on the outer branch.
+    float ut = 1.0 / b;
+    for (uint k = 0u; k < 8u; ++k) {
+        float g = ut * ut * (1.0 - 2.0 * ut) - invB2;
+        float dg = 2.0 * ut - 6.0 * ut * ut;
+        if (!(dg > 1.0e-12)) break;
+        ut -= g / dg;
+    }
+    ut = clamp(ut, 1.0 / b, 1.0 / 3.0);
+    float thetaE = asin(clamp(uE / ut, 0.0, 1.0));
+    float halfSpan = 0.5 * thetaE;
+    for (uint i = 0u; i < 4u; ++i) {
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            float s = sin(halfSpan * (1.0 + float(sgn) * gx[i]));
+            float den = (1.0 + s) - 2.0 * ut * (1.0 + s + s * s);
+            sum += gw[i] * sqrt((1.0 + s) / max(den, 1.0e-30));
+        }
+    }
+    return halfSpan * sum;
+}
+
+// Sky direction of a Schwarzschild ray that reached the outer escape sphere.
+// At infinity an outgoing null geodesic travels radially at the asymptotic
+// azimuth phi_inf = phi_e + sgn(L) Delta phi, so the background is looked up
+// along that direction, not along the launch direction.  Returned in the
+// CollisionInfo miss convention: the negated backward travel direction
+// (exactly -launch direction when M -> 0).
+static inline float3 trace_schwarzschild_escape_sky_dir_v1(
+    thread const SchwarzschildState& state,
+    float backwardQPhiOverE,
+    float3 rayPlaneX,
+    float3 rayPlaneY)
+{
+    float dphi = trace_schwarzschild_remaining_azimuth_v1(
+        1.0 / max(state.r, 1.0e-6), abs(backwardQPhiOverE));
+    float phiInf = state.phi + ((backwardQPhiOverE >= 0.0) ? dphi : -dphi);
+    return -(cos(phiInf) * rayPlaneX + sin(phiInf) * rayPlaneY);
+}
+
+// Sky direction of a Kerr ray that reached the outer escape sphere, from its
+// Boyer-Lindquist state (M = 1) and the conserved q_t, q_phi of the backward
+// tangent q = -k.  Same miss convention as
+// trace_schwarzschild_escape_sky_dir_v1: the negated backward travel
+// direction at infinity.  World axes are the BL spherical axes (z = spin axis,
+// phi = atan2(y, x)), as for the camera event.
+//
+// Beyond r_e the ray continues as the Schwarzschild geodesic with the same
+// osculating plane and impact parameter, plus the leading frame-dragging term:
+//  - plane: e_r(theta, phi) and t ~ p_theta e_theta + (q_phi / sin theta)
+//    e_phi, the local orbital angular momentum direction (r q^theta ->
+//    p_theta / r, r sin(theta) q^phi -> q_phi / (r sin theta));
+//  - b^2 = (p_theta^2 + q_phi^2 / sin^2 theta) / q_t^2
+//        = (Q + q_phi^2 + a^2 q_t^2 cos^2 theta) / q_t^2,
+//    the celestial-plane radius alpha^2 + beta^2 that a distant observer at
+//    inclination theta assigns to the ray (exact at a = 0);
+//  - phi_inf - phi_e = Delta phi_Schw(u_e, b) in that plane, then a rotation
+//    about the spin axis by the frame-dragging part of d phi / d lambda_Mino,
+//    -2 a r q_t / Delta, integrated along the outgoing line:
+//        -2 a int_0^{u_e} u du / sqrt(1 - b^2 u^2)
+//      = -2 a u_e^2 / (1 + sqrt(1 - b^2 u_e^2)),   |.| <= 2 |a| M^2 / r_e^2.
+// Omitted spin terms are O(a^2 M^2 / r_e^2) (oblate BL coordinates; theta_e
+// versus theta_inf in the a^2 cos^2 theta part of b) and O(a M^3 / r_e^3).
+// The escape sphere encloses the observer with a 12.5% margin: for the default
+// observer (r_obs = 44 M, r_e = 49.5 M) that bound is ~4e-4 rad, and moving
+// r_e out to 396 M changed GEO-KS sky directions by <= 1.7e-4 rad (a = 0.92).
+static inline float3 trace_kerr_escape_sky_dir_v1(thread const KerrState& state,
+                                                  float a,
+                                                  KerrRayConstants rayConstants)
+{
+    float cosTheta = 0.0;
+    float sinTheta = sincos(state.theta, cosTheta);
+    float cosPhi = 0.0;
+    float sinPhi = sincos(state.phi, cosPhi);
+    float3 eR = float3(sinTheta * cosPhi, sinTheta * sinPhi, cosTheta);
+    float3 eTheta = float3(cosTheta * cosPhi, cosTheta * sinPhi, -sinTheta);
+    float3 ePhi = float3(-sinPhi, cosPhi, 0.0);
+    float sinSafe = copysign(max(abs(sinTheta), 1.0e-6), sinTheta);
+    float3 tangential = state.ptheta * eTheta +
+                        (rayConstants.qPhi / sinSafe) * ePhi;
+    float angular = length(tangential);
+    float qT = rayConstants.qT;
+    float uE = 1.0 / max(state.r, 1.0e-6);
+    if (!(qT > 0.0) || !isfinite(angular) || !(angular > 0.0)) return -eR;
+    float b = angular / qT;
+    float dphi = trace_schwarzschild_remaining_azimuth_v1(uE, b);
+    float3 planar = cos(dphi) * eR + sin(dphi) * (tangential / angular);
+    float bu = b * uE;
+    float dragPhi = -2.0 * a * uE * uE /
+                    (1.0 + sqrt(max(1.0 - bu * bu, 0.0)));
+    float cosDrag = 0.0;
+    float sinDrag = sincos(dragPhi, cosDrag);
+    float3 dirInf = float3(cosDrag * planar.x - sinDrag * planar.y,
+                           sinDrag * planar.x + cosDrag * planar.y,
+                           planar.z);
+    return -dirInf;
+}
+
+// Kerr misses: on OuterEscape without a contribution, direct_world.xyz takes
+// the asymptotic sky direction; direct_world.w (q_t telemetry) is untouched.
+// A volume contribution committed afterwards overwrites the whole record.
+static inline void trace_store_kerr_escape_sky_dir_v1(thread CollisionInfo& info,
+                                                      thread const KerrState& state,
+                                                      float a,
+                                                      KerrRayConstants rayConstants)
+{
+    if (info.terminalStatus != RayTerminalStatusOuterEscape ||
+        info.hit != 0u) return;
+    info.direct_world.xyz = trace_kerr_escape_sky_dir_v1(state, a, rayConstants);
+}
+
+// The camera step is intentionally small through the strong-field/source
+// region, but keeping that same absolute cap all the way to a distant finite
+// escape sphere can exhaust the accepted-step budget on an otherwise smooth
+// outgoing ray.  Increase only the *trial ceiling* after a conserved-potential
+// certificate proves that the complete remaining interval is source-free and
+// cannot contain a Schwarzschild radial turn.  DP45 local-error, jump and null
+// acceptance gates remain unchanged; this helper never declares an escape.
+//
+// For an E-normalized Schwarzschild null ray,
+//
+//   (dr/dlambda)^2 = R(r) = 1 - (1 - 2/r) ell^2/r^2,
+//   dR/dr = 2 ell^2 (r - 3)/r^4.
+//
+// Thus R is non-decreasing over [r,r_escape] when r>3M.  A strictly outward
+// canonical rate and a positive, roundoff-cleared R(r) certify no turn before
+// the existing outer-boundary event.  Requiring spherical r above P.re is
+// conservative for the finite thin disk: every point there is outside its
+// complete cylindrical emitting support.  The 2%-of-r ceiling remains ten
+// times below the controller's 20% accepted-step radial jump guard.
+static inline float trace_schwarzschild_certified_source_free_hmax(
+    thread const SchwarzschildState& state,
+    float backwardQPhiOverE,
+    float massLen,
+    float diskEmitMax,
+    float escapeRadius,
+    float baseHMax,
+    float tolerance)
+{
+    if (!schwarzschild_hamiltonian_state_finite(state) ||
+        !(massLen > 0.0) || !(diskEmitMax > 0.0) ||
+        !(escapeRadius > diskEmitMax) || !(baseHMax > 0.0)) {
+        return baseHMax;
+    }
+
+    float sourceMaxM = diskEmitMax / massLen;
+    float escapeM = escapeRadius / massLen;
+    float r = state.r;
+    float coordinateScale = max(max(abs(sourceMaxM), abs(escapeM)), 1.0);
+    float boundaryClearance = 128.0 * 1.1920928955078125e-7 * coordinateScale;
+    if (!(r > max(3.0, sourceMaxM) + boundaryClearance) ||
+        !(r < escapeM)) return baseHMax;
+
+    SchwarzschildDeriv rhs;
+    float nullResidual = 0.0;
+    if (!schwarzschild_rhs_hamiltonian(
+            state, backwardQPhiOverE, rhs, nullResidual)) return baseHMax;
+    float w = 1.0 - 2.0 / r;
+    float rateScale = max(1.0, 1.0 + abs(w * state.pr));
+    float rateMargin = 128.0 * 1.1920928955078125e-7 * rateScale;
+    if (!(rhs.r > rateMargin)) return baseHMax;
+
+    float ell2 = backwardQPhiOverE * backwardQPhiOverE;
+    float angularTerm = w * ell2 / (r * r);
+    float radialPotential = 1.0 - angularTerm;
+    float potentialScale = max(1.0, 1.0 + abs(angularTerm));
+    float roundoffMargin = 128.0 * 1.1920928955078125e-7 * potentialScale;
+    float consistencyAllowance = max(
+        16.0 * max(tolerance, 1.0e-6) * potentialScale,
+        roundoffMargin
+    );
+    bool conservedPotentialConsistent =
+        isfinite(radialPotential) && isfinite(rhs.r) &&
+        radialPotential > roundoffMargin &&
+        abs(rhs.r * rhs.r - radialPotential) <= consistencyAllowance &&
+        abs(nullResidual) <= max(8.0 * max(tolerance, 1.0e-6), 5.0e-5);
+    if (!conservedPotentialConsistent) return baseHMax;
+
+    float remainingToBoundary = escapeM - r;
+    float weakFieldCeiling = 0.02 * r;
+    float noOvershootCeiling = max(remainingToBoundary, baseHMax);
+    return max(baseHMax, min(weakFieldCeiling, noOvershootCeiling));
+}
+
+// Raise only the Kerr DP5(4) *trial ceiling* outside the complete spherical
+// enclosure of a finite volume source.  The certificate uses the exact
+// separated radial polynomial associated with the launch Carter constant,
+//
+//   R(r) = [q_t (r^2+a^2) + a q_phi]^2 - Delta K,
+//   K = Q + (q_phi+a q_t)^2.
+//
+// R'''(r)=24 r q_t^2 is positive for r>0.  Therefore positive R, R', and
+// R'' at the source-enclosure radius prove that R is positive and increasing
+// over the complete source-to-escape interval: an inward or outward ray with
+// nonzero q^r cannot turn there.  We additionally verify the evolved radial
+// rate and Carter value against the conserved polynomials before enlarging
+// the ceiling.  This changes neither DP acceptance/null gates nor terminal
+// surfaces.  A conservative analytic |dr/dlambda| bound prevents an enlarged
+// step from jumping across the source enclosure or escape boundary.
+static inline float trace_kerr_certified_source_free_hmax(
+    thread const KerrState& state,
+    float a,
+    KerrRayConstants rayConstants,
+    float carterQ,
+    float massLen,
+    float sourceEnclosureRadius,
+    float escapeRadius,
+    float baseHMax,
+    float tolerance)
+{
+    if (!trace_kerr_state_finite(state) ||
+        !kerr_ray_constants_finite(rayConstants) ||
+        !isfinite(carterQ) || !(carterQ >= 0.0) ||
+        !(rayConstants.qT > 0.0) || !(massLen > 0.0) ||
+        !(sourceEnclosureRadius > 0.0) ||
+        !(escapeRadius > sourceEnclosureRadius) || !(baseHMax > 0.0)) {
+        return baseHMax;
+    }
+
+    float sourceM = sourceEnclosureRadius / massLen;
+    float escapeM = escapeRadius / massLen;
+    float r = state.r;
+    float coordinateScale = max(max(sourceM, escapeM), 1.0);
+    float boundaryClearance =
+        256.0 * 1.1920928955078125e-7 * coordinateScale;
+    if (!(sourceM > 1.0 + sqrt(max(0.0, 1.0 - a * a))) ||
+        !(r > sourceM + boundaryClearance) || !(r < escapeM)) {
+        return baseHMax;
+    }
+
+    float separationK = carterQ +
+        (rayConstants.qPhi + a * rayConstants.qT) *
+        (rayConstants.qPhi + a * rayConstants.qT);
+    if (!(separationK >= 0.0) || !isfinite(separationK)) return baseHMax;
+
+    float sourceA = (sourceM * sourceM + a * a) * rayConstants.qT +
+                    a * rayConstants.qPhi;
+    float sourceDelta = sourceM * sourceM - 2.0 * sourceM + a * a;
+    float sourceR = sourceA * sourceA - sourceDelta * separationK;
+    float sourceRPrime = 4.0 * sourceM * rayConstants.qT * sourceA -
+                         2.0 * (sourceM - 1.0) * separationK;
+    float sourceRSecond =
+        12.0 * sourceM * sourceM * rayConstants.qT * rayConstants.qT +
+        4.0 * rayConstants.qT *
+            (rayConstants.qT * a * a + a * rayConstants.qPhi) -
+        2.0 * separationK;
+    float rScale = max(sourceA * sourceA +
+                       abs(sourceDelta * separationK), 1.0);
+    float rPrimeScale = max(
+        abs(4.0 * sourceM * rayConstants.qT * sourceA) +
+        abs(2.0 * (sourceM - 1.0) * separationK), 1.0
+    );
+    float rSecondScale = max(
+        abs(12.0 * sourceM * sourceM * rayConstants.qT * rayConstants.qT) +
+        abs(4.0 * rayConstants.qT *
+            (rayConstants.qT * a * a + a * rayConstants.qPhi)) +
+        abs(2.0 * separationK), 1.0
+    );
+    float rMargin = 256.0 * 1.1920928955078125e-7 * rScale;
+    float rPrimeMargin = 256.0 * 1.1920928955078125e-7 * rPrimeScale;
+    float rSecondMargin = 256.0 * 1.1920928955078125e-7 * rSecondScale;
+    if (!all(isfinite(float3(sourceR, sourceRPrime, sourceRSecond))) ||
+        !(sourceR > rMargin) || !(sourceRPrime > rPrimeMargin) ||
+        !(sourceRSecond > rSecondMargin)) return baseHMax;
+
+    KerrInvMetric inv = kerr_inv_metric(r, state.theta, a);
+    float qRadial = inv.grr * state.pr;
+    float sigma = r * r + a * a * cos(state.theta) * cos(state.theta);
+    float radialPotential = trace_kerr_radial_potential(
+        r, a, rayConstants, carterQ
+    );
+    float radialIdentityLeft = sigma * sigma * qRadial * qRadial;
+    float radialIdentityScale = max(
+        abs(radialPotential) + abs(radialIdentityLeft), 1.0
+    );
+    float invariantAllowance = max(
+        32.0 * max(tolerance, 1.0e-6) * radialIdentityScale,
+        256.0 * 1.1920928955078125e-7 * radialIdentityScale
+    );
+    float carterNow = trace_kerr_carter_q(state, a, rayConstants);
+    float carterScale = max(abs(carterQ) + abs(carterNow), 1.0);
+    float carterAllowance = max(
+        32.0 * max(tolerance, 1.0e-6) * carterScale,
+        256.0 * 1.1920928955078125e-7 * carterScale
+    );
+    if (!isfinite(qRadial) || qRadial == 0.0 ||
+        !isfinite(radialPotential) || !(radialPotential > rMargin) ||
+        abs(radialIdentityLeft - radialPotential) > invariantAllowance ||
+        !isfinite(carterNow) || abs(carterNow - carterQ) > carterAllowance) {
+        return baseHMax;
+    }
+
+    float sourceM2 = sourceM * sourceM;
+    float rateBound =
+        abs(rayConstants.qT) * (1.0 + a * a / sourceM2) +
+        abs(a * rayConstants.qPhi) / sourceM2 +
+        sqrt(separationK) * (sourceM + abs(a)) / sourceM2;
+    rateBound *= 1.0 + 256.0 * 1.1920928955078125e-7;
+    if (!(rateBound > 0.0) || !isfinite(rateBound) ||
+        abs(qRadial) > rateBound) return baseHMax;
+
+    float affineClearance = qRadial < 0.0
+        ? (r - sourceM) / rateBound
+        : (escapeM - r) / rateBound;
+    float noBoundaryCrossCeiling = 0.5 * affineClearance;
+    float weakFieldCeiling = 0.02 * r;
+    if (!(noBoundaryCrossCeiling > baseHMax) ||
+        !isfinite(noBoundaryCrossCeiling)) return baseHMax;
+    return max(baseHMax, min(weakFieldCeiling, noBoundaryCrossCeiling));
+}
+
+static inline bool trace_kerr_outer_boundary_outward(
+    thread const KerrState& state,
+    float a,
+    float massLen,
+    float escapeRadius)
+{
+    if (!trace_kerr_state_finite(state)) return false;
+    KerrInvMetric inv = kerr_inv_metric(state.r, state.theta, a);
+    float qRadial = inv.grr * state.pr;
+    return state.r * massLen >= escapeRadius && isfinite(qRadial) && qRadial > 0.0;
+}
+
+// A nontrivial future-directed null ray reaching the asymptotically flat
+// exterior must have E_infinity=-k_t=q_t>0.  Observer-frequency
+// normalization keeps q_t signed, so a synthetic/numerically corrupted
+// q_t<=0 state crossing the finite outer boundary is an invariant failure,
+// never a physical escape.  This check deliberately does not use abs(q_t) or
+// form Lz/E_infinity.
+static inline uint trace_kerr_outer_boundary_status(
+    thread const KerrState& state,
+    float a,
+    KerrRayConstants rayConstants,
+    float massLen,
+    float escapeRadius)
+{
+    if (!trace_kerr_outer_boundary_outward(
+            state, a, massLen, escapeRadius)) return RayTerminalStatusUnset;
+    if (!kerr_ray_constants_finite(rayConstants) ||
+        !(rayConstants.qT > 0.0)) return RayTerminalStatusInvalidState;
+    return RayTerminalStatusOuterEscape;
+}
+
+// CollisionInfo already has a stable 64-byte ABI.  For non-hit terminal rays,
+// retain convergence telemetry in fields that otherwise only describe an
+// emission sample.  `ray-terminal-diagnostics` exposes these values verbatim:
+//   R = final spherical/BL radius / escape radius
+//   G = accepted integration steps
+//   B = accumulated affine span in Delta-lambda/M
+// Hit records keep their normal emission-coordinate meaning.
+static inline void trace_record_terminal_diagnostics(thread CollisionInfo& info,
+                                                     float radiusMeters,
+                                                     float escapeRadius,
+                                                     int acceptedSteps,
+                                                     float affineSpanM) {
+    if (info.hit != 0u) return;
+    info.emit_r_norm = (isfinite(radiusMeters) && isfinite(escapeRadius) && escapeRadius > 0.0)
+        ? max(radiusMeters, 0.0) / escapeRadius
+        : 0.0;
+    info.emit_phi = float(max(acceptedSteps, 0));
+    info.emit_z_norm = isfinite(affineSpanM) ? max(affineSpanM, 0.0) : 0.0;
+}
+
+// ABI-preserving Kerr convergence telemetry for rays without an emission
+// sample.  These fields are otherwise undefined for a miss; direct_world.xyz
+// is not written here: escaped Kerr rays get the asymptotic sky direction from
+// trace_store_kerr_escape_sky_dir_v1, every other miss keeps the negated launch
+// direction.
+// CollisionInfo encodes, for non-hit Kerr surface rays only:
+//   ct                 = final BL r/M
+//   T                  = final BL theta
+//   v_disk             = {last attempted h/M, last embedded error,
+//                         maximum scaled |2H|, rejected trial count}
+//   direct_world.w     = conserved q_t/(q.u_obs)
+//   noise              = conserved Q/(q.u_obs)^2
+// Existing emit_r_norm/emit_phi/emit_z_norm retain
+// {r/escape-radius, accepted steps, affine span/M}.
+static inline void trace_record_kerr_terminal_diagnostics(
+    thread CollisionInfo& info,
+    thread const KerrState& state,
+    float radiusMeters,
+    float escapeRadius,
+    int acceptedSteps,
+    int rejectedSteps,
+    float affineSpanM,
+    float lastAttemptedH,
+    float lastEmbeddedError,
+    float maxScaledNullResidual,
+    KerrRayConstants rayConstants,
+    float carterQ)
+{
+    trace_record_terminal_diagnostics(
+        info, radiusMeters, escapeRadius, acceptedSteps, affineSpanM
+    );
+    if (info.hit != 0u) return;
+    info.ct = isfinite(state.r) ? state.r : 0.0;
+    info.T = isfinite(state.theta) ? state.theta : 0.0;
+    info.v_disk = float4(
+        isfinite(lastAttemptedH) ? max(lastAttemptedH, 0.0) : 0.0,
+        isfinite(lastEmbeddedError) ? max(lastEmbeddedError, 0.0) : 0.0,
+        isfinite(maxScaledNullResidual) ? max(maxScaledNullResidual, 0.0) : 0.0,
+        float(max(rejectedSteps, 0))
+    );
+    // Kerr terminal invariant schema v2 is observer-frequency normalized:
+    // direct_world.w=q_t/(q.u_obs), noise=Q/(q.u_obs)^2. The schema version
+    // lives in RenderMeta; emit_phi retains the accepted-step count written by
+    // trace_record_terminal_diagnostics. Never reconstruct Lz/E, which is
+    // singular when q_t=0.
+    info.direct_world.w = isfinite(rayConstants.qT) ? rayConstants.qT : 0.0;
+    info.noise = isfinite(carterQ) ? carterQ : 0.0;
+}

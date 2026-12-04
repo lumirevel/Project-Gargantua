@@ -15,6 +15,8 @@ IPOLE, Blacklight, or an absolute-flux observation.  The report always keeps
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_source_files
+
 import argparse
 import datetime as dt
 import hashlib
@@ -269,7 +271,7 @@ def git_snapshot(out_dir: Path, label: str) -> dict[str, Any]:
     status_path = out_dir / f"git_status_{label}.txt"
     status_path.write_text(status.stdout, encoding="utf-8")
     source_paths = (
-        VOLUME_RT,
+        *trace_source_files(VOLUME_RT),
         GRMHD_METAL,
         COMMIT_METAL,
         GR_MATH,
@@ -1653,7 +1655,7 @@ def make_invalid_thetae_fixture(hot: Path, destination: Path) -> dict[str, Any]:
 
 
 def static_contract_checks() -> dict[str, bool]:
-    volume = VOLUME_RT.read_text(encoding="utf-8")
+    volume = read_source(VOLUME_RT)
     grmhd = GRMHD_METAL.read_text(encoding="utf-8")
     commit = COMMIT_METAL.read_text(encoding="utf-8")
     math_source = GR_MATH.read_text(encoding="utf-8")

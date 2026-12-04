@@ -14,6 +14,8 @@ lower-factor near-horizon BL null residuals are reported, not promoted.
 """
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import hashlib
 import json
@@ -493,7 +495,7 @@ def run_sim5(build: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any
 
 
 def source_audit() -> dict[str, bool]:
-    trace = VOLUME_RT.read_text(encoding="utf-8")
+    trace = read_source(VOLUME_RT)
     bundle = BUNDLE_RT.read_text(encoding="utf-8")
     commit = VOLUME_COMMIT.read_text(encoding="utf-8")
     packing = PARAMS_PACKING.read_text(encoding="utf-8")
@@ -682,6 +684,7 @@ def main() -> None:
             "packedEpsilonToken": _EPS_MATCH.group(0),
             "volumeRT": str(VOLUME_RT),
             "volumeRTSHA256": sha256(VOLUME_RT),
+            "volumeRTFragmentSha256": trace_fragment_hashes(VOLUME_RT),
             "rayBundle": str(BUNDLE_RT),
             "rayBundleSHA256": sha256(BUNDLE_RT),
             "volumeCommit": str(VOLUME_COMMIT),

@@ -1,0 +1,204 @@
+static inline float trace_kerr_scaled_null_residual(
+    thread const KerrState& state,
+    float a,
+    KerrRayConstants rayConstants)
+{
+    if (!trace_kerr_state_finite(state)) return 1.0e30;
+    KerrInvMetric inv = kerr_inv_metric(state.r, state.theta, a);
+    float termT = inv.gtt * rayConstants.qT * rayConstants.qT;
+    float termTPhi = 2.0 * inv.gtphi * rayConstants.qT * rayConstants.qPhi;
+    float termPhi = inv.gphiphi * rayConstants.qPhi * rayConstants.qPhi;
+    float termR = inv.grr * state.pr * state.pr;
+    float termTheta = inv.gthetatheta * state.ptheta * state.ptheta;
+    float raw = termT + termTPhi + termPhi + termR + termTheta;
+    float scale = max(abs(termT) + abs(termTPhi) + abs(termPhi) +
+                      abs(termR) + abs(termTheta), 1.0);
+    return isfinite(raw) && isfinite(scale) ? abs(raw) / scale : 1.0e30;
+}
+
+// Null-constraint projection for accepted binary32 Boyer-Lindquist states.
+// The ray constants (p_t, p_phi) are exact; p_r and p_theta are integrated and
+// drift off H = 0 when a ray needs thousands of small steps near the polar
+// axis (and the coordinate-only axis clamp moves theta without adjusting the
+// momenta).  Once drifted, no smaller step can bring a trial back under the
+// production cap and the ray ends as InvalidState.  Two Newton steps along
+// grad_p H restore H = 0 with the minimal-norm change to (p_r, p_theta);
+// positions and (p_t, p_phi) are untouched.  (Rebuilding p_theta from the
+// launch Carter constant instead was tried and rejected: sqrt(Theta) pins
+// p_theta to zero at the polar turning point and the ray stalls.)  Applied
+// only inside the polar-axis neighbourhood (sin(theta) < 0.1); every other ray
+// is bit-identical to the unprojected integrator.  The trigger (2e-5) sits
+// below the thin-root event null tolerance floor (5e-5), so a ray leaving the
+// axis region carries a residual the disk-crossing certifier accepts; a
+// trigger at 0.25*cap let rays exit with ~4e-4 and fail certification at the
+// equatorial crossing.
+static inline void trace_kerr_project_null_if_drifting(
+    thread KerrState& state,
+    float a,
+    KerrRayConstants rayConstants)
+{
+    if (!(abs(sin(state.theta)) < 0.1)) return;
+    if (!(trace_kerr_scaled_null_residual(state, a, rayConstants) > 2.0e-5)) return;
+    for (int iter = 0; iter < 2; ++iter) {
+        KerrInvMetric inv = kerr_inv_metric(state.r, state.theta, a);
+        float h = inv.gtt * rayConstants.qT * rayConstants.qT
+                + 2.0 * inv.gtphi * rayConstants.qT * rayConstants.qPhi
+                + inv.gphiphi * rayConstants.qPhi * rayConstants.qPhi
+                + inv.grr * state.pr * state.pr
+                + inv.gthetatheta * state.ptheta * state.ptheta;
+        float dR = 2.0 * inv.grr * state.pr;
+        float dTh = 2.0 * inv.gthetatheta * state.ptheta;
+        float g2 = dR * dR + dTh * dTh;
+        if (!(g2 > 1.0e-30) || !isfinite(h) || !isfinite(g2)) return;
+        float step = h / g2;
+        state.pr -= step * dR;
+        state.ptheta -= step * dTh;
+    }
+}
+
+// Near-axis flyby rescue for the binary32 Boyer-Lindquist chart.
+// A ray grazing the polar axis at polar distance delta has dphi/dlambda ~
+// L_z / sin^2(theta); within ~1e-4 rad of a pole binary32 cannot resolve
+// theta (ulp(pi) ~ 2.4e-7 against delta ~ 1e-4) and DP5 can exhaust hMin on
+// roundoff alone.  When a step is rejected at hMin inside the axis band, apply
+// the same pole-passage map as the axis clamp: stay at the same polar distance,
+// move to the opposite meridian (phi + pi) and point p_theta away from the
+// pole.  Every point within delta of the axis lies within delta*r of it, so
+// the spatial error of the map is bounded by 2*delta*r (<= 6e-4 r for the
+// 3e-4 band, i.e. <= 4e-3 M at r = 6 M, far below a pixel at production
+// fields of view).  A ray is rescued at most four times; after that it fails
+// closed with AdaptiveRejectLimit exactly as before.  Rays that never exhaust
+// hMin near the axis are untouched.
+static inline bool trace_kerr_axis_flyby_rescue(
+    thread KerrState& state,
+    float a,
+    KerrRayConstants rayConstants,
+    thread int& rescues)
+{
+    const float kAxisRescueBand = 3.0e-4;
+    if (rescues >= 4) return false;
+    if (state.theta < kAxisRescueBand) {
+        state.ptheta = abs(state.ptheta);
+    } else if (state.theta > M_PI - kAxisRescueBand) {
+        state.ptheta = -abs(state.ptheta);
+    } else {
+        return false;
+    }
+    state.phi += M_PI;
+    state.phi = fmod(state.phi, 2.0 * M_PI);
+    if (state.phi < 0.0) state.phi += 2.0 * M_PI;
+    rescues += 1;
+    trace_kerr_project_null_if_drifting(state, a, rayConstants);
+    return true;
+}
+
+static inline float trace_kerr_carter_q(thread const KerrState& state,
+                                        float a,
+                                        KerrRayConstants rayConstants) {
+    float theta = clamp(state.theta, 1.0e-5, M_PI - 1.0e-5);
+    float sinTheta = sin(theta);
+    float cosTheta = cos(theta);
+    float sin2 = max(sinTheta * sinTheta, 1.0e-10);
+    if (rayConstants.qT == 1.0) {
+        // Phase-1 exact-output adapter: retain the frozen operation shape as
+        // well as the mathematical value. This keeps terminal Q telemetry
+        // byte-identical while Phase 2 remains able to use the general form.
+        float photonLzOverE = kerr_phase1_legacy_photon_lz_over_e(rayConstants);
+        return state.ptheta * state.ptheta + cosTheta * cosTheta *
+            (photonLzOverE * photonLzOverE / sin2 - a * a);
+    }
+    return state.ptheta * state.ptheta + cosTheta * cosTheta *
+        (rayConstants.qPhi * rayConstants.qPhi / sin2 -
+         a * a * rayConstants.qT * rayConstants.qT);
+}
+
+static inline float trace_kerr_radial_potential(float r,
+                                                float a,
+                                                KerrRayConstants rayConstants,
+                                                float carterQ) {
+    float delta = r * r - 2.0 * r + a * a;
+    float radialA = (r * r + a * a) * rayConstants.qT +
+                    a * rayConstants.qPhi;
+    float separationK = carterQ +
+        (rayConstants.qPhi + a * rayConstants.qT) *
+        (rayConstants.qPhi + a * rayConstants.qT);
+    return radialA * radialA - delta * separationK;
+}
+
+// Certify that an inward ray already inside the declared BL-conditioning
+// surface cannot encounter a radial turning point before r_+.  The radial
+// potential is a conserved-quantity equation, independent of the stiff BL
+// t/phi components.  A conservative derivative bound proves R(r)>0 over the
+// complete interval [r_+, r_now]; failure to prove it leaves the ray unresolved
+// and never converts an integrator failure into a plausible capture.
+static inline bool trace_kerr_certified_capture_excision(
+    thread const KerrState& state,
+    float a,
+    KerrRayConstants rayConstants,
+    float carterQ,
+    float horizonGeom,
+    float excisionEpsilonMultiple,
+    constant Params& P)
+{
+    if (!trace_kerr_state_finite(state) || !kerr_ray_constants_finite(rayConstants) ||
+        !isfinite(carterQ) ||
+        !(excisionEpsilonMultiple >= 1.0)) return false;
+    // P.eps is the renderer's declared horizon-padding epsilon.  FLT_EPSILON
+    // is only a representability floor here; it is not the policy scale used
+    // by the excision surface or the radial-potential proof margin below.
+    float horizonPaddingEpsilon = max(P.eps, 1.1920928955078125e-7);
+    float excisionRadius = horizonGeom *
+        (1.0 + excisionEpsilonMultiple * horizonPaddingEpsilon);
+    if (!(state.r > horizonGeom) || state.r > excisionRadius) return false;
+
+    KerrInvMetric inv = kerr_inv_metric(state.r, state.theta, a);
+    float qRadial = inv.grr * state.pr;
+    if (!(isfinite(qRadial) && qRadial < 0.0)) return false;
+
+    float separationK = carterQ +
+        (rayConstants.qPhi + a * rayConstants.qT) *
+        (rayConstants.qPhi + a * rayConstants.qT);
+    if (!(isfinite(separationK) && separationK >= 0.0)) return false;
+    float rHi = state.r;
+    float radialAHi = (rHi * rHi + a * a) * rayConstants.qT +
+                      a * rayConstants.qPhi;
+    float radialALo = (horizonGeom * horizonGeom + a * a) * rayConstants.qT +
+                      a * rayConstants.qPhi;
+    float maxAbsA = max(abs(radialAHi), abs(radialALo));
+    float maxAbsRMinusOne = max(abs(rHi - 1.0),
+                                abs(horizonGeom - 1.0));
+    float derivativeBound = 4.0 * rHi * abs(rayConstants.qT) * maxAbsA +
+        2.0 * maxAbsRMinusOne * separationK;
+    float interval = rHi - horizonGeom;
+    float potentialHi = trace_kerr_radial_potential(
+        rHi, a, rayConstants, carterQ
+    );
+    float potentialScale = max(radialAHi * radialAHi +
+        abs((rHi * rHi - 2.0 * rHi + a * a) * separationK), 1.0);
+    float roundoffMargin = 64.0 * 1.1920928955078125e-7 * potentialScale;
+    return isfinite(potentialHi) && isfinite(derivativeBound) &&
+           potentialHi > derivativeBound * interval + roundoffMargin;
+}
+
+// Crossing the renderer's stretched-horizon surface is not itself evidence
+// of capture.  Preserve the declared radial-potential no-turn certificate on
+// the post-step path as well as at the top of the integration loop.  An
+// uncertified crossing fails closed instead of being painted as a plausible
+// captured ray.
+static inline uint trace_kerr_horizon_boundary_status(
+    thread const KerrState& state,
+    float a,
+    KerrRayConstants rayConstants,
+    float carterQ,
+    float horizonGeom,
+    constant Params& P)
+{
+    if (!(isfinite(state.r) &&
+          state.r <= horizonGeom * (1.0 + P.eps))) {
+        return RayTerminalStatusUnset;
+    }
+    return trace_kerr_certified_capture_excision(
+        state, a, rayConstants, carterQ, horizonGeom,
+        BH_KERR_CAPTURE_EXCISION_EPS_MULTIPLE, P
+    ) ? RayTerminalStatusHorizonCapture : RayTerminalStatusInvalidState;
+}

@@ -1,0 +1,70 @@
+#if defined(BH_ENABLE_KS_VOL_SLAB_TRANSFER_PROBE) && \
+    (BH_ENABLE_KS_VOL_SLAB_TRANSFER_PROBE)
+// KS-VOL-3 G2 validation-only probe: a static isothermal plane-parallel slab
+// in flat space (Gaussian density, |z| <= 4H) crossed by a straight ray at
+// mu = cos(inclination), marched with the production sub-step rule
+// (kerr_ks_volume_substep_v1) and accumulation (kerr_ks_volume_accumulate_v1).
+// Exact answer: I = B (1 - exp(-tau_perp erf(2 sqrt 2) / mu)), up to the
+// T_fg < 1e-4 cut-off.  Isolated from PackedParams and every renderer path.
+struct KerrKSVolumeSlabTransferProbeInputV1 {
+    uint4 header;    // row id, 0, 0, 0
+    float4 slab;     // tauPerp (total vertical), mu, T (K), H
+};
+
+struct KerrKSVolumeSlabTransferProbeOutputV1 {
+    uint4 header;    // marker "KSVT", row id, samples, absorbed
+    float4 xyz;      // accumulated observed XYZ, w = tFg
+    float4 bxyz;     // blackbody XYZ(T), w = total tau along the ray
+};
+
+kernel void kerrKSVolumeSlabTransferProbeV1(
+    device const KerrKSVolumeSlabTransferProbeInputV1* inputs [[buffer(0)]],
+    device KerrKSVolumeSlabTransferProbeOutputV1* outputs [[buffer(1)]],
+    constant uint& rowCount [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= rowCount) return;
+    KerrKSVolumeSlabTransferProbeInputV1 input = inputs[gid];
+    float tauPerp = input.slab.x;
+    float mu = input.slab.y;
+    float T = input.slab.z;
+    float H = input.slab.w;
+    float tw = 0.5 * tauPerp;                 // midplane-to-infinity column
+    float aMax = tw * kKerrKSVolumeGaussNorm / H;
+    KerrKSVolumeAccumV1 acc;
+    acc.xyz = float3(0.0);
+    acc.tFg = 1.0;
+    acc.tau = 0.0;
+    acc.sumW = 0.0;
+    acc.sumWG = 0.0;
+    acc.sumWT = 0.0;
+    acc.sumWR = 0.0;
+    acc.crossings = 1u;
+    acc.samples = 0u;
+    // Path parameter s (unit speed along the ray): z = 4H - mu s.
+    float sEnd = 8.0 * H / mu;
+    float s = 0.0;
+    uint absorbed = 0u;
+    float dsTry = sEnd;
+    float floorDs = 1.0e-7 * sEnd;
+    while (s < sEnd && acc.samples < 1000000u) {
+        float ds = kerr_ks_volume_substep_v1(sEnd - s, dsTry, H, 1.0, floorDs);
+        float sMid = s + 0.5 * ds;
+        float u = (4.0 * H - mu * sMid) / H;
+        float alpha = aMax * exp(-0.5 * u * u);
+        acc.samples += 1u;
+        if (kerr_ks_volume_control_v1(alpha * ds, ds, floorDs, dsTry)) {
+            continue;
+        }
+        if (kerr_ks_volume_accumulate_v1(acc, alpha, 1.0, ds, 1.0, T, 1.0, 0.0)) {
+            absorbed = 1u;
+            break;
+        }
+        s += ds;
+    }
+    KerrKSVolumeSlabTransferProbeOutputV1 o;
+    o.header = uint4(0x4B535654u, input.header.x, acc.samples, absorbed);
+    o.xyz = float4(acc.xyz, acc.tFg);
+    o.bxyz = float4(kerr_ks_volume_blackbody_xyz_v1(T), acc.tau);
+    outputs[gid] = o;
+}
+#endif

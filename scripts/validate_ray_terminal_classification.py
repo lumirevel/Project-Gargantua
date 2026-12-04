@@ -23,6 +23,8 @@ rejected rather than committed as a plausible pixel.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import json
 import math
@@ -448,7 +450,7 @@ def baseline_deltas(baseline: dict[str, Any], candidate: dict[str, dict[str, Any
 def source_contract_gates() -> dict[str, bool]:
     swift_abi = (ROOT / "Blackhole" / "Sources" / "Core" / "ABI" / "PackedParams.swift").read_text(encoding="utf-8")
     metal_abi = (ROOT / "Blackhole" / "Metal" / "gr_math.metal").read_text(encoding="utf-8")
-    trace = (ROOT / "Blackhole" / "Metal" / "volume_rt.metal").read_text(encoding="utf-8")
+    trace = read_source(ROOT / "Blackhole" / "Metal" / "volume_rt.metal")
     bundle = (ROOT / "Blackhole" / "Metal" / "Bundle" / "ray_bundle.metal").read_text(encoding="utf-8")
     volume_commit = (
         ROOT / "Blackhole" / "Metal" / "VolumeTransport" / "commit.metal"

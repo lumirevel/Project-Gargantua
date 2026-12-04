@@ -13,6 +13,8 @@ claims broad geodesic promotion.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import cmath
 from decimal import Decimal, localcontext
@@ -574,7 +576,7 @@ def metal_readback(rows: list[tuple[float, float, float]], out_dir: Path) -> dic
 
 def source_contract() -> dict[str, Any]:
     gr = GR_MATH.read_text(encoding="utf-8")
-    volume = VOLUME_RT.read_text(encoding="utf-8")
+    volume = read_source(VOLUME_RT)
     checks = {
         "compensatedProductSumPresent": "kerr_compensated_product_sum" in gr,
         "sharedPrimitivesPresent": "kerr_inv_metric_primitives" in gr,
@@ -672,6 +674,7 @@ def main() -> int:
                    "maxRadiusM": 1.0e7},
         "source": {"grMath": str(GR_MATH), "grMathSha256": sha256(GR_MATH),
                    "volumeRT": str(VOLUME_RT), "volumeRTSha256": sha256(VOLUME_RT),
+                   "volumeRTFragmentSha256": trace_fragment_hashes(VOLUME_RT),
                    **source},
         "validatorScript": {
             "path": str(VALIDATOR_SCRIPT),

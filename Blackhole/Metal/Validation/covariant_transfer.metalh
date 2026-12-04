@@ -1,0 +1,311 @@
+#if defined(BH_ENABLE_RT_COVARIANT_TRANSFER_PROBE) && (BH_ENABLE_RT_COVARIANT_TRANSFER_PROBE)
+// RT-COV-1a validation-only scalar transfer segment.  This kernel has no
+// production dispatch path and adds no field to Params, CollisionInfo, or the
+// texture/buffer ABI.  It freezes the exact geometry/frequency/path/order
+// algebra used by the RT-COV-1b opt-in production lane.  The probe itself
+// remains validation-only and shares the production q/frame/slab helpers.
+constant uint RTCovariantProbeInputV1Version = 1u;
+constant uint RTCovariantProbeInputV1ByteSize = 144u;
+constant uint RTCovariantProbeOutputV1Version = 1u;
+constant uint RTCovariantProbeOutputV1ByteSize = 208u;
+constant uint RTCovariantProbeInputFlagValid = 1u << 0;
+
+struct RTCovariantProbeInputV1 {
+    uint4 header;       // version, byte size, deterministic row id, valid flag
+    float4 geometry;    // r/M, theta, a/M, q.u_observer (>0)
+    float4 qCovBL;      // past-directed covariant (q_t,q_r,q_theta,q_phi)
+    float4 betaAndNu;   // beta_normal_(R,phi,z), nu_observer [Hz]
+    // delta-state-affine [m], slab count, far-boundary I_com, null tolerance.
+    // The affine value transforms inversely when q_mu is rescaled; it is not a
+    // Euclidean or observer proper length.  The far boundary is evaluated in
+    // the same local comoving frame and at the same nu_emit as these slabs.
+    float4 controls;
+    // Observer-to-source (near-to-far) order: j_com [I/m], alpha_com [1/m],
+    // strictly-positive interval fraction, reserved zero.
+    float4 slabs[4];
+};
+
+struct RTCovariantProbeOutputV1 {
+    uint4 header;       // version, byte size, row id, valid=1/fail-closed=0
+    uint4 status;       // reason, processed slabs, declared count, reserved
+    float4 qCovKS;      // q_t,q_r,q_theta,q_phi in spherical ingoing KS
+    float4 uConKS;      // reconstructed future fluid four-velocity
+    float4 frequency;   // qObs, qFluid, g, nuEmit
+    float4 invariants;  // |u.u+1|, scaled |q.q|, beta^2, affine fraction sum
+    // total dL_obs [m], dL_com [m], dTau, Delta-lambda [cm Hz^-1].
+    float4 path;
+    float4 transfer;    // foreground emission, T, with far boundary, order mutant
+    float4 segmentEmission;
+    float4 segmentTau;
+    float4 segmentTransmission;
+    float4 metric;      // lapse, Sigma, Delta, 2r/Sigma
+    float4 frame;       // triad Gram residual, |n.n+1|, max |n.e_i|, qFluid/qObs
+};
+
+static inline void rt_covariant_probe_fail_v1(
+    thread RTCovariantProbeOutputV1& value,
+    uint reason,
+    uint processed,
+    uint declared) {
+    value.header.w = 0u;
+    value.status = uint4(reason, processed, declared, 0u);
+}
+
+kernel void rtCovariantScalarTransferProbeV1(
+    device const RTCovariantProbeInputV1* inputs [[buffer(0)]],
+    device RTCovariantProbeOutputV1* outputs [[buffer(1)]],
+    uint gid [[thread_position_in_grid]]) {
+    RTCovariantProbeInputV1 input = inputs[gid];
+    RTCovariantProbeOutputV1 value;
+    value.header = uint4(RTCovariantProbeOutputV1Version,
+                         RTCovariantProbeOutputV1ByteSize,
+                         input.header.z, 0u);
+    value.status = uint4(RTCovariantProbeStatusInvalidHeader, 0u, 0u, 0u);
+    value.qCovKS = float4(0.0);
+    value.uConKS = float4(0.0);
+    value.frequency = float4(0.0);
+    value.invariants = float4(0.0);
+    value.path = float4(0.0);
+    value.transfer = float4(0.0);
+    value.segmentEmission = float4(0.0);
+    value.segmentTau = float4(0.0);
+    value.segmentTransmission = float4(0.0);
+    value.metric = float4(0.0);
+    value.frame = float4(0.0);
+
+    if (input.header.x != RTCovariantProbeInputV1Version ||
+        input.header.y != RTCovariantProbeInputV1ByteSize ||
+        input.header.w != RTCovariantProbeInputFlagValid ||
+        !all(isfinite(input.geometry)) || !all(isfinite(input.qCovBL)) ||
+        !all(isfinite(input.betaAndNu)) || !all(isfinite(input.controls))) {
+        outputs[gid] = value;
+        return;
+    }
+
+    float r = input.geometry.x;
+    float theta = input.geometry.y;
+    float a = input.geometry.z;
+    float qObs = input.geometry.w;
+    float nuObs = input.betaAndNu.w;
+    RTCovariantLocalStateV1 local;
+    bool localValid = rt_covariant_local_state_v1(
+        r, theta, a, input.qCovBL, input.betaAndNu.xyz, qObs, nuObs,
+        input.controls.w, local
+    );
+    value.qCovKS = local.qCovKS;
+    value.uConKS = local.uConKS;
+    value.invariants = float4(local.uNormResidual, local.scaledQNull,
+                              local.beta2, 0.0);
+    if (localValid) {
+        value.metric = float4(local.lapse, local.metric.sigma,
+                              local.metric.delta, local.metric.f);
+        value.frame = float4(local.frameResidual, local.normalResidual,
+                             local.normalSpatialResidual,
+                             local.qFluid / qObs);
+    }
+    if (!localValid) {
+        rt_covariant_probe_fail_v1(value, local.status, 0u, 0u);
+        outputs[gid] = value;
+        return;
+    }
+    RTCovariantKSMetricV1 ks = local.metric;
+    float qFluid = local.qFluid;
+    float g = local.g;
+    float nuEmit = local.nuEmit;
+    float uNormResidual = local.uNormResidual;
+    float scaledQNullCombined = local.scaledQNull;
+    float beta2 = local.beta2;
+    float lapse = local.lapse;
+    float frameResidual = local.frameResidual;
+    float normalResidual = local.normalResidual;
+    float normalSpatialResidual = local.normalSpatialResidual;
+
+    float affineMeters = input.controls.x;
+    float slabCountFloat = input.controls.y;
+    float farBoundaryIComoving = input.controls.z;
+    // Validate the real encoding before conversion.  Out-of-range
+    // float-to-uint conversion is not a portable fail-closed operation.
+    if (!(affineMeters > 0.0) ||
+        !(slabCountFloat >= 1.0 && slabCountFloat <= 4.0) ||
+        slabCountFloat != floor(slabCountFloat) ||
+        !(farBoundaryIComoving >= 0.0) ||
+        !isfinite(farBoundaryIComoving)) {
+        rt_covariant_probe_fail_v1(value, RTCovariantProbeStatusInvalidCoefficients,
+                                   0u, 0u);
+        outputs[gid] = value;
+        return;
+    }
+    uint slabCount = uint(slabCountFloat);
+
+    float foregroundEmission = 0.0;
+    float foregroundTransmission = 1.0;
+    float legacyNearToFar = 0.0;
+    float totalTau = 0.0;
+    float totalFraction = 0.0;
+    float totalLCom = 0.0;
+    float4 segmentEmission = float4(0.0);
+    float4 segmentTau = float4(0.0);
+    float4 segmentTransmission = float4(0.0);
+    float g3 = g * g * g;
+    for (uint i = 0u; i < slabCount; ++i) {
+        float4 slab = input.slabs[i];
+        if (!all(isfinite(slab)) || !(slab.x >= 0.0) ||
+            !(slab.y >= 0.0) || !(slab.z > 0.0) || slab.w != 0.0) {
+            rt_covariant_probe_fail_v1(
+                value, RTCovariantProbeStatusInvalidCoefficients, i, slabCount
+            );
+            outputs[gid] = value;
+            return;
+        }
+        float dAffine = affineMeters * slab.z;
+        RTCovariantScalarStepV1 step;
+        if (!rt_covariant_scalar_step_v1(
+                slab.x, slab.y, g, qFluid, dAffine, step)) {
+            rt_covariant_probe_fail_v1(
+                value, RTCovariantProbeStatusNonFiniteOutput, i, slabCount
+            );
+            outputs[gid] = value;
+            return;
+        }
+        float dLCom = step.dLComMeters;
+        float dTau = step.dTau;
+        float emitted = step.emittedObserver;
+        float transmission = step.transmission;
+        segmentEmission[i] = emitted;
+        segmentTau[i] = dTau;
+        segmentTransmission[i] = transmission;
+        if (!rt_covariant_accumulate_foreground_v1(
+                step, foregroundEmission, foregroundTransmission)) {
+            rt_covariant_probe_fail_v1(
+                value, RTCovariantProbeStatusNonFiniteOutput, i, slabCount
+            );
+            outputs[gid] = value;
+            return;
+        }
+        legacyNearToFar = legacyNearToFar * transmission + emitted;
+        totalTau += dTau;
+        totalFraction += slab.z;
+        totalLCom += dLCom;
+    }
+
+    if (!isfinite(totalFraction) || abs(totalFraction - 1.0) > 2.0e-5) {
+        rt_covariant_probe_fail_v1(
+            value, RTCovariantProbeStatusInvalidCoefficients,
+            slabCount, slabCount
+        );
+        outputs[gid] = value;
+        return;
+    }
+
+    float totalLObs = qObs * affineMeters * totalFraction;
+    float deltaLambdaCmPerHz = 100.0 * totalLObs / nuObs;
+    float farBoundaryIObserver = g3 * farBoundaryIComoving;
+    if (!(totalLObs > 0.0) || !(deltaLambdaCmPerHz > 0.0) ||
+        !isfinite(totalLObs) || !isfinite(deltaLambdaCmPerHz) ||
+        !isfinite(farBoundaryIObserver) ||
+        (farBoundaryIComoving > 0.0 && !(farBoundaryIObserver > 0.0))) {
+        rt_covariant_probe_fail_v1(
+            value, RTCovariantProbeStatusNonFiniteOutput,
+            slabCount, slabCount
+        );
+        outputs[gid] = value;
+        return;
+    }
+    float withBoundary = foregroundEmission
+        + foregroundTransmission * farBoundaryIObserver;
+    value.status = uint4(RTCovariantProbeStatusValid, slabCount,
+                         slabCount, 0u);
+    value.frequency = float4(qObs, qFluid, g, nuEmit);
+    value.invariants = float4(uNormResidual, scaledQNullCombined, beta2,
+                              totalFraction);
+    value.path = float4(totalLObs, totalLCom, totalTau,
+                        deltaLambdaCmPerHz);
+    value.transfer = float4(foregroundEmission, foregroundTransmission,
+                            withBoundary, legacyNearToFar);
+    value.segmentEmission = segmentEmission;
+    value.segmentTau = segmentTau;
+    value.segmentTransmission = segmentTransmission;
+    value.metric = float4(lapse, ks.sigma, ks.delta, ks.f);
+    value.frame = float4(frameResidual, normalResidual,
+                         normalSpatialResidual, qFluid / qObs);
+    bool finiteOutput = all(isfinite(value.qCovKS)) && all(isfinite(value.uConKS)) &&
+        all(isfinite(value.frequency)) && all(isfinite(value.invariants)) &&
+        all(isfinite(value.path)) && all(isfinite(value.transfer)) &&
+        all(isfinite(value.segmentEmission)) && all(isfinite(value.segmentTau)) &&
+        all(isfinite(value.segmentTransmission)) && all(isfinite(value.metric)) &&
+        all(isfinite(value.frame));
+    if (!finiteOutput) {
+        rt_covariant_probe_fail_v1(value, RTCovariantProbeStatusNonFiniteOutput,
+                                   slabCount, slabCount);
+    } else {
+        value.header.w = 1u;
+    }
+    outputs[gid] = value;
+}
+
+// Direct readback of the exact physical coefficient helper consumed by the
+// strict production lane.  It is validation-only and does not touch the app
+// texture/buffer ABI.
+constant uint RTCovariantThermalSynchProbeInputV1Version = 1u;
+constant uint RTCovariantThermalSynchProbeInputV1ByteSize = 48u;
+constant uint RTCovariantThermalSynchProbeOutputV1Version = 1u;
+constant uint RTCovariantThermalSynchProbeOutputV1ByteSize = 32u;
+
+struct RTCovariantThermalSynchProbeInputV1 {
+    uint4 header;       // version, byte size, deterministic row id, valid=1
+    float4 plasma;      // ne [cm^-3], B [G], Thetae, sin(pitch)
+    float4 spectral;    // nu_emit [Hz], reserved zeros
+};
+
+struct RTCovariantThermalSynchProbeOutputV1 {
+    // status: 0=invalid/unresolved, 1=evaluated (including exact-zero
+    // boundary), 2=coefficient-domain-excluded with exact j=alpha=0.
+    uint4 header;       // version, byte size, row id, status
+    float4 coefficients; // j_cgs, alpha_cgs, source function, reserved zero
+};
+
+kernel void rtCovariantThermalSynchrotronProbeV1(
+    device const RTCovariantThermalSynchProbeInputV1* inputs [[buffer(0)]],
+    device RTCovariantThermalSynchProbeOutputV1* outputs [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    RTCovariantThermalSynchProbeInputV1 input = inputs[gid];
+    RTCovariantThermalSynchProbeOutputV1 value;
+    value.header = uint4(RTCovariantThermalSynchProbeOutputV1Version,
+                         RTCovariantThermalSynchProbeOutputV1ByteSize,
+                         input.header.z, 0u);
+    value.coefficients = float4(0.0);
+    if (input.header.x != RTCovariantThermalSynchProbeInputV1Version ||
+        input.header.y != RTCovariantThermalSynchProbeInputV1ByteSize ||
+        input.header.w != 1u || !all(isfinite(input.plasma)) ||
+        !all(isfinite(input.spectral)) ||
+        any(input.spectral.yzw != float3(0.0))) {
+        outputs[gid] = value;
+        return;
+    }
+    float jNu = 0.0;
+    float alphaNu = 0.0;
+    uint coefficientStatus =
+        disk_grmhd_thermal_synchrotron_dexter_i_cgs_v1(
+            input.plasma.x, input.plasma.y, input.plasma.z,
+            input.plasma.w, input.spectral.x, jNu, alphaNu);
+    if (coefficientStatus ==
+            RTCovariantThermalCoefficientDomainExcludedV1) {
+        value.header.w = RTCovariantThermalCoefficientDomainExcludedV1;
+        outputs[gid] = value;
+        return;
+    }
+    if (coefficientStatus != RTCovariantThermalCoefficientEvaluatedV1) {
+        outputs[gid] = value;
+        return;
+    }
+    float source = alphaNu > 0.0 ? jNu / alphaNu : 0.0;
+    if (!isfinite(source) || source < 0.0) {
+        outputs[gid] = value;
+        return;
+    }
+    value.coefficients = float4(jNu, alphaNu, source, 0.0);
+    value.header.w = 1u;
+    outputs[gid] = value;
+}
+#endif

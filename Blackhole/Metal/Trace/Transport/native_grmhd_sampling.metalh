@@ -1,0 +1,472 @@
+constant uint GRMHDNativeSampleValid = 0u;
+constant uint GRMHDNativeSampleOutsideSupport = 1u;
+constant uint GRMHDNativeSampleInvalid = 2u;
+
+struct GRMHDNativeClosedSampleV1 {
+    uint status;
+    float rhoCode;
+    float thetae;
+    // Exact binary32 outputs of the one common explicit trilinear primitive
+    // interpolation consumed by every closure below.  Compile them only into
+    // the diagnostic probe so production register pressure and ABI are inert.
+#if defined(BH_ENABLE_GRMHD_NATIVE_RUNTIME_PROBE) && (BH_ENABLE_GRMHD_NATIVE_RUNTIME_PROBE)
+    float4 primitive0;
+    float4 primitive1;
+#endif
+    // Authoritative HARM four-vectors after interpolation in primitive
+    // space and closure in the native FMKS chart, transformed to spherical
+    // Kerr-Schild.  The renderer must contract the photon with these vectors
+    // directly; betaCyl/bCyl below are diagnostics, not a second closure.
+    float4 uKS;
+    float4 bKS;
+    float3 betaCyl;
+    float3 bCyl;
+    float bSquared;
+    float uNormResidual;
+    float uDotBResidual;
+    float bFrameResidual;
+    float2 nativeX12;
+};
+
+static inline float rt_native_fmks_theta_v1(
+    float x1,
+    float x2,
+    constant GRMHDNativeGridV1& N,
+    thread float& theta1,
+    thread float& theta2)
+{
+    float hslope = N.fmks.x;
+    float smooth = N.fmks.y;
+    float alpha = N.fmks.z;
+    float xt = N.fmks.w;
+    float y = fma(2.0, x2, -1.0);
+    float thG = M_PI * x2 + 0.5 * (1.0 - hslope) * sin(2.0 * M_PI * x2);
+    float dThG = M_PI + (1.0 - hslope) * M_PI * cos(2.0 * M_PI * x2);
+    // Host admission requires even integer alpha. abs() therefore preserves
+    // the exact real-valued polynomial and avoids implementation-defined
+    // negative-base generic pow behavior.
+    float yPower = precise::pow(abs(y / xt), alpha);
+    float thJ = N.constants.w * y * (1.0 + yPower / (alpha + 1.0))
+              + 0.5 * M_PI;
+    float dThJ = 2.0 * N.constants.w * (1.0 + yPower);
+    float blend = precise::exp(smooth * (N.gridStart.x - x1));
+    theta1 = -smooth * blend * (thJ - thG);
+    theta2 = dThG + blend * (dThJ - dThG);
+    return thG + blend * (thJ - thG);
+}
+
+static inline uint rt_native_fmks_inverse_x2_v1(
+    float x1,
+    float theta,
+    constant GRMHDNativeGridV1& N,
+    thread float& x2,
+    thread float& theta1,
+    thread float& theta2)
+{
+    float lo = N.support.z;
+    float hi = N.support.w;
+    float lo1 = 0.0, lo2 = 0.0, hi1 = 0.0, hi2 = 0.0;
+    float thetaLo = rt_native_fmks_theta_v1(x1, lo, N, lo1, lo2);
+    float thetaHi = rt_native_fmks_theta_v1(x1, hi, N, hi1, hi2);
+    if (!isfinite(thetaLo) || !isfinite(thetaHi) ||
+        !(lo2 > 0.0) || !(hi2 > 0.0)) return GRMHDNativeSampleInvalid;
+    if (theta < thetaLo || theta > thetaHi) {
+        return GRMHDNativeSampleOutsideSupport;
+    }
+#if defined(BH_GRMHD_NATIVE_MUTATE_THETA_OVER_PI) && (BH_GRMHD_NATIVE_MUTATE_THETA_OVER_PI)
+    x2 = theta / M_PI;
+#else
+    // Deterministic fixed-iteration monotonic inverse.  No polar clamp or
+    // extrapolation is allowed; the endpoint checks above own that policy.
+    for (uint iteration = 0u; iteration < 28u; ++iteration) {
+        float mid = 0.5 * (lo + hi);
+        float d1 = 0.0, d2 = 0.0;
+        float value = rt_native_fmks_theta_v1(x1, mid, N, d1, d2);
+        if (!isfinite(value) || !(d2 > 0.0)) return GRMHDNativeSampleInvalid;
+        if (value < theta) lo = mid; else hi = mid;
+    }
+    x2 = 0.5 * (lo + hi);
+#endif
+    float thetaRecovered = rt_native_fmks_theta_v1(
+        x1, x2, N, theta1, theta2
+    );
+    if (!isfinite(thetaRecovered) || !isfinite(theta1) ||
+        !isfinite(theta2) || !(theta2 > 0.0) ||
+        x2 < N.support.z || x2 > N.support.w) {
+        return GRMHDNativeSampleInvalid;
+    }
+    return GRMHDNativeSampleValid;
+}
+
+static inline float rt_native_bl_to_ks_phi_shift_v1(float r, float a) {
+    float s2 = 1.0 - a * a;
+    if (!(r > 1.0) || !(s2 > 0.0)) return NAN;
+    float root = sqrt(s2);
+    float denominator = r - 1.0;
+    if (root < 1.0e-4) return -a / denominator;
+    float x = root / denominator;
+    if (!(abs(x) < 1.0)) return NAN;
+    float atanhX = 0.5 * precise::log((1.0 + x) / (1.0 - x));
+    return -(a / root) * atanhX;
+}
+
+static inline float4 rt_covariant_ks_lower_v1(
+    RTCovariantKSMetricV1 g,
+    float4 vector)
+{
+    return float4(
+        g.gtt * vector.x + g.gtr * vector.y + g.gtphi * vector.w,
+        g.gtr * vector.x + g.grr * vector.y + g.grphi * vector.w,
+        g.gthetatheta * vector.z,
+        g.gtphi * vector.x + g.grphi * vector.y + g.gphiphi * vector.w
+    );
+}
+
+// Scientific format-2 sampling must not inherit the implementation-defined
+// fractional precision of a texture unit's linear filter.  Fetch the eight
+// source texels with nearest filtering and apply one explicit binary32 set of
+// trilinear weights to both primitive float4 products.  This also makes the
+// primitive-first ordering auditable: no derived field is interpolated and
+// vol0/vol1 cannot drift onto different coordinates or weights.
+static inline void rt_native_primitive_trilinear_v1(
+    float3 uvw,
+    uint3 dimensions,
+    texture3d<float, access::sample> diskVol0Tex,
+    texture3d<float, access::sample> diskVol1Tex,
+    thread float4& p0,
+    thread float4& p1)
+{
+    float3 dims = float3(dimensions);
+    float3 texel = uvw * dims - 0.5;
+    float3 base = floor(texel);
+    float3 fraction = texel - base;
+    constexpr sampler nativeNearest(coord::normalized,
+                                    s_address::repeat,
+                                    t_address::clamp_to_edge,
+                                    r_address::clamp_to_edge,
+                                    filter::nearest);
+    p0 = float4(0.0);
+    p1 = float4(0.0);
+    for (uint dz = 0u; dz < 2u; ++dz) {
+        float wz = dz == 0u ? 1.0 - fraction.z : fraction.z;
+        for (uint dy = 0u; dy < 2u; ++dy) {
+            float wy = dy == 0u ? 1.0 - fraction.y : fraction.y;
+            for (uint dx = 0u; dx < 2u; ++dx) {
+                float wx = dx == 0u ? 1.0 - fraction.x : fraction.x;
+                float weight = wx * wy * wz;
+                float3 coordinate = (
+                    base + float3(float(dx), float(dy), float(dz)) + 0.5
+                ) / dims;
+                p0 += weight * diskVol0Tex.sample(nativeNearest, coordinate);
+                p1 += weight * diskVol1Tex.sample(nativeNearest, coordinate);
+            }
+        }
+    }
+}
+
+static inline uint rt_covariant_native_harm_sample_v1(
+    float r,
+    float theta,
+    float phiBL,
+    constant GRMHDNativeGridV1& N,
+    texture3d<float, access::sample> diskVol0Tex,
+    texture3d<float, access::sample> diskVol1Tex,
+    thread GRMHDNativeClosedSampleV1& out)
+{
+    out.status = GRMHDNativeSampleInvalid;
+    out.rhoCode = 0.0;
+    out.thetae = 0.0;
+#if defined(BH_ENABLE_GRMHD_NATIVE_RUNTIME_PROBE) && (BH_ENABLE_GRMHD_NATIVE_RUNTIME_PROBE)
+    out.primitive0 = float4(0.0);
+    out.primitive1 = float4(0.0);
+#endif
+    out.uKS = float4(0.0);
+    out.bKS = float4(0.0);
+    out.betaCyl = float3(0.0);
+    out.bCyl = float3(0.0);
+    out.bSquared = 0.0;
+    out.uNormResidual = 0.0;
+    out.uDotBResidual = 0.0;
+    out.bFrameResidual = 0.0;
+    out.nativeX12 = float2(0.0);
+    if (!all(isfinite(float3(r, theta, phiBL))) || !(r > 0.0) ||
+        !(theta > 0.0 && theta < M_PI)) return GRMHDNativeSampleInvalid;
+
+    float x1 = precise::log(r);
+    if (!isfinite(x1)) return GRMHDNativeSampleInvalid;
+    if (x1 < N.support.x || x1 > N.support.y) {
+        out.status = GRMHDNativeSampleOutsideSupport;
+        return out.status;
+    }
+    float x2 = 0.0, theta1 = 0.0, theta2 = 0.0;
+    uint inverseStatus = rt_native_fmks_inverse_x2_v1(
+        x1, theta, N, x2, theta1, theta2
+    );
+    if (inverseStatus != GRMHDNativeSampleValid) {
+        out.status = inverseStatus;
+        return inverseStatus;
+    }
+    out.nativeX12 = float2(x1, x2);
+
+    float phiShift = rt_native_bl_to_ks_phi_shift_v1(r, N.gridStart.w);
+#if defined(BH_GRMHD_NATIVE_MUTATE_REVERSE_PHI_SHIFT) && (BH_GRMHD_NATIVE_MUTATE_REVERSE_PHI_SHIFT)
+    phiShift = -phiShift;
+#endif
+    if (!isfinite(phiShift)) return GRMHDNativeSampleInvalid;
+    float x3 = phiBL + phiShift;
+    float3 uvw = float3(
+        (x3 - N.gridStart.z) / (float(N.layout.z) * N.gridStep.z),
+        (x2 - N.gridStart.y) / (float(N.layout.y) * N.gridStep.y),
+        (x1 - N.gridStart.x) / (float(N.layout.x) * N.gridStep.x)
+    );
+#if defined(BH_GRMHD_NATIVE_MUTATE_OMIT_X3_HALF_CELL) && (BH_GRMHD_NATIVE_MUTATE_OMIT_X3_HALF_CELL)
+    uvw.x += 0.5 / float(N.layout.z);
+#endif
+#if defined(BH_GRMHD_NATIVE_MUTATE_AXIS_TRANSPOSE) && (BH_GRMHD_NATIVE_MUTATE_AXIS_TRANSPOSE)
+    uvw = uvw.zyx;
+#endif
+    if (!all(isfinite(uvw))) return GRMHDNativeSampleInvalid;
+    float4 p0 = float4(0.0), p1 = float4(0.0);
+    rt_native_primitive_trilinear_v1(
+        uvw, uint3(N.layout.z, N.layout.y, N.layout.x),
+        diskVol0Tex, diskVol1Tex, p0, p1
+    );
+#if defined(BH_GRMHD_NATIVE_MUTATE_CHANNEL_SWAP) && (BH_GRMHD_NATIVE_MUTATE_CHANNEL_SWAP)
+    float swapped = p0.w;
+    p0.w = p1.x;
+    p1.x = swapped;
+#endif
+    if (!all(isfinite(p0)) || !all(isfinite(p1))) {
+        return GRMHDNativeSampleInvalid;
+    }
+#if defined(BH_ENABLE_GRMHD_NATIVE_RUNTIME_PROBE) && (BH_ENABLE_GRMHD_NATIVE_RUNTIME_PROBE)
+    out.primitive0 = p0;
+    out.primitive1 = p1;
+#endif
+    float rho = p0.x;
+    float uu = p0.y;
+    float3 utilde = float3(p0.z, p0.w, p1.x);
+    float3 primitiveB = p1.yzw;
+    if (!(rho > 0.0) || !(uu > 0.0) ||
+        !all(isfinite(utilde)) || !all(isfinite(primitiveB))) {
+        return GRMHDNativeSampleInvalid;
+    }
+
+    RTCovariantKSMetricV1 g = rt_covariant_ks_metric_v1(
+        r, theta, N.gridStart.w
+    );
+    float g11 = r * r * g.grr + theta1 * theta1 * g.gthetatheta;
+    float g12 = theta1 * theta2 * g.gthetatheta;
+    float g13 = r * g.grphi;
+    float g22 = theta2 * theta2 * g.gthetatheta;
+    float g33 = g.gphiphi;
+    float qsq = g11 * utilde.x * utilde.x
+               + 2.0 * g12 * utilde.x * utilde.y
+               + 2.0 * g13 * utilde.x * utilde.z
+               + g22 * utilde.y * utilde.y
+               + g33 * utilde.z * utilde.z;
+    float lapse = rsqrt(1.0 + g.f);
+    if (!isfinite(qsq) || qsq < 0.0 || !isfinite(lapse) || !(lapse > 0.0)) {
+        return GRMHDNativeSampleInvalid;
+    }
+    float gamma = sqrt(1.0 + qsq);
+    // Analytic native inverse g^{0i} from the exact FMKS<-spherical-KS
+    // Jacobian.  No matrix inversion or Euclidean velocity proxy is used.
+    float3 g0iNative = float3(
+        g.f / r,
+        -g.f * theta1 / (r * theta2),
+        0.0
+    );
+    float4 uNative;
+    uNative.x = gamma / lapse;
+    uNative.yzw = utilde - gamma * lapse * g0iNative;
+    float3 uNativeCovSpatial = float3(
+        r * g.gtr * uNative.x + g11 * uNative.y +
+            g12 * uNative.z + g13 * uNative.w,
+        g12 * uNative.y + g22 * uNative.z,
+        g.gtphi * uNative.x + g13 * uNative.y + g33 * uNative.w
+    );
+    float4 bNative;
+    bNative.x = dot(primitiveB, uNativeCovSpatial);
+    bNative.yzw = (primitiveB + bNative.x * uNative.yzw) / uNative.x;
+    if (!all(isfinite(uNative)) || !(uNative.x > 0.0) ||
+        !all(isfinite(bNative))) return GRMHDNativeSampleInvalid;
+
+    float4 uKS = float4(
+        uNative.x,
+        r * uNative.y,
+        theta1 * uNative.y + theta2 * uNative.z,
+        uNative.w
+    );
+    float4 bKS = float4(
+        bNative.x,
+        r * bNative.y,
+        theta1 * bNative.y + theta2 * bNative.z,
+        bNative.w
+    );
+    float4 uCovKS = rt_covariant_ks_lower_v1(g, uKS);
+    float4 bCovKS = rt_covariant_ks_lower_v1(g, bKS);
+    float uNorm = dot(uCovKS, uKS);
+    float uDotB = dot(uCovKS, bKS);
+    float bSquared = dot(bCovKS, bKS);
+    if (!isfinite(uNorm) || !isfinite(uDotB) || !isfinite(bSquared) ||
+        bSquared < 0.0) return GRMHDNativeSampleInvalid;
+
+    float phiNorm2 = g.gphiphi - g.grphi * g.grphi / g.grr;
+    if (!(g.grr > 0.0) || !(g.gthetatheta > 0.0) || !(phiNorm2 > 0.0)) {
+        return GRMHDNativeSampleInvalid;
+    }
+    float4 eR = float4(0.0, rsqrt(g.grr), 0.0, 0.0);
+    float4 eTheta = float4(0.0, 0.0, rsqrt(g.gthetatheta), 0.0);
+    float phiNorm = sqrt(phiNorm2);
+    float4 ePhi = float4(
+        0.0, -(g.grphi / g.grr) / phiNorm, 0.0, 1.0 / phiNorm
+    );
+    float3 uHat = float3(
+        dot(uCovKS, eR), dot(uCovKS, eTheta), dot(uCovKS, ePhi)
+    );
+    float3 beta = uHat / gamma;
+    float beta2 = dot(beta, beta);
+    if (!all(isfinite(beta)) || !isfinite(beta2) || beta2 < 0.0 || beta2 >= 1.0) {
+        return GRMHDNativeSampleInvalid;
+    }
+    float3 bEuler = float3(
+        dot(bCovKS, eR), dot(bCovKS, eTheta), dot(bCovKS, ePhi)
+    );
+    float bTimeHat = lapse * bKS.x;
+    float boostCoefficient = gamma * gamma / (gamma + 1.0) * dot(beta, bEuler)
+                           - gamma * bTimeHat;
+    float3 bComoving = bEuler + boostCoefficient * beta;
+    float bFrameSquared = dot(bComoving, bComoving);
+    float s = sin(theta);
+    float c = cos(theta);
+    out.betaCyl = float3(
+        s * beta.x + c * beta.y,
+        beta.z,
+        c * beta.x - s * beta.y
+    );
+    out.bCyl = float3(
+        s * bComoving.x + c * bComoving.y,
+        bComoving.z,
+        c * bComoving.x - s * bComoving.y
+    );
+    out.uNormResidual = abs(uNorm + 1.0);
+    out.uDotBResidual = abs(uDotB);
+    out.bFrameResidual = abs(bFrameSquared - bSquared) /
+        max(max(abs(bFrameSquared), abs(bSquared)), 1.0);
+    if (!all(isfinite(out.betaCyl)) || !all(isfinite(out.bCyl)) ||
+        !isfinite(out.uNormResidual) || !isfinite(out.uDotBResidual) ||
+        !isfinite(out.bFrameResidual) || out.uNormResidual > 3.0e-4 ||
+        out.uDotBResidual > 3.0e-4 || out.bFrameResidual > 3.0e-4) {
+        return GRMHDNativeSampleInvalid;
+    }
+
+    float pGas = (N.closure.x - 1.0) * uu;
+    float pMagScaled = N.closure.w * 0.5 * bSquared;
+    float pressureScale = max(pGas, pMagScaled);
+    if (!(pGas >= 0.0) || !(pMagScaled >= 0.0) ||
+        !(pressureScale > 0.0) || !isfinite(pressureScale)) {
+        return GRMHDNativeSampleInvalid;
+    }
+    float p = pGas / pressureScale;
+    float b = pMagScaled / pressureScale;
+    float denominator = p * p + b * b;
+    float weight = (p * p) / denominator;
+    float ratio = mix(N.closure.y, N.closure.z, weight);
+    float ge = N.constants.x - 1.0;
+    float gi = N.constants.y - 1.0;
+    float thetae = N.constants.z * ge * gi /
+        (gi + ge * ratio) * (uu / rho);
+    if (!(thetae > 0.0) || !isfinite(thetae)) {
+        return GRMHDNativeSampleInvalid;
+    }
+    out.rhoCode = rho;
+    out.thetae = thetae;
+    out.uKS = uKS;
+    out.bKS = bKS;
+    out.bSquared = bSquared;
+    out.status = GRMHDNativeSampleValid;
+    return out.status;
+}
+
+// Bind a valid canonical photon to the exact post-interpolation HARM fluid
+// four-vector.  rt_covariant_local_state_v1 still owns the BL->KS covector,
+// metric, null, and tetrad checks, but its beta reconstruction is only a
+// redundant consistency witness for format 2.  Redshift, emitted frequency,
+// and comoving path length are all recomputed from q_mu u^mu here.
+static inline bool rt_covariant_bind_native_four_velocity_v1(
+    thread RTCovariantLocalStateV1& local,
+    thread const GRMHDNativeClosedSampleV1& nativeSample,
+    float qObs,
+    float nuObs)
+{
+    if (local.status != RTCovariantProbeStatusValid ||
+        nativeSample.status != GRMHDNativeSampleValid ||
+        !all(isfinite(nativeSample.uKS)) || !(nativeSample.uKS.x > 0.0) ||
+        !(qObs > 0.0) || !(nuObs > 0.0) ||
+        !isfinite(qObs) || !isfinite(nuObs)) return false;
+
+    float4 uDifference = abs(local.uConKS - nativeSample.uKS);
+    float4 uScale = max(
+        max(abs(local.uConKS), abs(nativeSample.uKS)),
+        float4(1.0)
+    );
+    float uRoundTripResidual = max(
+        max(uDifference.x / uScale.x, uDifference.y / uScale.y),
+        max(uDifference.z / uScale.z, uDifference.w / uScale.w)
+    );
+    float uNormResidual = abs(
+        rt_covariant_ks_dot_v1(
+            local.metric, nativeSample.uKS, nativeSample.uKS
+        ) + 1.0
+    );
+    if (!isfinite(uRoundTripResidual) || uRoundTripResidual > 5.0e-5 ||
+        !isfinite(uNormResidual) || uNormResidual > 3.0e-4) return false;
+
+    float qFluid = dot(local.qCovKS, nativeSample.uKS);
+    float g = qObs / qFluid;
+    float nuEmit = nuObs * qFluid / qObs;
+    if (!(qFluid > 0.0) || !(g > 0.0) || !(nuEmit > 0.0) ||
+        !isfinite(qFluid) || !isfinite(g) || !isfinite(nuEmit)) {
+        return false;
+    }
+    local.uConKS = nativeSample.uKS;
+    local.uNormResidual = uNormResidual;
+    local.qFluid = qFluid;
+    local.g = g;
+    local.nuEmit = nuEmit;
+    return true;
+}
+
+// Invariant comoving pitch angle for the native HARM representation.  Since
+// b.u=0 and q is null, |q_mu b^mu|/(q_mu u^mu sqrt(b_mu b^mu)) is exactly the
+// cosine in the fluid rest frame.  This avoids re-boosting bCyl and therefore
+// keeps coefficients and sigma on the same authoritative magnetic field.
+static inline bool rt_covariant_native_invariant_pitch_v1(
+    thread const RTCovariantLocalStateV1& local,
+    thread const GRMHDNativeClosedSampleV1& nativeSample,
+    thread float& sinPitch,
+    thread float& bCodeMagnitude)
+{
+    sinPitch = 0.0;
+    bCodeMagnitude = 0.0;
+    if (local.status != RTCovariantProbeStatusValid ||
+        nativeSample.status != GRMHDNativeSampleValid ||
+        !all(isfinite(nativeSample.bKS)) ||
+        !(nativeSample.bSquared >= 0.0) ||
+        !isfinite(nativeSample.bSquared) || !(local.qFluid > 0.0)) {
+        return false;
+    }
+    bCodeMagnitude = sqrt(nativeSample.bSquared);
+    if (!isfinite(bCodeMagnitude)) return false;
+    if (bCodeMagnitude == 0.0) return true;
+
+    float cosPitch = abs(dot(local.qCovKS, nativeSample.bKS)) /
+        (local.qFluid * bCodeMagnitude);
+    if (!isfinite(cosPitch) || cosPitch > 1.0 + 2.0e-4) return false;
+    // Only the explicitly admitted binary32 roundoff interval is projected
+    // back onto the mathematical domain.
+    cosPitch = min(cosPitch, 1.0);
+    sinPitch = sqrt(max(1.0 - cosPitch * cosPitch, 0.0));
+    return isfinite(sinPitch);
+}

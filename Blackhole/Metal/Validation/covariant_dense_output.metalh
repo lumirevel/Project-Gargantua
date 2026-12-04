@@ -1,0 +1,552 @@
+#if defined(BH_ENABLE_RT_COVARIANT_DENSE_OUTPUT_PROBE) && (BH_ENABLE_RT_COVARIANT_DENSE_OUTPUT_PROBE)
+// Validation-only RT-COV-1b dense-output ABI.  The kernel generates the
+// accepted DP5 endpoint itself, calls the exact production Hermite helper,
+// and compares that state with a direct fractional DP5 integration.  It has
+// no application buffer or pipeline ABI exposure.
+constant uint RTCovariantDenseProbeInputV1Version = 1u;
+constant uint RTCovariantDenseProbeInputV1ByteSize = 96u;
+constant uint RTCovariantDenseProbeOutputV1Version = 1u;
+constant uint RTCovariantDenseProbeOutputV1ByteSize = 224u;
+
+struct RTCovariantDenseProbeInputV1 {
+    uint4 header;       // version, byte size, deterministic row id, valid=1
+    float4 position0;   // t0, r0, theta0, raw/unwrapped phi0
+    float4 momentum0;   // pr0, ptheta0, spin a, accepted hGeom
+    float4 ray;         // qT, qPhi, qObs, nuObs [Hz]
+    float4 beta;        // beta_R, beta_phi, beta_z, null tolerance
+    float4 sample;      // fractional affine f, reserved zeros
+};
+
+struct RTCovariantDenseProbeOutputV1 {
+    uint4 header;       // version, byte size, row id, valid=1/failure=0
+    uint4 status;       // reason, Hermite local, direct local, linear local
+    float4 endpoint;    // full-step error, raw endpoint null, hGeom, f
+    float4 hermiteX;    // t, r, theta, raw/unwrapped phi
+    float4 hermitePNull;// pr, ptheta, BL null residual, KS null residual
+    float4 directX;
+    float4 directPNull;
+    float4 linearX;
+    float4 linearPNull;
+    float4 hermiteLocal;// qFluid, g, nuEmit, beta^2
+    float4 directLocal;
+    float4 linearLocal;
+    float4 stateError;  // |dr|, |dtheta|, wrapped |dphi|, |dpr|
+    float4 localError;  // |dptheta|, |dqFluid|, |dg|, relative |dnuEmit|
+};
+
+static inline float rt_covariant_wrapped_angle_error_v1(float a,
+                                                         float b) {
+    return abs(atan2(sin(a - b), cos(a - b)));
+}
+
+static inline KerrState rt_covariant_linear_state_v1(
+    thread const KerrState& state0,
+    thread const KerrState& state1,
+    float f)
+{
+    KerrState out;
+    out.t = mix(state0.t, state1.t, f);
+    out.r = mix(state0.r, state1.r, f);
+    out.theta = mix(state0.theta, state1.theta, f);
+    out.phi = mix(state0.phi, state1.phi, f);
+    out.pr = mix(state0.pr, state1.pr, f);
+    out.ptheta = mix(state0.ptheta, state1.ptheta, f);
+    return out;
+}
+
+kernel void rtCovariantKerrDenseOutputProbeV1(
+    device const RTCovariantDenseProbeInputV1* inputs [[buffer(0)]],
+    device RTCovariantDenseProbeOutputV1* outputs [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    RTCovariantDenseProbeInputV1 input = inputs[gid];
+    RTCovariantDenseProbeOutputV1 value;
+    value.header = uint4(RTCovariantDenseProbeOutputV1Version,
+                         RTCovariantDenseProbeOutputV1ByteSize,
+                         input.header.z, 0u);
+    value.status = uint4(1u, 0u, 0u, 0u);
+    value.endpoint = float4(0.0);
+    value.hermiteX = float4(0.0);
+    value.hermitePNull = float4(0.0);
+    value.directX = float4(0.0);
+    value.directPNull = float4(0.0);
+    value.linearX = float4(0.0);
+    value.linearPNull = float4(0.0);
+    value.hermiteLocal = float4(0.0);
+    value.directLocal = float4(0.0);
+    value.linearLocal = float4(0.0);
+    value.stateError = float4(0.0);
+    value.localError = float4(0.0);
+
+    if (input.header.x != RTCovariantDenseProbeInputV1Version ||
+        input.header.y != RTCovariantDenseProbeInputV1ByteSize ||
+        input.header.w != 1u || !all(isfinite(input.position0)) ||
+        !all(isfinite(input.momentum0)) || !all(isfinite(input.ray)) ||
+        !all(isfinite(input.beta)) || !all(isfinite(input.sample)) ||
+        any(input.sample.yzw != float3(0.0))) {
+        outputs[gid] = value;
+        return;
+    }
+
+    KerrState state0 = {
+        input.position0.x, input.position0.y, input.position0.z,
+        input.position0.w, input.momentum0.x, input.momentum0.y
+    };
+    float a = input.momentum0.z;
+    float hGeom = input.momentum0.w;
+    float f = input.sample.x;
+    KerrRayConstants rayConstants = {
+        input.ray.x, input.ray.y, input.ray.z, 1.0
+    };
+    if (!trace_kerr_state_finite(state0) || !(abs(a) < 1.0) ||
+        !(hGeom > 0.0) || !(f > 0.0 && f < 1.0) ||
+        !(rayConstants.qObs > 0.0) || !(input.ray.w > 0.0) ||
+        !(input.beta.w > 0.0 && input.beta.w <= 1.0e-3)) {
+        value.status.x = 2u;
+        outputs[gid] = value;
+        return;
+    }
+
+    KerrState state1;
+    float endpointError = 0.0;
+    float endpointRawNull = 0.0;
+    kerr_dp45_trial(state0, hGeom, a, rayConstants, state1,
+                    endpointError, endpointRawNull);
+    KerrState direct;
+    float directError = 0.0;
+    float directRawNull = 0.0;
+    kerr_dp45_trial(state0, f * hGeom, a, rayConstants, direct,
+                    directError, directRawNull);
+    KerrDeriv deriv0;
+    KerrDeriv deriv1;
+    float endpointRawNull0 = 0.0;
+    float endpointRawNull1 = 0.0;
+    kerr_rhs_hamiltonian(state0, a, rayConstants, deriv0, endpointRawNull0);
+    kerr_rhs_hamiltonian(state1, a, rayConstants, deriv1, endpointRawNull1);
+    KerrState hermite;
+    bool denseValid = rt_covariant_kerr_hermite_state_v1(
+        state0, state1, deriv0, deriv1, hGeom, f, hermite
+    );
+    KerrState linear = rt_covariant_linear_state_v1(state0, state1, f);
+    if (!denseValid || !trace_kerr_state_finite(state1) ||
+        !trace_kerr_state_finite(direct) || !trace_kerr_state_finite(linear) ||
+        !isfinite(endpointError) || !isfinite(endpointRawNull) ||
+        !isfinite(directError) || !isfinite(directRawNull) ||
+        !isfinite(endpointRawNull0) || !isfinite(endpointRawNull1)) {
+        value.status.x = 3u;
+        outputs[gid] = value;
+        return;
+    }
+
+    float3 betaCyl = input.beta.xyz;
+    float4 qHermite = float4(rayConstants.qT, hermite.pr,
+                             hermite.ptheta, rayConstants.qPhi);
+    float4 qDirect = float4(rayConstants.qT, direct.pr,
+                            direct.ptheta, rayConstants.qPhi);
+    float4 qLinear = float4(rayConstants.qT, linear.pr,
+                            linear.ptheta, rayConstants.qPhi);
+    RTCovariantLocalStateV1 hLocal;
+    RTCovariantLocalStateV1 dLocal;
+    RTCovariantLocalStateV1 lLocal;
+    bool hValid = rt_covariant_local_state_v1(
+        hermite.r, hermite.theta, a, qHermite, betaCyl,
+        rayConstants.qObs, input.ray.w, input.beta.w, hLocal
+    );
+    bool dValid = rt_covariant_local_state_v1(
+        direct.r, direct.theta, a, qDirect, betaCyl,
+        rayConstants.qObs, input.ray.w, input.beta.w, dLocal
+    );
+    bool lValid = rt_covariant_local_state_v1(
+        linear.r, linear.theta, a, qLinear, betaCyl,
+        rayConstants.qObs, input.ray.w, input.beta.w, lLocal
+    );
+    value.status = uint4(0u, hLocal.status, dLocal.status, lLocal.status);
+    value.endpoint = float4(endpointError, endpointRawNull, hGeom, f);
+    value.hermiteX = float4(hermite.t, hermite.r, hermite.theta,
+                            hermite.phi);
+    value.hermitePNull = float4(hermite.pr, hermite.ptheta,
+                                hLocal.scaledQNullBL,
+                                hLocal.scaledQNullKS);
+    value.directX = float4(direct.t, direct.r, direct.theta, direct.phi);
+    value.directPNull = float4(direct.pr, direct.ptheta,
+                               dLocal.scaledQNullBL,
+                               dLocal.scaledQNullKS);
+    value.linearX = float4(linear.t, linear.r, linear.theta, linear.phi);
+    value.linearPNull = float4(linear.pr, linear.ptheta,
+                               lLocal.scaledQNullBL,
+                               lLocal.scaledQNullKS);
+    if (hValid) {
+        value.hermiteLocal = float4(hLocal.qFluid, hLocal.g,
+                                    hLocal.nuEmit, hLocal.beta2);
+    }
+    if (dValid) {
+        value.directLocal = float4(dLocal.qFluid, dLocal.g,
+                                   dLocal.nuEmit, dLocal.beta2);
+    }
+    if (lValid) {
+        value.linearLocal = float4(lLocal.qFluid, lLocal.g,
+                                   lLocal.nuEmit, lLocal.beta2);
+    }
+    value.stateError = float4(
+        abs(hermite.r - direct.r),
+        abs(hermite.theta - direct.theta),
+        rt_covariant_wrapped_angle_error_v1(hermite.phi, direct.phi),
+        abs(hermite.pr - direct.pr)
+    );
+    value.localError = float4(
+        abs(hermite.ptheta - direct.ptheta),
+        hValid && dValid ? abs(hLocal.qFluid - dLocal.qFluid) : INFINITY,
+        hValid && dValid ? abs(hLocal.g - dLocal.g) : INFINITY,
+        hValid && dValid
+            ? abs(hLocal.nuEmit - dLocal.nuEmit) /
+                max(abs(dLocal.nuEmit), 1.0e-30)
+            : INFINITY
+    );
+    bool finite = all(isfinite(value.endpoint)) &&
+        all(isfinite(value.hermiteX)) && all(isfinite(value.hermitePNull)) &&
+        all(isfinite(value.directX)) && all(isfinite(value.directPNull)) &&
+        all(isfinite(value.linearX)) && all(isfinite(value.linearPNull)) &&
+        all(isfinite(value.hermiteLocal)) && all(isfinite(value.directLocal)) &&
+        all(isfinite(value.linearLocal)) && all(isfinite(value.stateError)) &&
+        all(isfinite(value.localError));
+    if (!hValid || !dValid || !finite) {
+        value.status.x = 4u;
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w = 1u;
+    outputs[gid] = value;
+}
+
+// Validation-only ABI for the exact strict production selector.  The input
+// layout is V1-compatible: sample.y carries the embedded tolerance and
+// sample.zw optionally carry {launch Carter Q, exact-launch-Q marker=1}.
+// Captured production witnesses must use the marker; ordinary synthetic rows
+// retain the historical local-state fallback.  No PackedParams, CollisionInfo,
+// application buffer, or production pipeline ABI is changed.
+constant uint RTCovariantDenseSelectorProbeOutputV1Version = 1u;
+constant uint RTCovariantDenseSelectorProbeOutputV1ByteSize = 144u;
+
+struct RTCovariantDenseSelectorProbeOutputV1 {
+    uint4 header;       // version, byte size, row id, input accepted
+    uint4 selection;    // failure, method, helper marker, selector valid
+    uint4 replay;       // replay valid, selected local, replay local, bit equal
+    float4 endpoint;    // full error, raw null, hGeom, f
+    float4 methodNull;  // Hermite BL/KS, direct BL/KS
+    float4 selectedPNull; // pr, ptheta, BL null, KS null
+    float4 replayPNull;
+    float4 diagnostics0; // direct error/raw null, correction, invariant allowance
+    float4 diagnostics1; // Q drift, R drift, correction allowance, sign floor
+};
+
+static inline bool rt_covariant_kerr_state_bit_equal_v1(
+    thread const KerrState& a,
+    thread const KerrState& b)
+{
+    return as_type<uint>(a.t) == as_type<uint>(b.t) &&
+           as_type<uint>(a.r) == as_type<uint>(b.r) &&
+           as_type<uint>(a.theta) == as_type<uint>(b.theta) &&
+           as_type<uint>(a.phi) == as_type<uint>(b.phi) &&
+           as_type<uint>(a.pr) == as_type<uint>(b.pr) &&
+           as_type<uint>(a.ptheta) == as_type<uint>(b.ptheta);
+}
+
+kernel void rtCovariantKerrDenseSelectorProbeV1(
+    device const RTCovariantDenseProbeInputV1* inputs [[buffer(0)]],
+    device RTCovariantDenseSelectorProbeOutputV1* outputs [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    RTCovariantDenseProbeInputV1 input = inputs[gid];
+    RTCovariantDenseSelectorProbeOutputV1 value;
+    value.header = uint4(
+        RTCovariantDenseSelectorProbeOutputV1Version,
+        RTCovariantDenseSelectorProbeOutputV1ByteSize,
+        input.header.z, 0u
+    );
+    value.selection = uint4(
+        RTCovariantSegmentFailureInput,
+        RTCovariantDenseMethodHermite, 0u, 0u
+    );
+    value.replay = uint4(0u);
+    value.endpoint = float4(0.0);
+    value.methodNull = float4(INFINITY);
+    value.selectedPNull = float4(INFINITY);
+    value.replayPNull = float4(INFINITY);
+    value.diagnostics0 = float4(0.0);
+    value.diagnostics1 = float4(0.0);
+
+    float embeddedTolerance = input.sample.y;
+    if (input.header.x != RTCovariantDenseProbeInputV1Version ||
+        input.header.y != RTCovariantDenseProbeInputV1ByteSize ||
+        input.header.w != 1u || !all(isfinite(input.position0)) ||
+        !all(isfinite(input.momentum0)) || !all(isfinite(input.ray)) ||
+        !all(isfinite(input.beta)) || !all(isfinite(input.sample)) ||
+        !((input.sample.w == 0.0 && input.sample.z == 0.0) ||
+          (input.sample.w == 1.0 && isfinite(input.sample.z))) ||
+        !(embeddedTolerance > 0.0) ||
+        !isfinite(embeddedTolerance)) {
+        outputs[gid] = value;
+        return;
+    }
+
+    KerrState state0 = {
+        input.position0.x, input.position0.y, input.position0.z,
+        input.position0.w, input.momentum0.x, input.momentum0.y
+    };
+    float a = input.momentum0.z;
+    float hGeom = input.momentum0.w;
+    float f = input.sample.x;
+    KerrRayConstants rayConstants = {
+        input.ray.x, input.ray.y, input.ray.z, 1.0
+    };
+    if (!trace_kerr_state_finite(state0) || !(abs(a) < 1.0) ||
+        !(hGeom > 0.0) || !(f > 0.0 && f < 1.0) ||
+        !(rayConstants.qObs > 0.0) || !(input.ray.w > 0.0) ||
+        !(input.beta.w > 0.0 && input.beta.w <= 1.0e-3)) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w = 1u;
+
+    KerrState state1;
+    float endpointError = 0.0;
+    float endpointRawNull = 0.0;
+    kerr_dp45_trial(
+        state0, hGeom, a, rayConstants,
+        state1, endpointError, endpointRawNull
+    );
+    KerrDeriv deriv0;
+    KerrDeriv deriv1;
+    float endpointRawNull0 = 0.0;
+    float endpointRawNull1 = 0.0;
+    kerr_rhs_hamiltonian(
+        state0, a, rayConstants, deriv0, endpointRawNull0
+    );
+    kerr_rhs_hamiltonian(
+        state1, a, rayConstants, deriv1, endpointRawNull1
+    );
+    if (!trace_kerr_state_finite(state1) ||
+        !isfinite(endpointError) || !isfinite(endpointRawNull) ||
+        !isfinite(endpointRawNull0) || !isfinite(endpointRawNull1)) {
+        value.selection.x = RTCovariantSegmentFailureEndpointRHS;
+        outputs[gid] = value;
+        return;
+    }
+
+    float launchQ = input.sample.w == 1.0
+        ? input.sample.z
+        : trace_kerr_carter_q(state0, a, rayConstants);
+    KerrState selected;
+    uint selectedMethod = RTCovariantDenseMethodHermite;
+    uint selectionFailure = RTCovariantSegmentFailureNone;
+    float4 selectionDetails = float4(0.0);
+    RTCovariantDenseCandidateDiagnosticsV1 diagnostics;
+    uint executionMarker = 0u;
+    bool selectionValid = rt_covariant_kerr_select_dense_state_v1(
+        state0, state1, deriv0, deriv1, hGeom, f, a,
+        rayConstants, launchQ, embeddedTolerance, input.beta.w,
+        input.ray.w, selected, selectedMethod, selectionFailure,
+        selectionDetails, diagnostics, executionMarker
+    );
+    value.selection = uint4(
+        selectionFailure, selectedMethod, executionMarker,
+        selectionValid ? 1u : 0u
+    );
+    value.endpoint = float4(endpointError, endpointRawNull, hGeom, f);
+    value.diagnostics0 = float4(
+        diagnostics.directEmbeddedError, diagnostics.directRawNull,
+        diagnostics.separatedCorrection,
+        diagnostics.invariantRelativeAllowance
+    );
+    value.diagnostics1 = float4(
+        diagnostics.qInvariantRelativeDrift,
+        diagnostics.radialPotentialRelativeDrift,
+        diagnostics.correctionRelativeAllowance,
+        diagnostics.turningSignRelativeFloor
+    );
+
+    KerrState hermite;
+    KerrState direct;
+    RTCovariantDenseCandidateDiagnosticsV1 methodDiagnostics;
+    bool hermiteStateValid = rt_covariant_kerr_dense_candidate_v1(
+        state0, state1, deriv0, deriv1, hGeom, f, a,
+        rayConstants, launchQ, RTCovariantDenseMethodHermite,
+        embeddedTolerance, hermite, methodDiagnostics
+    );
+    RTCovariantLocalStateV1 hermiteLocal;
+    bool hermiteLocalValid = false;
+    if (hermiteStateValid) {
+        float4 qHermite = float4(
+            rayConstants.qT, hermite.pr, hermite.ptheta,
+            rayConstants.qPhi
+        );
+        hermiteLocalValid = rt_covariant_local_state_v1(
+            hermite.r, hermite.theta, a, qHermite, float3(0.0),
+            rayConstants.qObs, input.ray.w, input.beta.w, hermiteLocal
+        );
+        RTCovariantKSMetricV1 hermiteMetric =
+            rt_covariant_ks_metric_v1(hermite.r, hermite.theta, a);
+        float4 hermiteQKS;
+        float hermiteNullBL = INFINITY;
+        float hermiteNullKS = INFINITY;
+        bool hermiteNullFinite = rt_covariant_null_residuals_v1(
+            hermite.r, hermite.theta, a, qHermite, hermiteMetric,
+            hermiteQKS, hermiteNullBL, hermiteNullKS
+        );
+        value.methodNull.xy = hermiteNullFinite
+            ? float2(hermiteNullBL, hermiteNullKS)
+            : float2(INFINITY);
+    }
+    bool directStateValid = rt_covariant_kerr_dense_candidate_v1(
+        state0, state1, deriv0, deriv1, hGeom, f, a,
+        rayConstants, launchQ, RTCovariantDenseMethodFractionalDP5,
+        embeddedTolerance, direct, methodDiagnostics
+    );
+    RTCovariantLocalStateV1 directLocal;
+    bool directLocalValid = false;
+    if (directStateValid) {
+        float4 qDirect = float4(
+            rayConstants.qT, direct.pr, direct.ptheta, rayConstants.qPhi
+        );
+        directLocalValid = rt_covariant_local_state_v1(
+            direct.r, direct.theta, a, qDirect, float3(0.0),
+            rayConstants.qObs, input.ray.w, input.beta.w, directLocal
+        );
+        RTCovariantKSMetricV1 directMetric =
+            rt_covariant_ks_metric_v1(direct.r, direct.theta, a);
+        float4 directQKS;
+        float directNullBL = INFINITY;
+        float directNullKS = INFINITY;
+        bool directNullFinite = rt_covariant_null_residuals_v1(
+            direct.r, direct.theta, a, qDirect, directMetric,
+            directQKS, directNullBL, directNullKS
+        );
+        value.methodNull.zw = directNullFinite
+            ? float2(directNullBL, directNullKS)
+            : float2(INFINITY);
+    }
+
+#if defined(BH_ENABLE_RT_COVARIANT_DENSE_CARTER_DIAGNOSTIC) && \
+    (BH_ENABLE_RT_COVARIANT_DENSE_CARTER_DIAGNOSTIC)
+    // Validation-only replay for an unresolved strict selector row.  The
+    // production selector above has already attempted the same method under
+    // its normal gates; this block only exposes the candidate diagnostics and
+    // can neither change selection nor make an invalid row committable.
+    if (!selectionValid) {
+        KerrState carterState;
+        RTCovariantDenseCandidateDiagnosticsV1 carterDiagnostics;
+        bool carterStateValid = rt_covariant_kerr_dense_candidate_v1(
+            state0, state1, deriv0, deriv1, hGeom, f, a,
+            rayConstants, launchQ, RTCovariantDenseMethodCarterSeparated,
+            embeddedTolerance, carterState, carterDiagnostics
+        );
+        bool carterLocalValid = false;
+        RTCovariantLocalStateV1 carterLocal;
+        float carterNullBL = INFINITY;
+        float carterNullKS = INFINITY;
+        if (carterStateValid) {
+            float4 qCarter = float4(
+                rayConstants.qT, carterState.pr, carterState.ptheta,
+                rayConstants.qPhi
+            );
+            carterLocalValid = rt_covariant_local_state_v1(
+                carterState.r, carterState.theta, a, qCarter,
+                float3(0.0), rayConstants.qObs, input.ray.w,
+                input.beta.w, carterLocal
+            );
+            RTCovariantKSMetricV1 carterMetric =
+                rt_covariant_ks_metric_v1(
+                    carterState.r, carterState.theta, a
+                );
+            float4 carterQKS;
+            bool carterNullFinite = rt_covariant_null_residuals_v1(
+                carterState.r, carterState.theta, a, qCarter,
+                carterMetric, carterQKS, carterNullBL, carterNullKS
+            );
+            if (!carterNullFinite) {
+                carterNullBL = INFINITY;
+                carterNullKS = INFINITY;
+            }
+            value.selectedPNull = float4(
+                carterState.pr, carterState.ptheta,
+                carterNullBL, carterNullKS
+            );
+        }
+        value.replay = uint4(
+            carterStateValid ? 1u : 0u,
+            carterLocalValid ? carterLocal.status : 0xffffffffu,
+            RTCovariantDenseMethodCarterSeparated,
+            carterLocalValid ? 1u : 0u
+        );
+        value.diagnostics0 = float4(
+            carterDiagnostics.directEmbeddedError,
+            carterDiagnostics.directRawNull,
+            carterDiagnostics.separatedCorrection,
+            carterDiagnostics.invariantRelativeAllowance
+        );
+        value.diagnostics1 = float4(
+            carterDiagnostics.qInvariantRelativeDrift,
+            carterDiagnostics.radialPotentialRelativeDrift,
+            carterDiagnostics.correctionRelativeAllowance,
+            carterDiagnostics.turningSignRelativeFloor
+        );
+    }
+#endif
+
+    if (!selectionValid) {
+        outputs[gid] = value;
+        return;
+    }
+    float4 qSelected = float4(
+        rayConstants.qT, selected.pr, selected.ptheta, rayConstants.qPhi
+    );
+    RTCovariantLocalStateV1 selectedLocal;
+    bool selectedLocalValid = rt_covariant_local_state_v1(
+        selected.r, selected.theta, a, qSelected, float3(0.0),
+        rayConstants.qObs, input.ray.w, input.beta.w, selectedLocal
+    );
+    value.selectedPNull = float4(
+        selected.pr, selected.ptheta,
+        selectedLocal.scaledQNullBL, selectedLocal.scaledQNullKS
+    );
+
+    KerrState replayState;
+    RTCovariantDenseCandidateDiagnosticsV1 replayDiagnostics;
+    bool replayCandidateValid = rt_covariant_kerr_dense_candidate_v1(
+        state0, state1, deriv0, deriv1, hGeom, f, a,
+        rayConstants, launchQ, selectedMethod, embeddedTolerance,
+        replayState, replayDiagnostics
+    );
+    RTCovariantLocalStateV1 replayLocal;
+    bool replayLocalValid = false;
+    if (replayCandidateValid) {
+        float4 qReplay = float4(
+            rayConstants.qT, replayState.pr, replayState.ptheta,
+            rayConstants.qPhi
+        );
+        replayLocalValid = rt_covariant_local_state_v1(
+            replayState.r, replayState.theta, a, qReplay, float3(0.0),
+            rayConstants.qObs, input.ray.w, input.beta.w,
+            replayLocal
+        );
+        value.replayPNull = float4(
+            replayState.pr, replayState.ptheta,
+            replayLocal.scaledQNullBL, replayLocal.scaledQNullKS
+        );
+    }
+    bool bitEqual = replayCandidateValid &&
+        rt_covariant_kerr_state_bit_equal_v1(selected, replayState);
+    value.replay = uint4(
+        replayCandidateValid ? 1u : 0u,
+        selectedLocal.status,
+        replayCandidateValid ? replayLocal.status : 0xffffffffu,
+        bitEqual ? 1u : 0u
+    );
+    if (!selectedLocalValid || !replayLocalValid ||
+        !hermiteStateValid || !directStateValid) {
+        // Telemetry flags above retain which branch failed.  Selection itself
+        // remains the authoritative strict result.
+    }
+    outputs[gid] = value;
+}
+#endif

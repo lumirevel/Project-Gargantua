@@ -20,6 +20,8 @@ explicitly unvalidated.
 
 from __future__ import annotations
 
+from metal_trace_source import trace_source_files
+
 import argparse
 import hashlib
 import json
@@ -1597,7 +1599,7 @@ def main() -> None:
     production_sources = [
         ROOT / "Blackhole" / "Sources" / "Params" / "ParamsBuilder.swift",
         ROOT / "Blackhole" / "Metal" / "gr_math.metal",
-        ROOT / "Blackhole" / "Metal" / "volume_rt.metal",
+        *trace_source_files(ROOT / "Blackhole/Metal/volume_rt.metal"),
     ]
     production_manifest = {
         "binary": str(binary),

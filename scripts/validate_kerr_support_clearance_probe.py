@@ -14,6 +14,8 @@ history, or a horizon-regular non-zero-spin integration.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import hashlib
 import json
@@ -171,9 +173,9 @@ def extract_braced(source: str, marker: str) -> str:
     raise ValueError(f"unterminated declaration: {marker}")
 
 
-def production_slices() -> tuple[str, dict[str, str]]:
+def production_slices() -> tuple[str, dict[str, Any]]:
     gr = GR_MATH.read_text(encoding="utf-8")
-    volume = VOLUME_RT.read_text(encoding="utf-8")
+    volume = read_source(VOLUME_RT)
     declarations = [
         extract_braced(gr, "struct KerrState"),
         extract_braced(gr, "struct KerrRayConstants"),
@@ -208,6 +210,7 @@ def production_slices() -> tuple[str, dict[str, str]]:
     hashes = {
         "grMathSha256": sha256(GR_MATH),
         "volumeRTSha256": sha256(VOLUME_RT),
+        "volumeRTFragmentSha256": trace_fragment_hashes(VOLUME_RT),
         "exactProductionSlicesSha256": text_sha256(joined),
         "targetHelperSliceSha256": text_sha256(declarations[-1]),
         "productionCallSiteContextSha256": text_sha256(call_site),
@@ -485,7 +488,7 @@ def main() -> int:
 
     slices, source_hashes = production_slices()
     normal_source = generated_source(slices)
-    volume_source = VOLUME_RT.read_text(encoding="utf-8")
+    volume_source = read_source(VOLUME_RT)
     helper_name = "trace_kerr_thin_crossing_outside_emission_support("
     source_contract = {
         "oneDefinitionOneProductionCall": volume_source.count(helper_name) == 2,

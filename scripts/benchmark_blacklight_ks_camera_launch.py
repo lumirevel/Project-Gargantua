@@ -17,6 +17,8 @@ production-camera promotion.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_source_files
+
 import argparse
 import datetime as dt
 import hashlib
@@ -649,7 +651,7 @@ def main() -> None:
     external_root = args.external_root.resolve()
     relevant_sources = (
         Path(__file__).resolve(),
-        launch.VOLUME_RT,
+        *trace_source_files(launch.VOLUME_RT),
         launch.GR_MATH,
         launch.INTEGRAL,
         launch.CPU_ORACLE,
@@ -691,7 +693,7 @@ def main() -> None:
     source_after = {str(path): sha256_file(path) for path in relevant_sources}
     source_stable = source_before == source_after
 
-    source_text = launch.VOLUME_RT.read_text(encoding="utf-8")
+    source_text = read_source(launch.VOLUME_RT)
     project_text = (ROOT / "Blackhole.xcodeproj/project.pbxproj").read_text(
         encoding="utf-8"
     )

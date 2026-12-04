@@ -8,6 +8,8 @@ GUI must preserve the source-owned profile for every public source model.
 """
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import copy
 import hashlib
 import json
@@ -408,7 +410,7 @@ def run_negative_controls(texts: dict[str, str], manifest: dict[str, Any]) -> li
 
 
 def main() -> None:
-    texts = {name: path.read_text(encoding="utf-8") for name, path in SOURCES.items()}
+    texts = {name: read_source(path) for name, path in SOURCES.items()}
     manifest = load_manifest()
     failures = evaluate_source_texts(texts)
     planner_failures = evaluate_planner(texts["planner"])
@@ -427,7 +429,9 @@ def main() -> None:
         "scientificPromotionPassed": False,
         "scope": "strict thin profile 1, visible-surrogate profiles 5/6, MRI atlas profile 7, and GUI source-profile ownership",
         "inspectedFiles": {
-            name: {"path": str(path), "sha256": sha256(path)}
+            name: {"path": str(path), "sha256": sha256(path),
+                   **({"fragmentSha256": trace_fragment_hashes(path)}
+                      if path.name == "volume_rt.metal" else {})}
             for name, path in SOURCES.items()
         },
         "allowed": [

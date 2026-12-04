@@ -15,6 +15,8 @@ GRRT nor whole-renderer scientific promotion.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_source_files
+
 import argparse
 from dataclasses import replace
 import hashlib
@@ -288,6 +290,7 @@ def validation_source_snapshot() -> dict[str, dict[str, Any]]:
         "grMathMetal": GR_MATH,
         "integralMetal": INTEGRAL,
         "contract": CONTRACT_DOC,
+        **{str(path.relative_to(ROOT)): path for path in trace_source_files(VOLUME_RT)[1:]},
     }
     snapshot: dict[str, dict[str, Any]] = {}
     for label, path in paths.items():
@@ -973,7 +976,7 @@ def dispatch(
 
 
 def frozen_bl_hashes() -> dict[str, Any]:
-    source = VOLUME_RT.read_text(encoding="utf-8")
+    source = read_source(VOLUME_RT)
     result: dict[str, Any] = {}
     for label, (start_marker, end_marker, expected) in FROZEN_BL_HASHES.items():
         start = source.index(start_marker)
@@ -988,7 +991,7 @@ def frozen_bl_hashes() -> dict[str, Any]:
 
 
 def static_contract_checks() -> dict[str, bool]:
-    source = VOLUME_RT.read_text(encoding="utf-8")
+    source = read_source(VOLUME_RT)
     block_start = source.index("#if defined(BH_ENABLE_KS_NATIVE_RT_PROBE)")
     block = source[block_start:]
     sampler_start = block.index("rt_covariant_native_harm_sample_phi_ks_v1")

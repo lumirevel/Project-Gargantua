@@ -1,0 +1,227 @@
+#if defined(BH_ENABLE_GRMHD_NATIVE_RUNTIME_PROBE) && (BH_ENABLE_GRMHD_NATIVE_RUNTIME_PROBE)
+struct GRMHDNativeRuntimeProbeInputV1 {
+    float4 query; // {r_M, theta, phi_BL, reserved}
+};
+
+struct GRMHDNativeRuntimeProbeOutputV2 {
+    uint4 header;    // {version=2, status, query index, valid marker}
+    float4 scalars;  // {rho, Theta_e, x1, x2}
+    float4 beta;     // {beta_R, beta_phi, beta_z, b_mu b^mu}
+    float4 b;        // {b_R, b_phi, b_z, reserved}
+    float4 residual; // {|u.u+1|, |u.b|, b-frame relative, reserved}
+    float4 uKS;      // authoritative post-closure spherical-KS u^mu
+    float4 bKS;      // authoritative post-closure spherical-KS b^mu
+    float4 primitive0; // interpolated {RHO, UU, U1, U2}
+    float4 primitive1; // interpolated {U3, B1, B2, B3}
+    // Each transport tuple is {q.u, g, invariant sin(pitch), sqrt(b.b)}.
+    // Directions are future-directed in the local KS frame; q=-k.
+    float4 transportRadial;
+    float4 transportTangential;
+    float4 transportPolar;
+    float4 transportNearB;
+};
+
+static inline bool grmhd_native_runtime_probe_transport_v2(
+    float r,
+    float theta,
+    float a,
+    RTCovariantKSMetricV1 metric,
+    float4 futureNullKS,
+    thread const GRMHDNativeClosedSampleV1& sample,
+    thread float4& transport)
+{
+    transport = float4(0.0);
+    float4 qKS = -rt_covariant_ks_lower_v1(metric, futureNullKS);
+    float4 qBL = float4(
+        qKS.x,
+        qKS.y + (2.0 * r / metric.delta) * qKS.x
+              + (a / metric.delta) * qKS.w,
+        qKS.z,
+        qKS.w
+    );
+    RTCovariantLocalStateV1 local;
+    bool localValid = rt_covariant_local_state_v1(
+        r, theta, a, qBL, sample.betaCyl,
+        1.0, 1.0, 3.0e-4, local
+    );
+    bool bindingValid = localValid &&
+        rt_covariant_bind_native_four_velocity_v1(
+            local, sample, 1.0, 1.0
+        );
+    float sinPitch = 0.0;
+    float bMagnitude = 0.0;
+    bool pitchValid = bindingValid &&
+        rt_covariant_native_invariant_pitch_v1(
+            local, sample, sinPitch, bMagnitude
+        );
+    if (!pitchValid) return false;
+    transport = float4(local.qFluid, local.g, sinPitch, bMagnitude);
+    return all(isfinite(transport));
+}
+
+static inline float4 grmhd_native_runtime_probe_rest_perpendicular_v2(
+    RTCovariantKSMetricV1 metric,
+    float4 candidate,
+    float4 uKS,
+    float4 bHat,
+    thread float& normSquared)
+{
+    // Project a deterministic Eulerian spatial candidate into the fluid rest
+    // space, then remove its component parallel to the comoving magnetic
+    // direction.  The result is orthogonal to both u and b.
+    float4 perpendicular = candidate
+        + rt_covariant_ks_dot_v1(metric, candidate, uKS) * uKS;
+    perpendicular -= rt_covariant_ks_dot_v1(
+        metric, perpendicular, bHat
+    ) * bHat;
+    normSquared = rt_covariant_ks_dot_v1(
+        metric, perpendicular, perpendicular
+    );
+    return perpendicular;
+}
+
+kernel void grmhdNativeRuntimeProbeV2(
+    constant GRMHDNativeGridV1& N [[buffer(0)]],
+    device const GRMHDNativeRuntimeProbeInputV1* inputs [[buffer(1)]],
+    device GRMHDNativeRuntimeProbeOutputV2* outputs [[buffer(2)]],
+    texture3d<float, access::sample> diskVol0Tex [[texture(0)]],
+    texture3d<float, access::sample> diskVol1Tex [[texture(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    GRMHDNativeRuntimeProbeOutputV2 value;
+    value.header = uint4(2u, GRMHDNativeSampleInvalid, gid, 0u);
+    value.scalars = float4(0.0);
+    value.beta = float4(0.0);
+    value.b = float4(0.0);
+    value.residual = float4(0.0);
+    value.uKS = float4(0.0);
+    value.bKS = float4(0.0);
+    value.primitive0 = float4(0.0);
+    value.primitive1 = float4(0.0);
+    value.transportRadial = float4(0.0);
+    value.transportTangential = float4(0.0);
+    value.transportPolar = float4(0.0);
+    value.transportNearB = float4(0.0);
+    GRMHDNativeClosedSampleV1 sample;
+    uint status = rt_covariant_native_harm_sample_v1(
+        inputs[gid].query.x,
+        inputs[gid].query.y,
+        inputs[gid].query.z,
+        N,
+        diskVol0Tex,
+        diskVol1Tex,
+        sample
+    );
+    value.header.y = status;
+    if (status == GRMHDNativeSampleValid) {
+        float r = inputs[gid].query.x;
+        float theta = inputs[gid].query.y;
+        RTCovariantKSMetricV1 metric = rt_covariant_ks_metric_v1(
+            r, theta, N.gridStart.w
+        );
+        float lapse = rsqrt(1.0 + metric.f);
+        float4 normal = float4(
+            1.0 / lapse, -lapse * metric.f, 0.0, 0.0
+        );
+        float4 eR = float4(0.0, rsqrt(metric.grr), 0.0, 0.0);
+        float4 eTheta = float4(
+            0.0, 0.0, rsqrt(metric.gthetatheta), 0.0
+        );
+        float phiNorm2 = metric.gphiphi
+            - metric.grphi * metric.grphi / metric.grr;
+        if (!(phiNorm2 > 0.0) || !(sample.bSquared > 0.0)) {
+            value.header.y = GRMHDNativeSampleInvalid;
+            outputs[gid] = value;
+            return;
+        }
+        float phiNorm = sqrt(phiNorm2);
+        float4 ePhi = float4(
+            0.0,
+            -(metric.grphi / metric.grr) / phiNorm,
+            0.0,
+            1.0 / phiNorm
+        );
+
+        float bMagnitude = sqrt(sample.bSquared);
+        float4 bHat = sample.bKS / bMagnitude;
+        float normR = 0.0, normTheta = 0.0, normPhi = 0.0;
+        float4 perpendicularR =
+            grmhd_native_runtime_probe_rest_perpendicular_v2(
+                metric, eR, sample.uKS, bHat, normR
+            );
+        float4 perpendicularTheta =
+            grmhd_native_runtime_probe_rest_perpendicular_v2(
+                metric, eTheta, sample.uKS, bHat, normTheta
+            );
+        float4 perpendicularPhi =
+            grmhd_native_runtime_probe_rest_perpendicular_v2(
+                metric, ePhi, sample.uKS, bHat, normPhi
+            );
+        float perpendicularNorm = normR;
+        float4 perpendicular = perpendicularR;
+        if (normTheta > perpendicularNorm) {
+            perpendicularNorm = normTheta;
+            perpendicular = perpendicularTheta;
+        }
+        if (normPhi > perpendicularNorm) {
+            perpendicularNorm = normPhi;
+            perpendicular = perpendicularPhi;
+        }
+        if (!(perpendicularNorm > 1.0e-8) ||
+            !isfinite(perpendicularNorm)) {
+            value.header.y = GRMHDNativeSampleInvalid;
+            outputs[gid] = value;
+            return;
+        }
+        perpendicular *= rsqrt(perpendicularNorm);
+        // sin(angle)=1/4 remains a deliberately near-aligned stress case,
+        // while avoiding the 1/sin(angle) condition-number blow-up of an
+        // almost exactly parallel binary32 pitch reconstruction.
+        constexpr float nearBSin = 0.25;
+        float nearBCos = sqrt(1.0 - nearBSin * nearBSin);
+        float4 nearBDirection = nearBCos * bHat
+            + nearBSin * perpendicular;
+        float4 nearBNull = sample.uKS + nearBDirection;
+
+        bool radialValid = grmhd_native_runtime_probe_transport_v2(
+            r, theta, N.gridStart.w, metric, normal + eR,
+            sample, value.transportRadial
+        );
+        bool tangentialValid = grmhd_native_runtime_probe_transport_v2(
+            r, theta, N.gridStart.w, metric, normal + ePhi,
+            sample, value.transportTangential
+        );
+        bool polarValid = grmhd_native_runtime_probe_transport_v2(
+            r, theta, N.gridStart.w, metric, normal + eTheta,
+            sample, value.transportPolar
+        );
+        bool nearBValid = grmhd_native_runtime_probe_transport_v2(
+            r, theta, N.gridStart.w, metric, nearBNull,
+            sample, value.transportNearB
+        );
+        if (!radialValid || !tangentialValid || !polarValid || !nearBValid) {
+            value.header.y = GRMHDNativeSampleInvalid;
+            outputs[gid] = value;
+            return;
+        }
+        value.header.w = 1u;
+        value.scalars = float4(
+            sample.rhoCode, sample.thetae,
+            sample.nativeX12.x, sample.nativeX12.y
+        );
+        value.beta = float4(sample.betaCyl, sample.bSquared);
+        value.b = float4(sample.bCyl, 0.0);
+        value.residual = float4(
+            sample.uNormResidual,
+            sample.uDotBResidual,
+            sample.bFrameResidual,
+            0.0
+        );
+        value.uKS = sample.uKS;
+        value.bKS = sample.bKS;
+        value.primitive0 = sample.primitive0;
+        value.primitive1 = sample.primitive1;
+    }
+    outputs[gid] = value;
+}
+#endif

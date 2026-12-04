@@ -1,0 +1,225 @@
+// KS-GEO-PROD-CAND-1: source-free renderer candidate.
+//
+// This is the first Cartesian Kerr--Schild integrator reachable from the normal
+// per-pixel dispatch graph.  Camera rays evolve toward the physical past, so
+// the candidate uses the outgoing-KS chart, which is regular at the past
+// horizon.  We represent it with the audited ingoing Cartesian primitives
+// after the exact coordinate relabeling T'=-U and a'=-a:
+//
+//   U=t_BL-F(r), phi_out=phi_BL-G(r),
+//   T'=-U, x+iy=(r-ia) exp(i phi_out).
+//
+// Its host admission policy permits only scientific ray-terminal maps.  It
+// intentionally cannot commit a disk/source event or radiance, so selecting it
+// cannot make a plausible beauty image hide an incomplete source-transfer
+// cutover.  The established BL renderer remains the default.
+//
+// The exterior ObserverStateV1 adapter is temporary and explicit: the packed
+// BL event/tetrad is transformed once per ray into Cartesian KS.  Integration
+// thereafter evolves only the unprojected canonical (X^mu,P_mu) state.  No
+// Delta inverse, Carter momentum reconstruction, q_T sign forcing, null-shell
+// projection, or horizon excision occurs in the trajectory.
+struct KSPrimaryCandidateObserverV1 {
+    float4 event;
+    float4 u;
+    float4 right;
+    float4 up;
+    float4 back;
+};
+
+static inline float4 ks_primary_candidate_lower_v1(
+    KerrKSCartMetric metric,
+    float4 vector)
+{
+    return float4(dot(metric.cov0, vector), dot(metric.cov1, vector),
+                  dot(metric.cov2, vector), dot(metric.cov3, vector));
+}
+
+static inline float ks_primary_candidate_metric_dot_v1(
+    KerrKSCartMetric metric,
+    float4 left,
+    float4 right)
+{
+    return dot(left, ks_primary_candidate_lower_v1(metric, right));
+}
+
+static inline bool ks_primary_candidate_transform_bl_vector_v1(
+    float4 eventBL,
+    KerrKSBLShift shift,
+    KerrKSSpatialChart chart,
+    float4 vectorBL,
+    float horizonRadius,
+    thread float4& vectorKS)
+{
+    if (!all(isfinite(eventBL)) || !all(isfinite(vectorBL)) ||
+        !isfinite(horizonRadius)) {
+        return false;
+    }
+    float timeTerm = shift.timeRadialDerivative * vectorBL.y;
+    float phiTerm = shift.phiRadialDerivative * vectorBL.y;
+    float timeResult = -vectorBL.x + timeTerm;
+    float phiResult = vectorBL.w - phiTerm;
+    float timeNumerator = abs(vectorBL.x) + abs(timeTerm);
+    float phiNumerator = abs(vectorBL.w) + abs(phiTerm);
+    float timeCondition = timeNumerator == 0.0
+        ? 1.0
+        : (timeResult == 0.0
+            ? INFINITY : timeNumerator / abs(timeResult));
+    float phiCondition = phiNumerator == 0.0
+        ? 1.0
+        : (phiResult == 0.0
+            ? INFINITY : phiNumerator / abs(phiResult));
+    float horizonClearance = eventBL.y - horizonRadius;
+    float horizonCondition = horizonClearance == 0.0
+        ? INFINITY
+        : (abs(eventBL.y) + abs(horizonRadius)) /
+            abs(horizonClearance);
+    float conditionNumber = max(
+        max(timeCondition, phiCondition), horizonCondition
+    );
+    float estimatedRelativeRoundoff =
+        8.0 * KerrKSBLBridgeFloatEpsilon * conditionNumber;
+    if (!isfinite(conditionNumber) ||
+        !isfinite(estimatedRelativeRoundoff) ||
+        estimatedRelativeRoundoff >
+            KerrKSBLBridgeMaxEstimatedRelativeRoundoff) {
+        return false;
+    }
+    float4 spherical = float4(
+        timeResult,
+        vectorBL.y,
+        vectorBL.z,
+        phiResult
+    );
+    float3 spatial =
+        spherical.y * chart.dCartesianDr +
+        spherical.z * chart.dCartesianDTheta +
+        spherical.w * chart.dCartesianDPhi;
+    vectorKS = float4(spherical.x, spatial);
+    return all(isfinite(vectorKS));
+}
+
+static inline bool ks_primary_candidate_observer_from_bl_v1(
+    ObserverStateV1 O,
+    float a,
+    float mass,
+    thread KSPrimaryCandidateObserverV1& out,
+    thread KerrKSCartMetric& metric)
+{
+    if (!observer_state_v1_valid(O) ||
+        (O.header.w & ObserverFlagExactAxisLimit) != 0u ||
+        !(mass > 0.0) || !isfinite(a) || abs(a) >= mass ||
+        abs(O.scales.y - a / mass) >
+            64.0 * FLT_EPSILON * max(1.0, abs(a / mass))) {
+        return false;
+    }
+
+    KerrKSBLShift shift;
+    if (!kerr_ks_bl_shift(O.eventBL.y, a, mass, shift)) return false;
+    float integrationSpin = -a;
+    float horizonRadius = mass + sqrt(
+        kerr_compensated_product_sum(mass, mass, -a, a)
+    );
+    float sphericalPhi = O.eventBL.w - shift.phiShift;
+    KerrKSSpatialChart chart;
+    if (!kerr_ks_spherical_spatial_chart(
+            O.eventBL.y, O.eventBL.z, sphericalPhi,
+            integrationSpin, mass, chart)) {
+        return false;
+    }
+
+    float sinPhi = sin(sphericalPhi);
+    float cosPhi = cos(sphericalPhi);
+    float3 xyz = float3(
+        chart.sinTheta *
+            fma(O.eventBL.y, cosPhi, -integrationSpin * sinPhi),
+        chart.sinTheta *
+            fma(O.eventBL.y, sinPhi,  integrationSpin * cosPhi),
+        O.eventBL.y * chart.cosTheta
+    );
+    out.event = float4(-O.eventBL.x + shift.timeShift, xyz);
+
+    if (!ks_primary_candidate_transform_bl_vector_v1(
+            O.eventBL, shift, chart, O.uBL, horizonRadius, out.u) ||
+        !ks_primary_candidate_transform_bl_vector_v1(
+            O.eventBL, shift, chart, O.eRightBL, horizonRadius,
+            out.right) ||
+        !ks_primary_candidate_transform_bl_vector_v1(
+            O.eventBL, shift, chart, O.eUpBL, horizonRadius, out.up) ||
+        !ks_primary_candidate_transform_bl_vector_v1(
+            O.eventBL, shift, chart, O.eBackBL, horizonRadius,
+            out.back)) {
+        return false;
+    }
+
+    KerrKSCartGeometry geometry;
+    if (!kerr_ks_cartesian_geometry(
+            out.event.yzw, integrationSpin, mass, geometry)) {
+        return false;
+    }
+    metric = kerr_ks_cartesian_metric(geometry);
+    if (!kerr_ks_cartesian_metric_finite(metric)) return false;
+
+    float4 basis[4] = {out.u, out.right, out.up, out.back};
+    const float diagonal[4] = {-1.0, 1.0, 1.0, 1.0};
+    float gramMaximum = 0.0;
+    for (uint row = 0u; row < 4u; ++row) {
+        for (uint column = 0u; column < 4u; ++column) {
+            float expected = row == column ? diagonal[row] : 0.0;
+            gramMaximum = max(
+                gramMaximum,
+                abs(ks_primary_candidate_metric_dot_v1(
+                    metric, basis[row], basis[column]) - expected)
+            );
+        }
+    }
+    float metricDeterminant = determinant(float4x4(
+        metric.cov0, metric.cov1, metric.cov2, metric.cov3
+    ));
+    float tetradDeterminant = determinant(float4x4(
+        out.u, out.right, out.up, out.back
+    ));
+    float handedness = metricDeterminant < 0.0
+        ? sqrt(-metricDeterminant) * tetradDeterminant
+        : NAN;
+    float rootOnePlusF = sqrt(1.0 + geometry.f);
+    float4 sliceNormal = float4(
+        rootOnePlusF,
+        -geometry.f * geometry.n / rootOnePlusF
+    );
+    float futureOrientation = ks_primary_candidate_metric_dot_v1(
+        metric, out.u, sliceNormal
+    );
+    constexpr float tetradTolerance = 5.0e-4;
+    // T' reverses the coordinate time orientation and the coordinate
+    // four-volume orientation.  A physical future-directed tetrad therefore
+    // has positive contraction with the audited +T' slice normal and
+    // determinant handedness -1 in these relabeled coordinates.
+    return all(isfinite(out.event)) &&
+           all(isfinite(out.u)) && all(isfinite(out.right)) &&
+           all(isfinite(out.up)) && all(isfinite(out.back)) &&
+           isfinite(metricDeterminant) && isfinite(handedness) &&
+           isfinite(futureOrientation) && futureOrientation > 0.0 &&
+           gramMaximum <= tetradTolerance &&
+           abs(handedness + 1.0) <= tetradTolerance;
+}
+
+static inline void ks_primary_candidate_empty_event_v1(
+    KerrKSCartState parent,
+    thread KerrKSCartEventCandidate& out)
+{
+    out.found = 0u;
+    out.rootIterations = 0u;
+    out.evaluations = 0u;
+    out._reserved = 0u;
+    out.fraction = -1.0;
+    out.residual = 0.0;
+    out.bracketLeft = -1.0;
+    out.bracketRight = -1.0;
+    out.maxTrialError = 0.0;
+    out.maxNormalizedHamiltonian = 0.0;
+    out.maxNormalizedPTDrift = 0.0;
+    out.maxNormalizedPPhiDrift = 0.0;
+    out.maxNormalizedKillingTensorDrift = 0.0;
+    out.state = parent;
+}

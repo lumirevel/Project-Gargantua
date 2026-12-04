@@ -1,0 +1,486 @@
+static inline bool trace_kerr_ray(constant Params& P,
+                                  ObserverStateV1 O,
+                                  constant GRMHDPhysicalUnitsV1& U,
+                                  constant GRMHDNativeGridV1& N,
+                                  float3 dir,
+                                  texture2d<float, access::sample> diskAtlasTex,
+                                  texture3d<float, access::sample> diskVol0Tex,
+                                  texture3d<float, access::sample> diskVol1Tex,
+                                  thread CollisionInfo& info)
+{
+    if ((O.header.w & ObserverFlagRayDiagnostic) != 0u) {
+        KerrState initial;
+        KerrRayConstants rayConstants;
+        float horizon = 0.0;
+        float a = clamp(P.spin, -0.999, 0.999);
+        if (!kerr_init_backward_hamiltonian(P.camPos, dir, a, P, O, initial,
+                                            rayConstants, horizon)) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            return false;
+        }
+        trace_store_observer_ray_diagnostic(info, dir, rayConstants.qObs,
+                                            rayConstants.qObsOverZamo,
+                                            rayConstants.qPhi,
+                                            initial.pr, initial.ptheta,
+                                            rayConstants.qT, 2.0, P, O);
+        return false;
+    }
+    if (disk_volume_mode_enabled_fc(P)) {
+        return trace_kerr_volume_ray(P, O, U, N, dir, diskVol0Tex, diskVol1Tex, info);
+    }
+    return trace_kerr_surface_ray(P, O, dir, diskAtlasTex, info);
+}
+
+static inline bool trace_kerr_surface_legacy_thin_ray(constant Params& P,
+                                                      ObserverStateV1 O,
+                                                      float3 dir,
+                                                      texture2d<float, access::sample> diskAtlasTex,
+                                                      thread CollisionInfo& info)
+{
+    float massLen = 0.5 * P.rs;
+    float a = clamp(P.spin, -0.999, 0.999);
+    float escapeRadius = trace_outer_escape_radius_for_observer_m(
+        P, O.eventBL.y * (0.5 * P.rs));
+    float diskInner = disk_inner_radius_m(P);
+    float diskInnerM = diskInner / max(massLen, 1e-12);
+    float diskEmitMin = disk_emit_min_radius_m(P);
+    KerrState state;
+    KerrRayConstants rayConstants;
+    float horizonGeom = 0.0;
+    if (!kerr_init_backward_hamiltonian(P.camPos, dir, a, P, O, state,
+                                        rayConstants, horizonGeom)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    info.terminalStatus = RayTerminalStatusStepLimit;
+    float carterQ = trace_kerr_carter_q(state, a, rayConstants);
+    if (!isfinite(carterQ)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+
+    float hStep = max(P.h, 1e-6);
+    // The signed-spin pole/horizon convergence envelope resolves at
+    // h_min <= 6.25e-6 M; retain proportional refinement for smaller public
+    // steps. Larger minima
+    // turn Boyer-Lindquist coordinate stiffness into an artificial
+    // adaptive-reject terminal before the stretched horizon.
+    float hMin = max(min(P.h * 0.00125, 6.25e-6), 1e-8);
+    float hMax = max(P.h * 2.0, hMin);
+    float tol = max(P.kerrTol, 1e-6);
+    int stepMul = max(P.kerrSubsteps, 1);
+    int targetSteps = min(P.maxSteps * stepMul, 40000);
+    int accepted = 0;
+    int rejected = 0;
+    int guard = 0;
+    float affineSpanM = 0.0;
+    float lastAttemptedH = hStep;
+    float lastEmbeddedError = 0.0;
+    float maxScaledNullResidual = trace_kerr_scaled_null_residual(state, a, rayConstants);
+    // Preserve the raw launch chart for the first accepted segment; pole
+    // reflection and azimuth wrapping remain post-event coordinate handling.
+    bool hasPrev = true;
+    float3 world0 = conv(max(state.r, 0.0) * massLen,
+                         state.theta, state.phi);
+
+    int axisRescues = 0;
+    while (accepted < targetSteps && guard < targetSteps * 12) {
+        // BL inverse-metric cancellation becomes ill-conditioned before the
+        // mathematical horizon in binary32. Stop only at a fixed,
+        // predeclared 32-epsilon surface and only after the conserved radial
+        // potential proves that no turning point exists down to r_+. The
+        // 8/16/32-epsilon validation ladder audits this numerical boundary;
+        // 32 epsilon_h is the production binary32 conditioning surface.
+        if (trace_kerr_certified_capture_excision(
+                state, a, rayConstants, carterQ, horizonGeom,
+                BH_KERR_CAPTURE_EXCISION_EPS_MULTIPLE, P)) {
+            info.terminalStatus = RayTerminalStatusHorizonCapture;
+            break;
+        }
+        guard += 1;
+        float distH = max(state.r - horizonGeom, 0.0);
+        float nearH = clamp(distH / 0.8, 0.0, 1.0);
+        float hMaxLocal = max(hMin, hMax * mix(0.08, 1.0, nearH * nearH));
+        KerrState trial = state;
+        float hUsed = hStep;
+        float errNorm = 0.0;
+        float nullResidual = 0.0;
+        uint stepResult = trace_kerr_adaptive_step(
+            state, a, rayConstants, hMin, hMaxLocal, tol,
+            hStep, trial, hUsed, errNorm, nullResidual
+        );
+        lastAttemptedH = hUsed;
+        lastEmbeddedError = errNorm;
+        if (trace_kerr_state_finite(trial)) {
+            maxScaledNullResidual = max(
+                maxScaledNullResidual,
+                trace_kerr_scaled_null_residual(trial, a, rayConstants)
+            );
+        }
+        if (stepResult == RayTerminalStatusUnset) {
+            rejected += 1;
+            continue;
+        }
+        if (stepResult == RayTerminalStatusAdaptiveRejectLimit &&
+            trace_kerr_axis_flyby_rescue(state, a, rayConstants, axisRescues)) {
+            rejected += 1;
+            hStep = 16.0 * hMin;
+            continue;
+        }
+        if (stepResult != RayTerminalStatusDiskHit) {
+            if (stepResult == RayTerminalStatusAdaptiveRejectLimit) rejected += 1;
+            // A failed trial outside the certified excision surface remains a
+            // failed trial. Never turn tolerance failure into capture.
+            info.terminalStatus = stepResult;
+            break;
+        }
+
+        uint trialHorizonStatus = trace_kerr_horizon_boundary_status(
+            trial, a, rayConstants, carterQ, horizonGeom, P
+        );
+        if (trialHorizonStatus == RayTerminalStatusInvalidState) {
+            // Do not accept a step that jumps across the certified BL
+            // excision surface. Retry from the unchanged parent state until
+            // the no-turn certificate is evaluated on a representable
+            // exterior event; exhaustion at hMin remains explicitly invalid.
+            if (hUsed > hMin * 1.01) {
+                rejected += 1;
+                hStep = max(hMin, 0.5 * hUsed);
+                info.terminalStatus = RayTerminalStatusStepLimit;
+                continue;
+            }
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            break;
+        }
+
+        {
+            KerrState prevState = state;
+
+            // The thin event is solved from the two raw accepted states before
+            // the coordinate-only pole reflection or phi wrapping below.
+            float rawRadiusMeters = max(trial.r, 0.0) * massLen;
+            float3 rawWorldPos = conv(rawRadiusMeters, trial.theta, trial.phi);
+            if (hasPrev) {
+                bool surfaceRootUnresolved = false;
+                if (trace_commit_kerr_surface_hit_legacy_thin(P,
+                                                  world0,
+                                                  rawWorldPos,
+                                                  dir,
+                                                  prevState,
+                                                  trial,
+                                                  hUsed,
+                                                  a,
+                                                  rayConstants,
+                                                  massLen,
+                                                  diskInner,
+                                                  diskInnerM,
+                                                  diskEmitMin,
+                                                  diskAtlasTex,
+                                                  surfaceRootUnresolved,
+                                                  info)) {
+                    accepted += 1;
+                    affineSpanM += hUsed;
+                    return true;
+                }
+                if (surfaceRootUnresolved) {
+                    if (hUsed > hMin * 1.01) {
+                        rejected += 1;
+                        hStep = max(hMin, 0.5 * hUsed);
+                        info.terminalStatus = RayTerminalStatusStepLimit;
+                        continue;
+                    }
+                    info.terminalStatus = RayTerminalStatusInvalidState;
+                }
+                if (info.terminalStatus == RayTerminalStatusInvalidState) {
+                    // Preserve the fail-closed terminal status, but leave via
+                    // the common epilogue so convergence/invariant telemetry
+                    // identifies an unresolved event instead of emitting an
+                    // all-zero diagnostic record.
+                    break;
+                }
+            }
+
+            accepted += 1;
+            affineSpanM += hUsed;
+            maxScaledNullResidual = max(
+                maxScaledNullResidual,
+                trace_kerr_scaled_null_residual(trial, a, rayConstants)
+            );
+            state = trial;
+
+            float thetaMin = 1e-4;
+            // A ray that reaches the axis clamp passes over the pole: its
+            // remaining azimuthal swing (dphi/dlambda ~ L_z / sin^2 theta) is
+            // ~pi inside the clamp cap, so continue on the opposite meridian
+            // instead of mirror-reflecting back along the incoming one.
+            if (state.theta < thetaMin) {
+                state.theta = thetaMin;
+                state.ptheta = abs(state.ptheta);
+                state.phi += M_PI;
+            } else if (state.theta > M_PI - thetaMin) {
+                state.theta = M_PI - thetaMin;
+                state.ptheta = -abs(state.ptheta);
+                state.phi += M_PI;
+            }
+            trace_kerr_project_null_if_drifting(state, a, rayConstants);
+
+            state.phi = fmod(state.phi, 2.0 * M_PI);
+            if (state.phi < 0.0) state.phi += 2.0 * M_PI;
+
+            float radiusMeters = max(state.r, 0.0) * massLen;
+            float3 worldPos = conv(radiusMeters, state.theta, state.phi);
+
+            hasPrev = true;
+            world0 = worldPos;
+
+            uint horizonStatus = trace_kerr_horizon_boundary_status(
+                state, a, rayConstants, carterQ, horizonGeom, P
+            );
+            if (horizonStatus != RayTerminalStatusUnset) {
+                info.terminalStatus = horizonStatus;
+                break;
+            }
+            if (!trace_kerr_state_finite(state)) {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+                break;
+            }
+            uint outerStatus = trace_kerr_outer_boundary_status(
+                state, a, rayConstants, massLen, escapeRadius
+            );
+            if (outerStatus != RayTerminalStatusUnset) {
+                info.terminalStatus = outerStatus;
+                break;
+            }
+        }
+    }
+
+    if (info.terminalStatus == RayTerminalStatusStepLimit &&
+        accepted < targetSteps && guard >= targetSteps * 12) {
+        info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
+    }
+    trace_record_kerr_terminal_diagnostics(
+        info, state, state.r * massLen, escapeRadius,
+        accepted, rejected, affineSpanM, lastAttemptedH,
+        lastEmbeddedError, maxScaledNullResidual, rayConstants, carterQ
+    );
+    trace_store_kerr_escape_sky_dir_v1(info, state, a, rayConstants);
+    return false;
+}
+
+static inline bool trace_kerr_surface_thick_ray(constant Params& P,
+                                                ObserverStateV1 O,
+                                                float3 dir,
+                                                texture2d<float, access::sample> diskAtlasTex,
+                                                thread CollisionInfo& info)
+{
+    float massLen = 0.5 * P.rs;
+    float a = clamp(P.spin, -0.999, 0.999);
+    float escapeRadius = trace_outer_escape_radius_for_observer_m(
+        P, O.eventBL.y * (0.5 * P.rs));
+    float diskInner = disk_inner_radius_m(P);
+    float diskInnerM = diskInner / max(massLen, 1e-12);
+    float diskEmitMin = disk_emit_min_radius_m(P);
+    KerrState state;
+    KerrRayConstants rayConstants;
+    float horizonGeom = 0.0;
+    if (!kerr_init_backward_hamiltonian(P.camPos, dir, a, P, O, state,
+                                        rayConstants, horizonGeom)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    info.terminalStatus = RayTerminalStatusStepLimit;
+    float carterQ = trace_kerr_carter_q(state, a, rayConstants);
+    if (!isfinite(carterQ)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+
+    float hStep = max(P.h, 1e-6);
+    float hMin = max(min(P.h * 0.00125, 6.25e-6), 1e-8);
+    float hMax = max(P.h * 2.0, hMin);
+    float tol = max(P.kerrTol, 1e-6);
+    int stepMul = max(P.kerrSubsteps, 1);
+    int targetSteps = min(P.maxSteps * stepMul, 40000);
+    int accepted = 0;
+    int rejected = 0;
+    int guard = 0;
+    float affineSpanM = 0.0;
+    float lastAttemptedH = hStep;
+    float lastEmbeddedError = 0.0;
+    float maxScaledNullResidual = trace_kerr_scaled_null_residual(state, a, rayConstants);
+    bool hasPrev = false;
+    float3 world0 = float3(0.0);
+
+    int axisRescues = 0;
+    while (accepted < targetSteps && guard < targetSteps * 12) {
+        if (trace_kerr_certified_capture_excision(
+                state, a, rayConstants, carterQ, horizonGeom,
+                BH_KERR_CAPTURE_EXCISION_EPS_MULTIPLE, P)) {
+            info.terminalStatus = RayTerminalStatusHorizonCapture;
+            break;
+        }
+        guard += 1;
+        float distH = max(state.r - horizonGeom, 0.0);
+        float nearH = clamp(distH / 0.8, 0.0, 1.0);
+        float hMaxLocal = max(hMin, hMax * mix(0.08, 1.0, nearH * nearH));
+        KerrState trial = state;
+        float hUsed = hStep;
+        float errNorm = 0.0;
+        float nullResidual = 0.0;
+        uint stepResult = trace_kerr_adaptive_step(
+            state, a, rayConstants, hMin, hMaxLocal, tol,
+            hStep, trial, hUsed, errNorm, nullResidual
+        );
+        lastAttemptedH = hUsed;
+        lastEmbeddedError = errNorm;
+        if (trace_kerr_state_finite(trial)) {
+            maxScaledNullResidual = max(
+                maxScaledNullResidual,
+                trace_kerr_scaled_null_residual(trial, a, rayConstants)
+            );
+        }
+        if (stepResult == RayTerminalStatusUnset) {
+            rejected += 1;
+            continue;
+        }
+        if (stepResult == RayTerminalStatusAdaptiveRejectLimit &&
+            trace_kerr_axis_flyby_rescue(state, a, rayConstants, axisRescues)) {
+            rejected += 1;
+            hStep = 16.0 * hMin;
+            continue;
+        }
+        if (stepResult != RayTerminalStatusDiskHit) {
+            if (stepResult == RayTerminalStatusAdaptiveRejectLimit) rejected += 1;
+            info.terminalStatus = stepResult;
+            break;
+        }
+
+        uint trialHorizonStatus = trace_kerr_horizon_boundary_status(
+            trial, a, rayConstants, carterQ, horizonGeom, P
+        );
+        if (trialHorizonStatus == RayTerminalStatusInvalidState) {
+            if (hUsed > hMin * 1.01) {
+                rejected += 1;
+                hStep = max(hMin, 0.5 * hUsed);
+                info.terminalStatus = RayTerminalStatusStepLimit;
+                continue;
+            }
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            break;
+        }
+
+        {
+            KerrState prevState = state;
+            state = trial;
+            accepted += 1;
+            affineSpanM += hUsed;
+            maxScaledNullResidual = max(
+                maxScaledNullResidual,
+                trace_kerr_scaled_null_residual(state, a, rayConstants)
+            );
+
+            float thetaMin = 1e-4;
+            // A ray that reaches the axis clamp passes over the pole: its
+            // remaining azimuthal swing (dphi/dlambda ~ L_z / sin^2 theta) is
+            // ~pi inside the clamp cap, so continue on the opposite meridian
+            // instead of mirror-reflecting back along the incoming one.
+            if (state.theta < thetaMin) {
+                state.theta = thetaMin;
+                state.ptheta = abs(state.ptheta);
+                state.phi += M_PI;
+            } else if (state.theta > M_PI - thetaMin) {
+                state.theta = M_PI - thetaMin;
+                state.ptheta = -abs(state.ptheta);
+                state.phi += M_PI;
+            }
+            trace_kerr_project_null_if_drifting(state, a, rayConstants);
+            state.phi = fmod(state.phi, 2.0 * M_PI);
+            if (state.phi < 0.0) state.phi += 2.0 * M_PI;
+
+            float radiusMeters = max(state.r, 0.0) * massLen;
+            float3 worldPos = conv(radiusMeters, state.theta, state.phi);
+            if (hasPrev) {
+                bool surfaceRootUnresolved = false;
+                if (trace_commit_kerr_surface_hit_thick(P,
+                                                        world0,
+                                                        worldPos,
+                                                        dir,
+                                                        prevState,
+                                                        state,
+                                                        hUsed,
+                                                        a,
+                                                        rayConstants,
+                                                        massLen,
+                                                        diskInner,
+                                                        diskInnerM,
+                                                        diskEmitMin,
+                                                        diskAtlasTex,
+                                                        surfaceRootUnresolved,
+                                                        info)) {
+                    return true;
+                }
+            }
+
+            hasPrev = true;
+            world0 = worldPos;
+            uint horizonStatus = trace_kerr_horizon_boundary_status(
+                state, a, rayConstants, carterQ, horizonGeom, P
+            );
+            if (horizonStatus != RayTerminalStatusUnset) {
+                info.terminalStatus = horizonStatus;
+                break;
+            }
+            if (!trace_kerr_state_finite(state)) {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+                break;
+            }
+            uint outerStatus = trace_kerr_outer_boundary_status(
+                state, a, rayConstants, massLen, escapeRadius
+            );
+            if (outerStatus != RayTerminalStatusUnset) {
+                info.terminalStatus = outerStatus;
+                break;
+            }
+        }
+    }
+
+    if (info.terminalStatus == RayTerminalStatusStepLimit &&
+        accepted < targetSteps && guard >= targetSteps * 12) {
+        info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
+    }
+    trace_record_kerr_terminal_diagnostics(
+        info, state, state.r * massLen, escapeRadius,
+        accepted, rejected, affineSpanM, lastAttemptedH,
+        lastEmbeddedError, maxScaledNullResidual, rayConstants, carterQ
+    );
+    trace_store_kerr_escape_sky_dir_v1(info, state, a, rayConstants);
+    return false;
+}
+
+static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
+                                                     ObserverStateV1 O,
+                                                     float3 dir,
+                                                     texture2d<float, access::sample> diskAtlasTex,
+                                                     thread CollisionInfo& info);
+
+static inline bool trace_kerr_surface_ray(constant Params& P,
+                                          ObserverStateV1 O,
+                                          float3 dir,
+                                          texture2d<float, access::sample> diskAtlasTex,
+                                          thread CollisionInfo& info)
+{
+    if (P.kerrChartMode == 1u) {
+        // The Kerr-Schild chart currently owns only the razor-thin surface
+        // source.  Any other source must fail closed instead of silently
+        // falling back to Boyer-Lindquist.
+        if (FC_PHYSICS_MODE != 0u) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            return false;
+        }
+        return trace_kerr_ks_thin_surface_ray_v1(P, O, dir, diskAtlasTex, info);
+    }
+    if (FC_PHYSICS_MODE == 1u) {
+        return trace_kerr_surface_thick_ray(P, O, dir, diskAtlasTex, info);
+    }
+    return trace_kerr_surface_legacy_thin_ray(P, O, dir, diskAtlasTex, info);
+}

@@ -1,0 +1,283 @@
+static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
+    constant Params& P, float rEmitMinM, float rOuterM, float diskInnerM,
+    float horizonRadius)
+{
+    KerrKSVolumeMediumV1 m;
+    m.slab.a = P.spin;
+    m.slab.rLo = rEmitMinM;
+    m.slab.rHi = rOuterM;
+    m.slab.rInH = max(diskInnerM, 1.0);
+    float eta = max(P.diskRadiativeEfficiency, 0.03);
+    m.slab.hScale = 1.5 * max(P.diskMdotEdd, 0.0) / eta;
+    // v2 (--mri-eddy-physics v2) only: an alpha-disk at mdot 0.1, 1e8 Msun
+    // stays radiation-dominated to 300 M with H/r = 0.0085 there, so the
+    // 0.02 floor made the outer slab 1.4-2.4x too thick.  v1 keeps 0.02.
+    bool v2 = P.mriEddyPhysicsVersion == 2u;
+    m.slab.hFloor = v2 ? 0.005 : 0.02;
+    m.slab.hCap = 0.3;
+    m.physV2 = v2 ? 7u : 0u;
+    m.hEnvelope = 1.0;
+    if (v2) {
+        // The support covers 4 physical H.  hEnvelope is the largest
+        // H_phys / H_N = clamp(q_N R) / clamp(q_N) over the emitting radii
+        // for this spin (no clamp on R = H/H_N: a = 0.92 needs 1.54,
+        // a = 0.998 ~38, scripts/kerr_scale_height_ratio_v1.py), sampled on
+        // 128 log-spaced radii with a 5 % margin.  The sample fails closed
+        // if a point between the nodes still exceeds it.
+        float rA = m.slab.rInH * (1.0 + 1.0e-3);
+        float rB = max(m.slab.rHi, rA * 1.01);
+        float lr = log(rB / rA);
+        for (uint i = 0u; i < 128u; ++i) {
+            float rr = rA * exp(lr * float(i) / 127.0);
+            float qN = m.slab.hScale * max(1.0 - sqrt(m.slab.rInH / rr), 0.0) / rr;
+            float hN = clamp(qN, m.slab.hFloor, m.slab.hCap);
+            float R = disk_mri_eddy_h_ratio_v2(rr, m.slab.rInH, m.slab.a);
+            float need = clamp(qN * R, m.slab.hFloor, m.slab.hCap) / hN;
+            if (isfinite(need)) m.hEnvelope = max(m.hEnvelope, 1.05 * need);
+        }
+    }
+    m.slab.zMaxInH = v2 ? 4.0 * m.hEnvelope : 4.0;
+    m.slab.rFloor = 0.5 * horizonRadius;
+    // The host packs tau0 * w into pcdSourceC.w (the disk policy keeps
+    // diskCloudOpticalDepth at 0 on this route); the sample uses only the
+    // product tau0 * columnNorm.
+    m.tau0 = 1.0;
+    m.columnNorm = P.pcdSourceC.w;
+    m.porosity = clamp(P.diskCloudPorosity, 0.0, 0.95);
+    m.aspect = P.pcdSourceC.z;
+    m.sigmaTurb = clamp(P.diskTurbulence, 0.0, 1.5);
+    // pcdSourceC.x is the profile-5/6 hot crescent elsewhere; the host packs
+    // --disk-cloud-relief there on this route (profile 8 never reads it).
+    m.reliefSigma = (!v2 || m.porosity > 1e-4) ? 0.0 : clamp(P.pcdSourceC.x, 0.0, 2.0);
+    // Radiation-table medium (mriEddyPhysicsVersion 3): filled from the
+    // texture header by kerr_ks_volume_table_header_v1.
+    m.tableMode = 0u;
+    m.tableNR = 0u;
+    m.tableNTheta = 0u;
+    m.tableScattering = 0u;
+    m.tableLnRMin = 0.0;
+    m.tableLnRMax = 0.0;
+    m.tableRgCm = 0.0;
+    m.tableKappaEs = 0.0;
+    return m;
+}
+
+// Returns false when the step must be retried at half size (event
+// enumeration not certified, sub-step cap, a DP5 sub-state failed).  Sets
+// invalid for a physics failure that no step size can fix (fail closed).
+static inline bool trace_kerr_ks_volume_march_v1(
+    KerrKSCartState parent,
+    KerrKSCartState endpoint,
+    float parentStep,
+    float3 d0,
+    float3 d1,
+    float maxFraction,
+    float integrationSpin,
+    float mass,
+    KerrKSInvariantGateV1 gate,
+    KerrKSVolumeMediumV1 medium,
+    KerrRayConstants ray,
+    constant Params& P,
+    float a,
+    float observerT,
+    float massLen,
+    thread KerrKSVolumeAccumV1& acc,
+    thread KerrKSPlaneEventV1& telemetry,
+    thread bool& absorbed,
+    thread float& absorbedFraction,
+    thread bool& invalid,
+    thread uint& retryReason,
+    texture2d<float, access::sample> tableTex)
+{
+    absorbed = false;
+    invalid = false;
+    retryReason = 0u;
+    absorbedFraction = -1.0;
+    float m = clamp(maxFraction, 0.0, 1.0);
+    if (!(m > 0.0)) return true;
+    // Hermite surrogate of the step, reparametrised to t in [0,1] over
+    // s = m t.
+    float4 cx = kerr_ks_slab_hermite_coefficients_v1(
+        parent.X.y, endpoint.X.y, d0.x, d1.x);
+    float4 cy = kerr_ks_slab_hermite_coefficients_v1(
+        parent.X.z, endpoint.X.z, d0.y, d1.y);
+    float4 cz = kerr_ks_slab_hermite_coefficients_v1(
+        parent.X.w, endpoint.X.w, d0.z, d1.z);
+    float4 sc = float4(1.0, m, m * m, m * m * m);
+    KerrKSSlabEventsV1 ev = kerr_ks_slab_events_v1(cx * sc, cy * sc, cz * sc,
+                                                   medium.slab);
+    if ((ev.flags & (KerrKSSlabFlagOverflowV1 | KerrKSSlabFlagBudgetV1 |
+                     KerrKSSlabFlagInvalidV1)) != 0u) {
+        retryReason = 1u;   // slab events not certified on this segment
+        return false;
+    }
+    bool inside = (ev.flags & KerrKSSlabFlagStartInsideV1) != 0u;
+    if (ev.count == 0u && !inside) return true;
+
+    float absH = abs(parentStep);
+    bool field = medium.sigmaTurb > 1e-4;
+    float tPrev = 0.0;
+    for (uint e = 0u; e <= ev.count; ++e) {
+        float tNext = (e < ev.count) ? ev.s[e] : 1.0;
+        if (inside && tNext > tPrev) {
+            acc.crossings += 1u;
+            float s = m * tPrev;
+            float sEnd = m * tNext;
+            uint stepSamples = 0u;
+            float dsTry = sEnd - s;
+            float floorDs = 1.0e-7 * max(m, 1e-3);
+            while (s < sEnd) {
+                if (stepSamples >= KerrKSVolumeStepSampleCapV1) {
+                    retryReason = 2u;   // per-step sub-sample cap
+                    return false;
+                }
+                if (acc.samples >= KerrKSVolumeRaySampleCapV1) {
+                    invalid = true;
+                    return true;
+                }
+                // Sub-step size from the surrogate at s (cheap; no field).
+                float3 xs = float3(trace_kerr_ks_hermite_value_v1(cx, s),
+                                   trace_kerr_ks_hermite_value_v1(cy, s),
+                                   trace_kerr_ks_hermite_value_v1(cz, s));
+                float3 vs = float3(
+                    fma(fma(3.0 * cx.w, s, 2.0 * cx.z), s, cx.y),
+                    fma(fma(3.0 * cy.w, s, 2.0 * cy.z), s, cy.y),
+                    fma(fma(3.0 * cz.w, s, 2.0 * cz.z), s, cz.y));
+                float rS = 0.0, r2S = 0.0, discS = 0.0;
+                float hS = 0.0;
+                if (medium.tableMode != 0u) {
+                    // Table medium: at most half a radial table cell per
+                    // sub-step (hS = 2 cells, ds <= hS / 4).
+                    if (kerr_ks_cartesian_radius(xs, medium.slab.a, rS, r2S, discS)) {
+                        hS = 2.0 * rS * (medium.tableLnRMax - medium.tableLnRMin)
+                           / float(max(medium.tableNR, 2u) - 1u);
+                    }
+                } else if (kerr_ks_cartesian_radius(xs, medium.slab.a, rS, r2S, discS) &&
+                    rS >= medium.slab.rFloor) {
+                    hS = kerr_ks_slab_scale_height_v1(rS, medium.slab);
+                    if ((medium.physV2 & 1u) != 0u) {
+                        // Resolve the physical layer, which can be thinner
+                        // than H_N (PT flux, rim).
+                        float qS = medium.slab.hScale
+                                 * max(1.0 - sqrt(medium.slab.rInH / rS), 0.0) / rS;
+                        float ratioS = max(disk_mri_eddy_h_ratio_v2(
+                            rS, medium.slab.rInH, medium.slab.a), 0.0);
+                        hS = min(hS, rS * clamp(qS * ratioS, medium.slab.hFloor,
+                                                 medium.slab.hCap));
+                    }
+                }
+                float ds = kerr_ks_volume_substep_v1(
+                    sEnd - s, dsTry, hS, length(vs), floorDs);
+                float sMid = s + 0.5 * ds;
+                KerrKSCartState st;
+                if (!trace_kerr_ks_direct_state_v1(
+                        parent, parentStep, sMid, integrationSpin, mass, gate,
+                        st, telemetry)) {
+                    retryReason = 3u;   // fractional DP5 sub-state failed
+                    return false;
+                }
+                KerrState bl;
+                if (!trace_kerr_ks_bl_state_v1(st, a, integrationSpin, mass, bl)) {
+                    invalid = true;
+                    return true;
+                }
+                if (medium.tableMode != 0u) {
+                    KerrKSVolumeTableSampleV1 ts =
+                        kerr_ks_volume_table_sample_v1(bl, medium, ray, tableTex);
+                    acc.samples += 1u;
+                    stepSamples += 1u;
+                    if (ts.status == KerrKSVolumeSampleInvalidV1) {
+                        invalid = true;
+                        return true;
+                    }
+                    bool tsInside = ts.status == KerrKSVolumeSampleInsideV1;
+                    float dTauT = tsInside
+                        ? kerr_ks_volume_table_alpha_max_v1(ts, medium)
+                            * (ts.qFluid * (absH * ds))
+                        : 0.0;
+                    if (kerr_ks_volume_control_v1(dTauT, ds, floorDs, dsTry)) {
+                        continue;   // retry this sub-step shorter
+                    }
+                    if (tsInside &&
+                        kerr_ks_volume_table_accumulate_v1(acc, ts, medium,
+                                                           absH * ds, bl.r)) {
+                        absorbed = true;
+                        absorbedFraction = sMid;
+                        return true;
+                    }
+                    s += ds;
+                    continue;
+                }
+                KerrKSVolumeFieldV1 fld;
+                fld.dn = 0.0;
+                fld.vn = 1.0;
+                fld.valid = 0u;
+                fld.tNT = disk_thin_surface_teff(bl.r * massLen, P);
+                fld.hRatio = ((medium.physV2 & 1u) != 0u)
+                    ? disk_mri_eddy_h_ratio_v2(bl.r, medium.slab.rInH, medium.slab.a)
+                    : 1.0;
+                if (field) {
+                    float phiBL = fmod(bl.phi, 2.0 * M_PI);
+                    if (phiBL < 0.0) phiBL += 2.0 * M_PI;
+                    float dn = 0.0, vn = 1.0;
+                    if (disk_mri_eddy_field_v1(bl.r, phiBL, bl.t - observerT,
+                                               P, dn, vn)) {
+                        fld.dn = dn;
+                        fld.vn = vn;
+                        fld.valid = 1u;
+                    }
+                }
+                KerrKSVolumeSampleV1 smp =
+                    kerr_ks_volume_sample_v1(st.X.yzw, medium, fld, ray);
+                acc.samples += 1u;
+                stepSamples += 1u;
+                if (smp.status == KerrKSVolumeSampleInvalidV1) {
+                    invalid = true;
+                    return true;
+                }
+                float dTauS = (smp.status == KerrKSVolumeSampleInsideV1)
+                    ? smp.alpha * (smp.qFluid * (absH * ds)) : 0.0;
+                if (kerr_ks_volume_control_v1(dTauS, ds, floorDs, dsTry)) {
+                    continue;   // retry this sub-step shorter
+                }
+                if (smp.status == KerrKSVolumeSampleInsideV1 && smp.alpha > 0.0) {
+                    if (kerr_ks_volume_accumulate_v1(acc, smp.alpha, smp.qFluid,
+                                                     absH * ds, smp.g,
+                                                     smp.temperature, smp.fcol,
+                                                     bl.r)) {
+                        absorbed = true;
+                        absorbedFraction = sMid;
+                        return true;
+                    }
+                }
+                s += ds;
+            }
+        }
+        inside = !inside;
+        tPrev = tNext;
+    }
+    return true;
+}
+
+// Writes the direct-linear volume record: emit_{r,phi,z} = observed linear
+// XYZ, noise = -100 (sentinel, as the GRMHD visible route), T = emission-
+// weighted temperature (K), v_disk = {emission-weighted g, residual T_fg,
+// total tau, slab crossings}.  The caller sets terminalStatus.
+static inline void trace_kerr_ks_volume_commit_v1(
+    thread CollisionInfo& info, KerrKSVolumeAccumV1 acc, float3 dir,
+    float qT)
+{
+    info.hit = 1u;
+    info.emit_r_norm = max(acc.xyz.x, 0.0);
+    info.emit_phi = max(acc.xyz.y, 0.0);
+    info.emit_z_norm = max(acc.xyz.z, 0.0);
+    info.noise = -100.0;
+    float w = max(acc.sumW, 1e-30);
+    info.T = (acc.sumW > 0.0) ? acc.sumWT / w : 0.0;
+    info.v_disk = float4((acc.sumW > 0.0) ? acc.sumWG / w : 0.0,
+                         acc.tFg, acc.tau, float(acc.crossings));
+    info.direct_world = float4(dir, qT);
+    // ct = emission-weighted BL radius (M), a source-location diagnostic;
+    // the direct-linear compose branch never reads rec.ct.
+    info.ct = (acc.sumW > 0.0) ? acc.sumWR / w : 0.0;
+}

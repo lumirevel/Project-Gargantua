@@ -1,0 +1,474 @@
+// Shared RT-COV-1a/1b local transfer algebra.  Keeping the validation probe
+// and the opt-in production lane on these exact helpers prevents a validated
+// test-only formula from drifting away from the renderer implementation.
+enum RTCovariantProbeStatus : uint {
+    RTCovariantProbeStatusValid = 0u,
+    RTCovariantProbeStatusInvalidHeader = 1u,
+    RTCovariantProbeStatusInvalidGeometry = 2u,
+    RTCovariantProbeStatusInvalidCanonicalRay = 3u,
+    RTCovariantProbeStatusInvalidVelocity = 4u,
+    RTCovariantProbeStatusInvalidFluidFrame = 5u,
+    RTCovariantProbeStatusInvalidFrequency = 6u,
+    RTCovariantProbeStatusInvalidCoefficients = 7u,
+    RTCovariantProbeStatusNonFiniteOutput = 8u,
+};
+
+// ABI-preserving first-failure telemetry for the production RT-COV-1b
+// segment integrator.  These values are written only into direct_world.x of
+// an invalid terminal ray, where no physical background sample can be
+// committed.  They never alter terminal classification or acceptance gates.
+enum RTCovariantSegmentFailureV1 : uint {
+    RTCovariantSegmentFailureNone = 0u,
+    RTCovariantSegmentFailureInput = 1u,
+    RTCovariantSegmentFailureEndpointRHS = 2u,
+    RTCovariantSegmentFailureDenseState = 3u,
+    RTCovariantSegmentFailureDenseGeometry = 4u,
+    RTCovariantSegmentFailureTexture = 5u,
+    RTCovariantSegmentFailurePrimitive = 6u,
+    // A source-independent preflight found that a dense interpolation node
+    // left the canonical null surface even though the accepted endpoints did
+    // not.  The strict production tracer may refine and retry this segment;
+    // it must never relax the null tolerance or project the momentum.
+    RTCovariantSegmentFailureDenseCanonical = 7u,
+    // Local-state failures use 100 + RTCovariantProbeStatus.
+    RTCovariantSegmentFailurePitch = 8u,
+    RTCovariantSegmentFailurePath = 9u,
+    RTCovariantSegmentFailureCoefficient = 10u,
+    RTCovariantSegmentFailureCoefficientUnits = 11u,
+    RTCovariantSegmentFailureScalarStep = 12u,
+    RTCovariantSegmentFailureForeground = 13u,
+    RTCovariantSegmentFailureOpticalDepth = 14u,
+    RTCovariantSegmentFailureObserverTransfer = 15u,
+    RTCovariantSegmentFailureAccumDiagnostic = 16u,
+    RTCovariantSegmentFailureIntensityIncrement = 17u,
+    // The shared L0 Kerr integrator exhausted hMin with an accepted-endpoint
+    // null residual outside its externally benchmarked binary32 safety
+    // envelope.  This is deliberately distinct from the tighter RT sample
+    // contract above.
+    RTCovariantSegmentFailureEndpointCanonical = 18u,
+};
+
+enum RTCovariantDenseMethodV1 : uint {
+    RTCovariantDenseMethodHermite = 0u,
+    RTCovariantDenseMethodFractionalDP5 = 1u,
+    RTCovariantDenseMethodCarterSeparated = 2u,
+};
+
+// A runtime marker written by the shared selector itself.  Validation reads
+// this value back from Metal; the host report must not infer helper execution
+// from source text or hard-code it to true.
+constant uint RTCovariantDenseSelectorExecutionMarkerV1 = 0x44534C31u; // DSL1
+
+struct RTCovariantDenseCandidateDiagnosticsV1 {
+    float directEmbeddedError;
+    float directRawNull;
+    float separatedCorrection;
+    float qInvariantRelativeDrift;
+    float radialPotentialRelativeDrift;
+    float invariantRelativeAllowance;
+    float correctionRelativeAllowance;
+    float turningSignRelativeFloor;
+};
+
+static inline RTCovariantDenseCandidateDiagnosticsV1
+rt_covariant_dense_candidate_diagnostics_init_v1() {
+    RTCovariantDenseCandidateDiagnosticsV1 value;
+    value.directEmbeddedError = 0.0;
+    value.directRawNull = 0.0;
+    value.separatedCorrection = 0.0;
+    value.qInvariantRelativeDrift = 0.0;
+    value.radialPotentialRelativeDrift = 0.0;
+    value.invariantRelativeAllowance = 0.0;
+    value.correctionRelativeAllowance = 0.0;
+    value.turningSignRelativeFloor = 0.0;
+    return value;
+}
+
+struct RTCovariantKSMetricV1 {
+    float gtt;
+    float gtr;
+    float gtphi;
+    float grr;
+    float grphi;
+    float gthetatheta;
+    float gphiphi;
+    float sigma;
+    float delta;
+    float f;
+};
+
+struct RTCovariantLocalStateV1 {
+    uint status;
+    float4 qCovKS;
+    float4 uConKS;
+    float qFluid;
+    float g;
+    float nuEmit;
+    float uNormResidual;
+    float scaledQNull;
+    float scaledQNullBL;
+    float scaledQNullKS;
+    float beta2;
+    float lapse;
+    float frameResidual;
+    float normalResidual;
+    float normalSpatialResidual;
+    float3 betaSpherical;
+    float gammaFluid;
+    float4 normal;
+    float4 eR;
+    float4 eTheta;
+    float4 ePhi;
+    RTCovariantKSMetricV1 metric;
+};
+
+struct RTCovariantScalarStepV1 {
+    float dAffineMeters;
+    float dLComMeters;
+    float dTau;
+    float transmission;
+    float emittedObserver;
+};
+
+static inline RTCovariantKSMetricV1 rt_covariant_ks_metric_v1(float r,
+                                                               float theta,
+                                                               float a) {
+    float s = sin(theta);
+    float c = cos(theta);
+    float s2 = s * s;
+    float sigma = fma(a * a, c * c, r * r);
+    float f = 2.0 * r / sigma;
+    RTCovariantKSMetricV1 g;
+    g.gtt = -1.0 + f;
+    g.gtr = f;
+    g.gtphi = -a * f * s2;
+    g.grr = 1.0 + f;
+    g.grphi = -a * s2 * (1.0 + f);
+    g.gthetatheta = sigma;
+    g.gphiphi = s2 * (sigma + a * a * s2 * (1.0 + f));
+    g.sigma = sigma;
+    // Match the compensated BL inverse-metric primitive so the null check and
+    // BL->KS covector transform agree on Delta in binary32.
+    g.delta = kerr_compensated_product_sum(r, r - 2.0, a, a);
+    g.f = f;
+    return g;
+}
+
+static inline float rt_covariant_ks_dot_v1(RTCovariantKSMetricV1 g,
+                                            float4 x,
+                                            float4 y) {
+    return g.gtt * x.x * y.x
+         + g.gtr * (x.x * y.y + x.y * y.x)
+         + g.gtphi * (x.x * y.w + x.w * y.x)
+         + g.grr * x.y * y.y
+         + g.grphi * (x.y * y.w + x.w * y.y)
+         + g.gthetatheta * x.z * y.z
+         + g.gphiphi * x.w * y.w;
+}
+
+// Evaluate both coordinate representations before applying either admission
+// threshold.  This helper is diagnostic-preserving: callers still reject when
+// either scaled contraction exceeds the unchanged nullTolerance, but a BL
+// failure no longer leaves the KS field at its zero initializer and thereby
+// masquerades as a successful KS contraction in the failure ledger.
+static inline bool rt_covariant_null_residuals_v1(
+    float r,
+    float theta,
+    float a,
+    float4 qBL,
+    RTCovariantKSMetricV1 ks,
+    thread float4& qKS,
+    thread float& scaledQNullBL,
+    thread float& scaledQNullKS)
+{
+    qKS = float4(0.0);
+    scaledQNullBL = INFINITY;
+    scaledQNullKS = INFINITY;
+
+    KerrInvMetric invBL = kerr_inv_metric(r, theta, a);
+    float qTermT = invBL.gtt * qBL.x * qBL.x;
+    float qTermTPhi = 2.0 * invBL.gtphi * qBL.x * qBL.w;
+    float qTermR = invBL.grr * qBL.y * qBL.y;
+    float qTermTheta = invBL.gthetatheta * qBL.z * qBL.z;
+    float qTermPhi = invBL.gphiphi * qBL.w * qBL.w;
+    float qNull = qTermT + qTermTPhi + qTermR + qTermTheta + qTermPhi;
+    // Normalize a cancellation residual by the actual metric-contraction
+    // terms, not by coordinate covector components whose relative units and
+    // magnitudes change strongly between BL r/theta/phi directions.
+    float qScale = max(abs(qTermT) + abs(qTermTPhi) + abs(qTermR) +
+                       abs(qTermTheta) + abs(qTermPhi), 1.0);
+    scaledQNullBL = abs(qNull) / qScale;
+
+    qKS = float4(
+        qBL.x,
+        qBL.y - (2.0 * r / ks.delta) * qBL.x
+                  - (a / ks.delta) * qBL.w,
+        qBL.z,
+        qBL.w
+    );
+    float sinTheta = sin(theta);
+    float qKSTermT = -(1.0 + ks.f) * qKS.x * qKS.x;
+    float qKSTermTR = 2.0 * ks.f * qKS.x * qKS.y;
+    float qKSTermR = (ks.delta / ks.sigma) * qKS.y * qKS.y;
+    float qKSTermRPhi = 2.0 * (a / ks.sigma) * qKS.y * qKS.w;
+    float qKSTermTheta = (1.0 / ks.sigma) * qKS.z * qKS.z;
+    float qKSTermPhi =
+        (1.0 / (ks.sigma * sinTheta * sinTheta)) * qKS.w * qKS.w;
+    float qNullKS = qKSTermT + qKSTermTR + qKSTermR + qKSTermRPhi +
+                    qKSTermTheta + qKSTermPhi;
+    float qKSScale = max(abs(qKSTermT) + abs(qKSTermTR) + abs(qKSTermR) +
+                         abs(qKSTermRPhi) + abs(qKSTermTheta) +
+                         abs(qKSTermPhi), 1.0);
+    scaledQNullKS = abs(qNullKS) / qKSScale;
+    return all(isfinite(qKS)) && isfinite(scaledQNullBL) &&
+           isfinite(scaledQNullKS);
+}
+
+static inline float rt_covariant_one_minus_exp_v1(float tau) {
+    if (tau < 1.0e-3) {
+        float t2 = tau * tau;
+        return tau * (1.0 - 0.5 * tau + t2 / 6.0
+                     - t2 * tau / 24.0 + t2 * t2 / 120.0);
+    }
+    return 1.0 - precise::exp(-tau);
+}
+
+static inline bool rt_covariant_local_state_v1(
+    float r,
+    float theta,
+    float a,
+    float4 qBL,
+    float3 betaCyl,
+    float qObs,
+    float nuObs,
+    float nullTolerance,
+    thread RTCovariantLocalStateV1& out)
+{
+    out.status = RTCovariantProbeStatusInvalidGeometry;
+    out.qCovKS = float4(0.0);
+    out.uConKS = float4(0.0);
+    out.qFluid = 0.0;
+    out.g = 0.0;
+    out.nuEmit = 0.0;
+    out.uNormResidual = 0.0;
+    out.scaledQNull = 0.0;
+    out.scaledQNullBL = 0.0;
+    out.scaledQNullKS = 0.0;
+    out.beta2 = 0.0;
+    out.lapse = 0.0;
+    out.frameResidual = 0.0;
+    out.normalResidual = 0.0;
+    out.normalSpatialResidual = 0.0;
+    out.betaSpherical = float3(0.0);
+    out.gammaFluid = 0.0;
+    out.normal = float4(0.0);
+    out.eR = float4(0.0);
+    out.eTheta = float4(0.0);
+    out.ePhi = float4(0.0);
+
+    float horizon = 1.0 + sqrt(max(0.0, 1.0 - a * a));
+    if (!isfinite(r) || !isfinite(theta) || !isfinite(a) ||
+        !all(isfinite(qBL)) || !all(isfinite(betaCyl)) ||
+        !(r > horizon) || !(theta > 1.0e-5 && theta < M_PI - 1.0e-5) ||
+        !(abs(a) < 1.0) || !(qObs > 0.0) || !isfinite(qObs)) {
+        return false;
+    }
+
+    RTCovariantKSMetricV1 ks = rt_covariant_ks_metric_v1(r, theta, a);
+    out.metric = ks;
+    if (!(ks.sigma > 0.0) || !(ks.delta > 0.0) || !isfinite(ks.f)) {
+        return false;
+    }
+
+    KerrInvMetric invBL = kerr_inv_metric(r, theta, a);
+    float qTermT = invBL.gtt * qBL.x * qBL.x;
+    float qTermTPhi = 2.0 * invBL.gtphi * qBL.x * qBL.w;
+    float qTermR = invBL.grr * qBL.y * qBL.y;
+    float qTermTheta = invBL.gthetatheta * qBL.z * qBL.z;
+    float qTermPhi = invBL.gphiphi * qBL.w * qBL.w;
+    float qNull = qTermT + qTermTPhi + qTermR + qTermTheta + qTermPhi;
+    // Normalize a cancellation residual by the actual metric-contraction
+    // terms, not by coordinate covector components whose relative units and
+    // magnitudes change strongly between BL r/theta/phi directions.
+    float qScale = max(abs(qTermT) + abs(qTermTPhi) + abs(qTermR) +
+                       abs(qTermTheta) + abs(qTermPhi), 1.0);
+    float scaledQNull = abs(qNull) / qScale;
+    out.scaledQNull = scaledQNull;
+    out.scaledQNullBL = scaledQNull;
+    if (!(nullTolerance > 0.0 && nullTolerance <= 1.0e-3) ||
+        !isfinite(scaledQNull) || scaledQNull > nullTolerance) {
+        out.status = RTCovariantProbeStatusInvalidCanonicalRay;
+        return false;
+    }
+
+    float4 qKS = float4(
+        qBL.x,
+        qBL.y - (2.0 * r / ks.delta) * qBL.x
+                  - (a / ks.delta) * qBL.w,
+        qBL.z,
+        qBL.w
+    );
+    out.qCovKS = qKS;
+    float sinTheta = sin(theta);
+    float qKSTermT = -(1.0 + ks.f) * qKS.x * qKS.x;
+    float qKSTermTR = 2.0 * ks.f * qKS.x * qKS.y;
+    float qKSTermR = (ks.delta / ks.sigma) * qKS.y * qKS.y;
+    float qKSTermRPhi = 2.0 * (a / ks.sigma) * qKS.y * qKS.w;
+    float qKSTermTheta = (1.0 / ks.sigma) * qKS.z * qKS.z;
+    float qKSTermPhi =
+        (1.0 / (ks.sigma * sinTheta * sinTheta)) * qKS.w * qKS.w;
+    float qNullKS = qKSTermT + qKSTermTR + qKSTermR + qKSTermRPhi +
+                    qKSTermTheta + qKSTermPhi;
+    float qKSScale = max(abs(qKSTermT) + abs(qKSTermTR) + abs(qKSTermR) +
+                         abs(qKSTermRPhi) + abs(qKSTermTheta) +
+                         abs(qKSTermPhi), 1.0);
+    float scaledQNullKS = abs(qNullKS) / qKSScale;
+    out.scaledQNullKS = scaledQNullKS;
+    out.scaledQNull = max(scaledQNull, scaledQNullKS);
+    if (!isfinite(scaledQNullKS) || out.scaledQNull > nullTolerance) {
+        out.status = RTCovariantProbeStatusInvalidCanonicalRay;
+        return false;
+    }
+
+    float c = cos(theta);
+    float3 beta = float3(
+        sinTheta * betaCyl.x + c * betaCyl.z,
+        c * betaCyl.x - sinTheta * betaCyl.z,
+        betaCyl.y
+    );
+    float beta2 = dot(beta, beta);
+#if defined(BH_RT_COVARIANT_MUTATE_CLAMP_BETA) && (BH_RT_COVARIANT_MUTATE_CLAMP_BETA)
+    if (isfinite(beta2) && beta2 >= 1.0) {
+        beta *= sqrt(0.998001 / max(beta2, 1.0e-30));
+        beta2 = dot(beta, beta);
+    }
+#endif
+    out.beta2 = beta2;
+    out.betaSpherical = beta;
+    if (!isfinite(beta2) || beta2 < 0.0 || beta2 >= 1.0) {
+        out.status = RTCovariantProbeStatusInvalidVelocity;
+        return false;
+    }
+
+    float lapse = rsqrt(1.0 + ks.f);
+    out.lapse = lapse;
+    float4 normal = float4(1.0 / lapse, -lapse * ks.f, 0.0, 0.0);
+    float phiNorm2 = ks.gphiphi - ks.grphi * ks.grphi / ks.grr;
+    if (!(ks.grr > 0.0) || !(ks.gthetatheta > 0.0) ||
+        !(phiNorm2 > 0.0)) {
+        out.status = RTCovariantProbeStatusInvalidFluidFrame;
+        return false;
+    }
+    float4 eR = float4(0.0, rsqrt(ks.grr), 0.0, 0.0);
+    float4 eTheta = float4(0.0, 0.0, rsqrt(ks.gthetatheta), 0.0);
+    float phiNorm = sqrt(phiNorm2);
+    float4 ePhi = float4(
+        0.0, -(ks.grphi / ks.grr) / phiNorm, 0.0, 1.0 / phiNorm
+    );
+    float gammaFluid = rsqrt(1.0 - beta2);
+    out.gammaFluid = gammaFluid;
+    out.normal = normal;
+    out.eR = eR;
+    out.eTheta = eTheta;
+    out.ePhi = ePhi;
+    float4 uKS = gammaFluid * (
+        normal + beta.x * eR + beta.y * eTheta + beta.z * ePhi
+    );
+    out.uConKS = uKS;
+    out.uNormResidual = abs(rt_covariant_ks_dot_v1(ks, uKS, uKS) + 1.0);
+    out.normalResidual = abs(rt_covariant_ks_dot_v1(ks, normal, normal) + 1.0);
+    out.normalSpatialResidual = max(
+        abs(rt_covariant_ks_dot_v1(ks, normal, eR)),
+        max(abs(rt_covariant_ks_dot_v1(ks, normal, eTheta)),
+            abs(rt_covariant_ks_dot_v1(ks, normal, ePhi)))
+    );
+    float4 axes[3] = {eR, eTheta, ePhi};
+    for (uint i = 0u; i < 3u; ++i) {
+        for (uint j = 0u; j < 3u; ++j) {
+            float expected = i == j ? 1.0 : 0.0;
+            out.frameResidual = max(out.frameResidual, abs(
+                rt_covariant_ks_dot_v1(ks, axes[i], axes[j]) - expected
+            ));
+        }
+    }
+    if (!all(isfinite(uKS)) || !(uKS.x > 0.0) ||
+        out.uNormResidual > 2.0e-5 || out.normalResidual > 2.0e-5 ||
+        out.frameResidual > 2.0e-5 || out.normalSpatialResidual > 2.0e-5) {
+        out.status = RTCovariantProbeStatusInvalidFluidFrame;
+        return false;
+    }
+
+    out.qFluid = dot(qKS, uKS);
+    out.g = qObs / out.qFluid;
+#if defined(BH_RT_COVARIANT_MUTATE_G_ONE) && (BH_RT_COVARIANT_MUTATE_G_ONE)
+    out.g = 1.0;
+#endif
+    out.nuEmit = nuObs * out.qFluid / qObs;
+    if (!(out.qFluid > 0.0) || !(out.g > 0.0) || !(nuObs > 0.0) ||
+        !(out.nuEmit > 0.0) || !isfinite(out.qFluid) ||
+        !isfinite(out.g) || !isfinite(out.nuEmit)) {
+        out.status = RTCovariantProbeStatusInvalidFrequency;
+        return false;
+    }
+    out.status = RTCovariantProbeStatusValid;
+    return true;
+}
+
+// The HDF5 exact-vector contract stores b in the fluid-comoving,
+// rotation-free boost of the normal-observer orthonormal cylindrical triad.
+// Boost the photon covector into that same rest basis before evaluating the
+// synchrotron pitch angle.  The past/future sign of q=-k cancels under |cos|.
+static inline bool rt_covariant_comoving_pitch_v1(
+    thread const RTCovariantLocalStateV1& local,
+    float theta,
+    float3 bCyl,
+    thread float& sinPitch,
+    thread float& bCodeMagnitude)
+{
+    sinPitch = 0.0;
+    bCodeMagnitude = 0.0;
+    if (local.status != RTCovariantProbeStatusValid ||
+        !all(isfinite(bCyl)) || !isfinite(theta)) return false;
+    float s = sin(theta);
+    float c = cos(theta);
+    float3 bSpherical = float3(
+        s * bCyl.x + c * bCyl.z,
+        c * bCyl.x - s * bCyl.z,
+        bCyl.y
+    );
+    bCodeMagnitude = length(bSpherical);
+    if (!isfinite(bCodeMagnitude) || bCodeMagnitude < 0.0) return false;
+    if (bCodeMagnitude == 0.0) {
+        sinPitch = 0.0;
+        return true;
+    }
+
+    float qNormal = dot(local.qCovKS, local.normal);
+    float3 qSpatialNormal = float3(
+        dot(local.qCovKS, local.eR),
+        dot(local.qCovKS, local.eTheta),
+        dot(local.qCovKS, local.ePhi)
+    );
+    float betaDotQ = dot(local.betaSpherical, qSpatialNormal);
+    // gamma^2/(gamma+1) == (gamma-1)/beta^2, but the former remains stable
+    // when beta is small and matches the HDF5 preprocessing boost exactly.
+    float boostLongitudinal =
+        (local.gammaFluid * local.gammaFluid /
+         (local.gammaFluid + 1.0)) * betaDotQ;
+    float3 qSpatialFluid = qSpatialNormal
+        + (boostLongitudinal + local.gammaFluid * qNormal)
+            * local.betaSpherical;
+    float qSpatialMagnitude = length(qSpatialFluid);
+    float nullFrameResidual = abs(qSpatialMagnitude - local.qFluid) /
+        max(local.qFluid, 1.0e-30);
+    if (!all(isfinite(qSpatialFluid)) || !(qSpatialMagnitude > 0.0) ||
+        !isfinite(nullFrameResidual) || nullFrameResidual > 2.0e-3) {
+        return false;
+    }
+    float cosPitch = abs(dot(qSpatialFluid, bSpherical)) /
+        max(qSpatialMagnitude * bCodeMagnitude, 1.0e-30);
+    if (!isfinite(cosPitch) || cosPitch > 1.0 + 2.0e-4) return false;
+    cosPitch = min(cosPitch, 1.0);
+    sinPitch = sqrt(max(1.0 - cosPitch * cosPitch, 0.0));
+    return isfinite(sinPitch);
+}

@@ -1,0 +1,460 @@
+#if defined(BH_ENABLE_KS_OBSERVER_LAUNCH_PROBE) && \
+    (BH_ENABLE_KS_OBSERVER_LAUNCH_PROBE)
+// KS-OBS-1b validation-only observer/tetrad-consumer and canonical launch
+// probe.  This fixed ABI is deliberately isolated from PackedParams,
+// ObserverStateV1, and every renderer dispatch.  It validates a supplied
+// Cartesian ingoing-KS event and tetrad, then performs the pinhole launch
+// exactly once.  It does not construct or transport a camera worldline,
+// integrate a ray, model an aperture, project onto the null shell, reconstruct
+// a Carter constant, or repair/sign-force p_T.
+constant uint KerrKSObserverLaunchProbeVersionV1 = 1u;
+constant uint KerrKSObserverLaunchProbeInputBytesV1 = 256u;
+constant uint KerrKSObserverLaunchProbeOutputBytesV1 = 320u;
+constant uint KerrKSObserverStateVersionV2 = 2u;
+constant uint KerrKSObserverStateBytesV2 = 128u;
+constant float KerrKSObserverLaunchToleranceMaximumV1 = 1.0e-4;
+
+enum KerrKSObserverLaunchProbeStatusV1 : uint {
+    KerrKSObserverLaunchProbeValidV1 = 0u,
+    KerrKSObserverLaunchProbeInvalidHeaderV1 = 1u,
+    KerrKSObserverLaunchProbeInvalidObserverHeaderV1 = 2u,
+    KerrKSObserverLaunchProbeInvalidInputV1 = 3u,
+    KerrKSObserverLaunchProbeInvalidGeometryV1 = 4u,
+    KerrKSObserverLaunchProbeInvalidTetradV1 = 5u,
+    KerrKSObserverLaunchProbeInvalidDirectionV1 = 6u,
+    KerrKSObserverLaunchProbeInvalidLaunchV1 = 7u,
+    KerrKSObserverLaunchProbeInvalidInvariantV1 = 8u,
+    KerrKSObserverLaunchProbeNonFiniteOutputV1 = 9u,
+};
+
+struct KerrKSObserverStateV2 {
+    uint4 header;       // version=2, bytes=128, flags=0, reserved=0
+    float4 eventKS;     // contravariant (T,x,y,z)
+    float4 uKS;         // future unit timelike observer
+    float4 rightKS;     // metric-unit camera right
+    float4 upKS;        // metric-unit camera up
+    float4 backKS;      // metric-unit camera back
+    float4 scales;      // massSolar, a/M, r_g, t_g
+    float4 diagnostics; // properTime, supplied u residual, Gram residual, handedness
+};
+
+struct KerrKSObserverLaunchProbeInputV1 {
+    uint4 header; // version=1, bytes=256, rowID=gid, flags=0
+    KerrKSObserverStateV2 observer;
+    float4 pinhole;    // xi, eta, focalPixels, omegaObserver
+    float4 spacetime;  // a, M, expectedEventT, reserved=0
+    float4 tolerances; // Gram, normalized-null, qObs, eventT
+    float4 expected;   // pT sign (-1,0,+1), pPhi, reserved=0, reserved=0
+    float4 reserved0;
+    float4 reserved1;
+    float4 reserved2;
+};
+
+struct KerrKSObserverLaunchProbeOutputV1 {
+    uint4 header; // version=1, bytes=320, rowID=gid, status
+    float4 eventKS;
+    float4 qKS;
+    float4 pKS;
+    float4 nLocal;        // nx,ny,nz,|n|
+    float4 observerChecks;// uNorm, Gram max, handedness, qObs
+    float4 rayChecks;     // q.p, 2H, pPhi, pT
+    float4 metric0;
+    float4 metric1;
+    float4 metric2;
+    float4 metric3;
+    float4 inverse0;
+    float4 inverse1;
+    float4 inverse2;
+    float4 inverse3;
+    float4 directionChecks; // reconstructed right/up/back, raise/lower max
+    uint4 contractFlags;    // ABI markers only; not scientific evidence
+    float4 reserved0;
+    float4 reserved1;
+    float4 reserved2;
+};
+
+static inline KerrKSObserverLaunchProbeOutputV1
+kerr_ks_observer_launch_empty_v1(uint gid) {
+    KerrKSObserverLaunchProbeOutputV1 out;
+    out.header = uint4(KerrKSObserverLaunchProbeVersionV1,
+                       KerrKSObserverLaunchProbeOutputBytesV1,
+                       gid, KerrKSObserverLaunchProbeInvalidHeaderV1);
+    out.eventKS = float4(0.0);
+    out.qKS = float4(0.0);
+    out.pKS = float4(0.0);
+    out.nLocal = float4(0.0);
+    out.observerChecks = float4(0.0);
+    out.rayChecks = float4(0.0);
+    out.metric0 = float4(0.0);
+    out.metric1 = float4(0.0);
+    out.metric2 = float4(0.0);
+    out.metric3 = float4(0.0);
+    out.inverse0 = float4(0.0);
+    out.inverse1 = float4(0.0);
+    out.inverse2 = float4(0.0);
+    out.inverse3 = float4(0.0);
+    out.directionChecks = float4(0.0);
+    out.contractFlags = uint4(0u);
+    out.reserved0 = float4(0.0);
+    out.reserved1 = float4(0.0);
+    out.reserved2 = float4(0.0);
+    return out;
+}
+
+static inline float4 kerr_ks_observer_lower_v1(KerrKSCartMetric metric,
+                                                float4 vector) {
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_INVERSE_LOWER) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_INVERSE_LOWER)
+    return float4(dot(metric.inv0, vector), dot(metric.inv1, vector),
+                  dot(metric.inv2, vector), dot(metric.inv3, vector));
+#else
+    return float4(dot(metric.cov0, vector), dot(metric.cov1, vector),
+                  dot(metric.cov2, vector), dot(metric.cov3, vector));
+#endif
+}
+
+static inline float4 kerr_ks_observer_raise_v1(KerrKSCartMetric metric,
+                                                float4 covector) {
+    return float4(dot(metric.inv0, covector), dot(metric.inv1, covector),
+                  dot(metric.inv2, covector), dot(metric.inv3, covector));
+}
+
+static inline float kerr_ks_observer_metric_dot_v1(
+    KerrKSCartMetric metric,
+    float4 first,
+    float4 second) {
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_EUCLIDEAN_TETRAD) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_EUCLIDEAN_TETRAD)
+    return dot(first, second);
+#else
+    return dot(first, kerr_ks_observer_lower_v1(metric, second));
+#endif
+}
+
+static inline float kerr_ks_observer_sum_abs_products_v1(float4 a,
+                                                          float4 b) {
+    return dot(abs(a), abs(b));
+}
+
+kernel void kerrKSObserverLaunchProbeV1(
+    device const KerrKSObserverLaunchProbeInputV1* inputs [[buffer(0)]],
+    device KerrKSObserverLaunchProbeOutputV1* outputs [[buffer(1)]],
+    constant uint& count [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= count) return;
+    KerrKSObserverLaunchProbeOutputV1 out =
+        kerr_ks_observer_launch_empty_v1(gid);
+    KerrKSObserverLaunchProbeInputV1 input = inputs[gid];
+
+    if (input.header.x != KerrKSObserverLaunchProbeVersionV1 ||
+        input.header.y != KerrKSObserverLaunchProbeInputBytesV1 ||
+        input.header.z != gid || input.header.w != 0u) {
+        outputs[gid] = out;
+        return;
+    }
+    out.header.w = KerrKSObserverLaunchProbeInvalidObserverHeaderV1;
+    if (input.observer.header.x != KerrKSObserverStateVersionV2 ||
+        input.observer.header.y != KerrKSObserverStateBytesV2 ||
+        input.observer.header.z != 0u || input.observer.header.w != 0u) {
+        outputs[gid] = out;
+        return;
+    }
+
+    float4 allTolerances = input.tolerances;
+    bool tolerancesValid = all(isfinite(allTolerances)) &&
+        all(allTolerances > float4(0.0)) &&
+        all(allTolerances <=
+            float4(KerrKSObserverLaunchToleranceMaximumV1));
+    float a = input.spacetime.x;
+    float mass = input.spacetime.y;
+    float expectedT = input.spacetime.z;
+    float expectedSpinRatio = a / mass;
+    float spinRatioScale = max(abs(expectedSpinRatio), 1.0);
+    float spinRatioResidual = abs(input.observer.scales.y -
+                                  expectedSpinRatio) / spinRatioScale;
+    bool inputFinite = all(isfinite(input.observer.eventKS)) &&
+        all(isfinite(input.observer.uKS)) &&
+        all(isfinite(input.observer.rightKS)) &&
+        all(isfinite(input.observer.upKS)) &&
+        all(isfinite(input.observer.backKS)) &&
+        all(isfinite(input.observer.scales)) &&
+        all(isfinite(input.observer.diagnostics)) &&
+        all(isfinite(input.pinhole)) && all(isfinite(input.spacetime)) &&
+        all(isfinite(input.reserved0)) &&
+        all(isfinite(input.reserved1)) && all(isfinite(input.reserved2));
+    bool reservedZero = input.spacetime.w == 0.0 &&
+        all(input.reserved0 == float4(0.0)) &&
+        all(input.reserved1 == float4(0.0)) &&
+        all(input.reserved2 == float4(0.0));
+    bool scalesValid = input.observer.scales.x > 0.0 &&
+        input.observer.scales.z > 0.0 && input.observer.scales.w > 0.0 &&
+        spinRatioResidual <= 64.0 * 1.1920928955078125e-7;
+    bool diagnosticsValid = input.observer.diagnostics.y >= 0.0 &&
+        input.observer.diagnostics.z >= 0.0 &&
+        input.observer.diagnostics.y <= allTolerances.x &&
+        input.observer.diagnostics.z <= allTolerances.x &&
+        abs(input.observer.diagnostics.w - 1.0) <= allTolerances.x;
+    out.header.w = KerrKSObserverLaunchProbeInvalidInputV1;
+    if (!inputFinite || !reservedZero || !tolerancesValid ||
+        !(mass > 0.0) || abs(a) > mass || !scalesValid ||
+        !diagnosticsValid ||
+        !(input.pinhole.z > 0.0) || !(input.pinhole.w > 0.0)) {
+        outputs[gid] = out;
+        return;
+    }
+
+    out.header.w = KerrKSObserverLaunchProbeInvalidGeometryV1;
+    KerrKSCartGeometry geometry;
+    float geometryA = a;
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_ABSOLUTE_SPIN) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_ABSOLUTE_SPIN)
+    geometryA = abs(a);
+#endif
+    if (!kerr_ks_cartesian_geometry(input.observer.eventKS.yzw,
+                                    geometryA, mass, geometry)) {
+        outputs[gid] = out;
+        return;
+    }
+    KerrKSCartMetric metric = kerr_ks_cartesian_metric(geometry);
+    if (!kerr_ks_cartesian_metric_finite(metric)) {
+        outputs[gid] = out;
+        return;
+    }
+    out.metric0 = metric.cov0;
+    out.metric1 = metric.cov1;
+    out.metric2 = metric.cov2;
+    out.metric3 = metric.cov3;
+    out.inverse0 = metric.inv0;
+    out.inverse1 = metric.inv1;
+    out.inverse2 = metric.inv2;
+    out.inverse3 = metric.inv3;
+
+    float4 basis[4] = {input.observer.uKS, input.observer.rightKS,
+                       input.observer.upKS, input.observer.backKS};
+    float expectedDiagonal[4] = {-1.0, 1.0, 1.0, 1.0};
+    float gramMaximum = 0.0;
+    for (uint row = 0u; row < 4u; ++row) {
+        for (uint column = 0u; column < 4u; ++column) {
+            float target = row == column ? expectedDiagonal[row] : 0.0;
+            gramMaximum = max(
+                gramMaximum,
+                abs(kerr_ks_observer_metric_dot_v1(
+                    metric, basis[row], basis[column]) - target)
+            );
+        }
+    }
+    float uNorm = kerr_ks_observer_metric_dot_v1(
+        metric, input.observer.uKS, input.observer.uKS
+    );
+    float metricDeterminant = determinant(float4x4(
+        metric.cov0, metric.cov1, metric.cov2, metric.cov3
+    ));
+    float tetradDeterminant = determinant(float4x4(
+        input.observer.uKS, input.observer.rightKS,
+        input.observer.upKS, input.observer.backKS
+    ));
+    float handedness = metricDeterminant < 0.0
+        ? sqrt(-metricDeterminant) * tetradDeterminant
+        : NAN;
+    float rootOnePlusF = sqrt(1.0 + geometry.f);
+    float4 sliceNormal = float4(
+        rootOnePlusF,
+        -geometry.f * geometry.n / rootOnePlusF
+    );
+    float timeOrientation = kerr_ks_observer_metric_dot_v1(
+        metric, input.observer.uKS, sliceNormal
+    );
+    out.observerChecks = float4(uNorm, gramMaximum, handedness, 0.0);
+    out.header.w = KerrKSObserverLaunchProbeInvalidTetradV1;
+    if (!isfinite(metricDeterminant) || !isfinite(handedness) ||
+        !isfinite(timeOrientation) || !(timeOrientation < 0.0) ||
+        abs(uNorm + 1.0) > allTolerances.x ||
+        gramMaximum > allTolerances.x ||
+        abs(handedness - 1.0) > allTolerances.x) {
+        outputs[gid] = out;
+        return;
+    }
+
+    out.header.w = KerrKSObserverLaunchProbeInvalidDirectionV1;
+    float3 rawDirection = float3(input.pinhole.x,
+                                 input.pinhole.y,
+                                 -input.pinhole.z);
+    float rawNorm = length(rawDirection);
+    if (!(rawNorm > 0.0) || !isfinite(rawNorm)) {
+        outputs[gid] = out;
+        return;
+    }
+    float3 nLocal = rawDirection / rawNorm;
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_REVERSE_DIRECTION) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_REVERSE_DIRECTION)
+    nLocal = -nLocal;
+#endif
+    float nNorm = length(nLocal);
+    out.nLocal = float4(nLocal, nNorm);
+    if (!all(isfinite(nLocal)) || !isfinite(nNorm) ||
+        abs(nNorm - 1.0) > allTolerances.x) {
+        outputs[gid] = out;
+        return;
+    }
+
+    float4 spatial = nLocal.x * input.observer.rightKS +
+                     nLocal.y * input.observer.upKS +
+                     nLocal.z * input.observer.backKS;
+    float launchOmega = input.pinhole.w;
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_FORCE_UNIT_OMEGA) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_FORCE_UNIT_OMEGA)
+    launchOmega = 1.0;
+#endif
+    float4 launchU = input.observer.uKS;
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_IGNORE_OBSERVER_MOTION) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_IGNORE_OBSERVER_MOTION)
+    launchU = sliceNormal;
+#endif
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_FUTURE_RAY) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_FUTURE_RAY)
+    float4 qKS = launchOmega * (launchU + spatial);
+#else
+    float4 qKS = launchOmega * (-launchU + spatial);
+#endif
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_POSTLAUNCH_RESCALE) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_POSTLAUNCH_RESCALE)
+    qKS.yzw *= 1.001;
+#endif
+    float4 pKS = kerr_ks_observer_lower_v1(metric, qKS);
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_ABS_PT) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_ABS_PT)
+    pKS.x = abs(pKS.x);
+#endif
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_POSITIVE_PT_FLOOR) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_POSITIVE_PT_FLOOR)
+    pKS.x = max(pKS.x, 1.0e-4 * launchOmega);
+#endif
+    float4 raised = kerr_ks_observer_raise_v1(metric, pKS);
+    float qObserver = dot(pKS, input.observer.uKS);
+    float qNull = dot(pKS, qKS);
+    float twoH = dot(pKS, raised);
+    float pPhi = fma(input.observer.eventKS.y, pKS.z,
+                     -input.observer.eventKS.z * pKS.y);
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_PPHI_PLUS) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_PPHI_PLUS)
+    pPhi = fma(input.observer.eventKS.y, pKS.z,
+               input.observer.eventKS.z * pKS.y);
+#endif
+    float3 reconstructed = float3(
+        kerr_ks_observer_metric_dot_v1(metric, qKS,
+                                       input.observer.rightKS),
+        kerr_ks_observer_metric_dot_v1(metric, qKS,
+                                       input.observer.upKS),
+        kerr_ks_observer_metric_dot_v1(metric, qKS,
+                                       input.observer.backKS)
+    ) / input.pinhole.w;
+    float raiseLowerMaximum = max(
+        max(abs(raised.x - qKS.x), abs(raised.y - qKS.y)),
+        max(abs(raised.z - qKS.z), abs(raised.w - qKS.w))
+    );
+    out.header.w = KerrKSObserverLaunchProbeInvalidLaunchV1;
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_EVENT_T_ZERO) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_EVENT_T_ZERO)
+    out.eventKS = float4(0.0, input.observer.eventKS.yzw);
+#else
+    out.eventKS = input.observer.eventKS;
+#endif
+    out.qKS = qKS;
+    out.pKS = pKS;
+    out.observerChecks.w = qObserver;
+    out.rayChecks = float4(qNull, twoH, pPhi, pKS.x);
+    out.directionChecks = float4(reconstructed, raiseLowerMaximum);
+    out.contractFlags = uint4(
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_POSTLAUNCH_RESCALE) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_POSTLAUNCH_RESCALE)
+        0u,
+#else
+        1u,
+#endif
+#if (defined(BH_KS_OBSERVER_LAUNCH_MUTATE_ABS_PT) && \
+     (BH_KS_OBSERVER_LAUNCH_MUTATE_ABS_PT)) || \
+    (defined(BH_KS_OBSERVER_LAUNCH_MUTATE_POSITIVE_PT_FLOOR) && \
+     (BH_KS_OBSERVER_LAUNCH_MUTATE_POSITIVE_PT_FLOOR))
+        0u,
+#else
+        1u,
+#endif
+        1u,
+#if defined(BH_KS_OBSERVER_LAUNCH_MUTATE_EVENT_T_ZERO) && \
+    (BH_KS_OBSERVER_LAUNCH_MUTATE_EVENT_T_ZERO)
+        0u
+#else
+        1u
+#endif
+    );
+
+    float qNullScale = max(
+        kerr_ks_observer_sum_abs_products_v1(pKS, qKS),
+        max(input.pinhole.w * input.pinhole.w,
+            1.1754943508222875e-38)
+    );
+    float hScale = max(
+        kerr_ks_observer_sum_abs_products_v1(pKS, raised),
+        max(input.pinhole.w * input.pinhole.w,
+            1.1754943508222875e-38)
+    );
+    float qObserverScale = max(max(abs(qObserver), abs(input.pinhole.w)),
+                               1.1754943508222875e-38);
+    float pPhiTermScale = fma(abs(input.observer.eventKS.y), abs(pKS.z),
+                              abs(input.observer.eventKS.z) * abs(pKS.y));
+    float pPhiScale = max(max(pPhiTermScale, abs(input.expected.y)),
+                          1.1754943508222875e-38);
+    float eventTScale = max(abs(expectedT), 1.0);
+    float directionResidual = max(
+        max(abs(reconstructed.x - nLocal.x),
+            abs(reconstructed.y - nLocal.y)),
+        abs(reconstructed.z - nLocal.z)
+    );
+    float pTTermScale = max(dot(abs(metric.cov0), abs(qKS)),
+                            max(input.pinhole.w,
+                                1.1754943508222875e-38));
+    bool expectedFinite = all(isfinite(input.expected));
+    bool expectedReservedZero = input.expected.z == 0.0 &&
+                                input.expected.w == 0.0;
+    bool expectedSignValid = input.expected.x == -1.0 ||
+        input.expected.x == 0.0 || input.expected.x == 1.0;
+    bool pTSignMatches = input.expected.x < 0.0
+        ? pKS.x < -allTolerances.y * pTTermScale
+        : (input.expected.x > 0.0
+            ? pKS.x > allTolerances.y * pTTermScale
+            : abs(pKS.x) <= allTolerances.y * pTTermScale);
+    bool invariantsPass = expectedFinite && expectedReservedZero &&
+        expectedSignValid && qObserver > 0.0 &&
+        abs(qObserver - input.pinhole.w) <=
+            allTolerances.z * qObserverScale &&
+        abs(qNull) <= allTolerances.y * qNullScale &&
+        abs(twoH) <= allTolerances.y * hScale &&
+        raiseLowerMaximum <= allTolerances.x *
+            max(max(length(qKS), length(raised)),
+                1.1754943508222875e-38) &&
+        directionResidual <= allTolerances.x && pTSignMatches &&
+        abs(pPhi - input.expected.y) <= allTolerances.x * pPhiScale &&
+        abs(out.eventKS.x - expectedT) <= allTolerances.w * eventTScale;
+    out.header.w = KerrKSObserverLaunchProbeInvalidInvariantV1;
+    if (!invariantsPass) {
+        outputs[gid] = out;
+        return;
+    }
+
+    bool outputFinite = all(isfinite(out.eventKS)) &&
+        all(isfinite(out.qKS)) && all(isfinite(out.pKS)) &&
+        all(isfinite(out.nLocal)) && all(isfinite(out.observerChecks)) &&
+        all(isfinite(out.rayChecks)) && all(isfinite(out.metric0)) &&
+        all(isfinite(out.metric1)) && all(isfinite(out.metric2)) &&
+        all(isfinite(out.metric3)) && all(isfinite(out.inverse0)) &&
+        all(isfinite(out.inverse1)) && all(isfinite(out.inverse2)) &&
+        all(isfinite(out.inverse3)) &&
+        all(isfinite(out.directionChecks)) &&
+        all(out.reserved0 == float4(0.0)) &&
+        all(out.reserved1 == float4(0.0)) &&
+        all(out.reserved2 == float4(0.0));
+    out.header.w = outputFinite ? KerrKSObserverLaunchProbeValidV1
+                                : KerrKSObserverLaunchProbeNonFiniteOutputV1;
+    outputs[gid] = out;
+}
+#endif

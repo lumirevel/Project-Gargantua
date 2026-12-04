@@ -434,7 +434,10 @@ def main() -> None:
         if path.suffix not in {".swift", ".metal", ".metalh"}:
             continue
         text = path.read_text(encoding="utf-8")
-        if any(token in text for token in dispatch_tokens) and relative != "Blackhole/Metal/volume_rt.metal":
+        if any(token in text for token in dispatch_tokens) and relative not in {
+            "Blackhole/Metal/volume_rt.metal",
+            "Blackhole/Metal/Validation/ks_coordinate_bridge.metalh",
+        }:
             unexpected_dispatch_references.append(relative)
     project_text = (ROOT / "Blackhole.xcodeproj" / "project.pbxproj").read_text(encoding="utf-8")
     production_dispatch_absent = not unexpected_dispatch_references and not any(

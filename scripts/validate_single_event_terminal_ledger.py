@@ -18,6 +18,8 @@ parsing a synthetic buffer in Python is not accepted as evidence.
 
 from __future__ import annotations
 
+from metal_trace_source import trace_source_files
+
 import argparse
 import hashlib
 import json
@@ -306,7 +308,8 @@ def source_hashes() -> dict[str, str]:
         "Blackhole/Sources/Render/Core/RenderExecution.swift",
         "Blackhole/Sources/Render/Core/RenderOutputs.swift",
         "Blackhole/Metal/Compose/kernels.metalh",
-        "Blackhole/Metal/volume_rt.metal",
+        *(str(path.relative_to(ROOT)) for path in
+          trace_source_files(ROOT / "Blackhole/Metal/volume_rt.metal")),
     )
     return {relative: sha256(ROOT / relative) for relative in paths}
 

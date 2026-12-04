@@ -1,0 +1,571 @@
+#if defined(BH_ENABLE_KERR_REFERENCE_KERNEL) && (BH_ENABLE_KERR_REFERENCE_KERNEL)
+// GEO-2 external-reference hook. This opt-in validation kernel has separate
+// versioned buffers and is never dispatched by the renderer. Pinned geokerr
+// supplies a finite-radius canonical checkpoint; the hook validates (without
+// projection or repair) q_t/E=+1, q_phi/E=-Lz/E, q_r/E and q_theta/E, then
+// calls the exact production Kerr DP5(4), adaptive-step, and thin-surface
+// crossing helpers. Infinity-to-checkpoint propagation is deliberately not a
+// production-Metal claim because binary32 Boyer-Lindquist derivatives are not
+// conditioned for the geokerr r~10^7 M screen.
+
+// Phase-2 signed-launch hook. This V1/V3 ABI is opt-in, has no renderer
+// dispatch path, and deliberately starts at one finite observer event inside
+// the ergoregion. It calls the production observer-frequency normalization
+// and canonical Hamiltonian RHS without ever constructing an Lz/E chart.
+constant uint KerrSignedLaunchInputV1Version = 1u;
+constant uint KerrSignedLaunchInputV1ByteSize = 160u;
+constant uint KerrSignedLaunchOutputV3Version = 3u;
+constant uint KerrSignedLaunchOutputV3ByteSize = 192u;
+constant uint KerrSignedLaunchInputFlagValid = 1u << 0;
+
+struct KerrSignedLaunchInputV1 {
+    uint4 header;            // version, byte size, deterministic row id, flags
+    ObserverStateV1 observer;// frozen 128-byte packed physical observer
+    float4 localAndScale;    // n_right, n_up, n_back, positive affine scale
+};
+
+struct KerrSignedLaunchOutputV3 {
+    uint4 header;          // version, byte size, row id, valid=1 or fail-closed=0
+    float4 constants;      // q_t, q_phi, q.u_obs, (q.u_obs)/(q.u_ZAMO)
+    float4 initialState0;  // t, r, theta, phi
+    float4 initialState1;  // p_r, p_theta, Carter Q, raw 2H from production RHS
+    float4 rhs0;           // dt, dr, dtheta, dphi
+    float4 rhs1;           // dp_r, dp_theta, raw 2H, scaled |2H|
+    float4 rawCanonical;   // raw q_t, raw q_phi, raw q.u_obs, raw q.u_ZAMO
+    float4 rawQ;           // affine-scaled contravariant launch q^mu
+    float4 invariants;     // scaled |2H|, radial identity, |q.u_obs-1|, ZAMO ratio
+    float4 mutations;      // abs(q_t): null/local errors; q_t=1: null/local errors
+    float4 escapeControl;  // radial-only, production status, q_t>0, abs(q_t) mutant
+    float4 controls;       // input scale, local norm, raw q.q, scaled raw |q.q|
+};
+
+kernel void traceKerrSignedLaunchV1V3(
+    device const KerrSignedLaunchInputV1* inputs [[buffer(0)]],
+    device KerrSignedLaunchOutputV3* outputs [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    KerrSignedLaunchInputV1 input = inputs[gid];
+    KerrSignedLaunchOutputV3 value;
+    value.header = uint4(KerrSignedLaunchOutputV3Version,
+                         KerrSignedLaunchOutputV3ByteSize,
+                         input.header.z, 0u);
+    value.constants = float4(0.0);
+    value.initialState0 = float4(0.0);
+    value.initialState1 = float4(0.0);
+    value.rhs0 = float4(0.0);
+    value.rhs1 = float4(0.0);
+    value.rawCanonical = float4(0.0);
+    value.rawQ = float4(0.0);
+    value.invariants = float4(0.0);
+    value.mutations = float4(0.0);
+    value.escapeControl = float4(0.0);
+    value.controls = float4(0.0);
+
+    ObserverStateV1 O = input.observer;
+    float3 local = input.localAndScale.xyz;
+    float positiveScale = input.localAndScale.w;
+    float localNorm = length(local);
+    if (input.header.x != KerrSignedLaunchInputV1Version ||
+        input.header.y != KerrSignedLaunchInputV1ByteSize ||
+        input.header.w != KerrSignedLaunchInputFlagValid ||
+        !observer_state_v1_valid(O) ||
+        (O.header.w & ObserverFlagExactAxisLimit) != 0u ||
+        !all(isfinite(input.localAndScale)) ||
+        !(localNorm > 1.0e-8) || !(positiveScale > 0.0) ||
+        abs(O.scales.y) >= 1.0 || !(O.eventBL.y > 1.0)) {
+        outputs[gid] = value;
+        return;
+    }
+
+    float3 nLocal = normalize(local);
+    float4 qUnit = -O.uBL + nLocal.x * O.eRightBL +
+                   nLocal.y * O.eUpBL + nLocal.z * O.eBackBL;
+    float4 q = positiveScale * qUnit;
+    float a = O.scales.y;
+    float r0 = O.eventBL.y;
+    float theta0 = O.eventBL.z;
+    float phi0 = O.eventBL.w;
+    KerrCovMetric cov = kerr_cov_metric(r0, theta0, a);
+    float rawQT = cov.gtt * q.x + cov.gtphi * q.w;
+    float rawQPhi = cov.gtphi * q.x + cov.gphiphi * q.w;
+    float rawQDotObserver = observer_bl_dot(cov, q, O.uBL);
+    float rawNull = observer_bl_dot(cov, q, q);
+    float alphaZamo = sqrt(max((cov.sigma * cov.delta) / max(cov.A, 1e-12), 1e-12));
+    float omegaZamo = (2.0 * a * r0) / max(cov.A, 1e-12);
+    float rawQDotZamo = (rawQT + omegaZamo * rawQPhi) / alphaZamo;
+
+    KerrState state;
+    KerrRayConstants rayConstants;
+    if (!kerr_init_observer_normalized_canonical(
+            q, a, r0, theta0, phi0, O, state, rayConstants)) {
+        outputs[gid] = value;
+        return;
+    }
+
+    KerrDeriv derivative;
+    float rawRHSNull = 0.0;
+    kerr_rhs_hamiltonian(state, a, rayConstants, derivative, rawRHSNull);
+    float scaledNull = trace_kerr_scaled_null_residual(state, a, rayConstants);
+    float carterQ = trace_kerr_carter_q(state, a, rayConstants);
+    float radialPotential = trace_kerr_radial_potential(
+        state.r, a, rayConstants, carterQ
+    );
+    float deltaPr = cov.delta * state.pr;
+    float radialLHS = deltaPr * deltaPr;
+    float radialScale = max(max(abs(radialLHS), abs(radialPotential)), 1.0);
+    float radialResidual = abs(radialLHS - radialPotential) / radialScale;
+    float normalizedQDotObserver = rayConstants.qT * O.uBL.x +
+        state.pr * O.uBL.y + state.ptheta * O.uBL.z +
+        rayConstants.qPhi * O.uBL.w;
+    float normalizedQDotZamo =
+        (rayConstants.qT + omegaZamo * rayConstants.qPhi) / alphaZamo;
+
+    KerrRayConstants absoluteQT = rayConstants;
+    absoluteQT.qT = abs(absoluteQT.qT);
+    float absQTNull = trace_kerr_scaled_null_residual(state, a, absoluteQT);
+    float absQTObserver = absoluteQT.qT * O.uBL.x +
+        state.pr * O.uBL.y + state.ptheta * O.uBL.z +
+        absoluteQT.qPhi * O.uBL.w;
+    KerrRayConstants unitQT = rayConstants;
+    unitQT.qT = 1.0;
+    float unitQTNull = trace_kerr_scaled_null_residual(state, a, unitQT);
+    float unitQTObserver = unitQT.qT * O.uBL.x +
+        state.pr * O.uBL.y + state.ptheta * O.uBL.z +
+        unitQT.qPhi * O.uBL.w;
+
+    // Validation-only terminal classifier control. The first field reproduces
+    // the radial finite-boundary predicate on a synthetic outward state. The
+    // second records the actual production status, which must distinguish
+    // positive-energy escape from a nonpositive-q_t invariant failure.
+    KerrState outerState = state;
+    outerState.r = 64.0;
+    outerState.pr = abs(state.pr) + 1.0;
+    bool radialOnlyEscape = trace_kerr_outer_boundary_outward(
+        outerState, a, 1.0, 32.0
+    );
+    bool positiveInfinityEnergy = rayConstants.qT > 0.0;
+    uint signedBoundaryStatus = trace_kerr_outer_boundary_status(
+        outerState, a, rayConstants, 1.0, 32.0
+    );
+    bool absoluteQTMutantEscape = radialOnlyEscape && abs(rayConstants.qT) > 0.0;
+
+    float rawNullScale = max(rawQDotObserver * rawQDotObserver, 1.0e-30);
+    value.constants = float4(rayConstants.qT, rayConstants.qPhi,
+                             rayConstants.qObs, rayConstants.qObsOverZamo);
+    value.initialState0 = float4(state.t, state.r, state.theta, state.phi);
+    value.initialState1 = float4(state.pr, state.ptheta, carterQ, rawRHSNull);
+    value.rhs0 = float4(derivative.t, derivative.r,
+                        derivative.theta, derivative.phi);
+    value.rhs1 = float4(derivative.pr, derivative.ptheta,
+                        rawRHSNull, scaledNull);
+    value.rawCanonical = float4(rawQT, rawQPhi,
+                                rawQDotObserver, rawQDotZamo);
+    value.rawQ = q;
+    value.invariants = float4(
+        scaledNull,
+        radialResidual,
+        abs(normalizedQDotObserver - 1.0),
+        abs(rayConstants.qObsOverZamo * normalizedQDotZamo - 1.0)
+    );
+    value.mutations = float4(
+        absQTNull, abs(absQTObserver - 1.0),
+        unitQTNull, abs(unitQTObserver - 1.0)
+    );
+    value.escapeControl = float4(
+        radialOnlyEscape ? 1.0 : 0.0,
+        float(signedBoundaryStatus),
+        positiveInfinityEnergy ? 1.0 : 0.0,
+        absoluteQTMutantEscape ? 1.0 : 0.0
+    );
+    value.controls = float4(
+        positiveScale, localNorm, rawNull, abs(rawNull) / rawNullScale
+    );
+    bool outputFinite = kerr_ray_constants_finite(rayConstants) &&
+        trace_kerr_state_finite(state) &&
+        all(isfinite(value.initialState1)) && all(isfinite(value.rhs0)) &&
+        all(isfinite(value.rhs1)) && all(isfinite(value.rawCanonical)) &&
+        all(isfinite(value.rawQ)) && all(isfinite(value.invariants)) &&
+        all(isfinite(value.mutations)) && all(isfinite(value.controls));
+    value.header.w = outputFinite ? 1u : 0u;
+    outputs[gid] = value;
+}
+
+// Phase-1 adapter equivalence hook. It is compiled only with the same explicit
+// reference macro as the external corpus and has no production dispatch path.
+// The frozen scalar RHS below is the pre-refactor q_t=1, q_phi=-Lz/E algebra;
+// the output records exact binary32 deltas against KerrRayConstants.
+constant uint KerrRayConstantsPhase1InputV1Version = 1u;
+constant uint KerrRayConstantsPhase1InputV1ByteSize = 64u;
+constant uint KerrRayConstantsPhase1OutputV1Version = 1u;
+constant uint KerrRayConstantsPhase1OutputV1ByteSize = 64u;
+
+struct KerrRayConstantsPhase1InputV1 {
+    uint4 header;       // version, byte size, deterministic row id, valid=1
+    float4 legacy;      // Lz/E, qObs/E, qObs/qObs_ZAMO, a/M
+    float4 state0;      // t, r, theta, phi
+    float4 state1;      // q_r/E, q_theta/E, reserved=0, reserved=0
+};
+
+struct KerrRayConstantsPhase1OutputV1 {
+    uint4 header;       // version, byte size, row id, valid=1
+    float4 constants;   // qT, qPhi, qObs, qObsOverZamo
+    float4 rhsDelta0;   // dt, dr, dtheta, dphi: adapter minus scalar legacy
+    float4 rhsDelta1;   // dq_r, dq_theta, null residual, max absolute delta
+};
+
+static inline void kerr_phase1_frozen_scalar_rhs(
+    KerrState s,
+    float a,
+    float photonLzOverE,
+    thread KerrDeriv& dy,
+    thread float& nullResidual)
+{
+    KerrInvMetricPrimitives p = kerr_inv_metric_primitives(s.r, s.theta, a);
+    KerrInvMetric g = kerr_inv_metric_from_primitives(p);
+    KerrInvMetricDerivatives dg =
+        kerr_inv_metric_derivatives_from_primitives(p, g);
+    float qT = 1.0;
+    float qPhi = -photonLzOverE;
+    float pr2 = s.pr * s.pr;
+    float ptheta2 = s.ptheta * s.ptheta;
+    dy.t = g.gtt * qT + g.gtphi * qPhi;
+    dy.phi = g.gtphi * qT + g.gphiphi * qPhi;
+    dy.r = g.grr * s.pr;
+    dy.theta = g.gthetatheta * s.ptheta;
+    dy.pr = -0.5 * (
+        dg.drGtt * qT * qT +
+        2.0 * dg.drGtphi * qT * qPhi +
+        dg.drGphiphi * qPhi * qPhi +
+        dg.drGrr * pr2 + dg.drGthetatheta * ptheta2
+    );
+    dy.ptheta = -0.5 * (
+        dg.dthetaGtt * qT * qT +
+        2.0 * dg.dthetaGtphi * qT * qPhi +
+        dg.dthetaGphiphi * qPhi * qPhi +
+        dg.dthetaGrr * pr2 + dg.dthetaGthetatheta * ptheta2
+    );
+    nullResidual = g.gtt * qT * qT +
+        2.0 * g.gtphi * qT * qPhi +
+        g.gphiphi * qPhi * qPhi +
+        g.grr * pr2 + g.gthetatheta * ptheta2;
+}
+
+kernel void traceKerrRayConstantsPhase1AdapterV1(
+    device const KerrRayConstantsPhase1InputV1* inputs [[buffer(0)]],
+    device KerrRayConstantsPhase1OutputV1* outputs [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    KerrRayConstantsPhase1InputV1 input = inputs[gid];
+    KerrRayConstantsPhase1OutputV1 value;
+    value.header = uint4(KerrRayConstantsPhase1OutputV1Version,
+                         KerrRayConstantsPhase1OutputV1ByteSize,
+                         input.header.z, 0u);
+    value.constants = float4(0.0);
+    value.rhsDelta0 = float4(0.0);
+    value.rhsDelta1 = float4(0.0);
+    if (input.header.x != KerrRayConstantsPhase1InputV1Version ||
+        input.header.y != KerrRayConstantsPhase1InputV1ByteSize ||
+        input.header.w != 1u || input.state1.z != 0.0 ||
+        input.state1.w != 0.0 || !all(isfinite(input.legacy)) ||
+        !all(isfinite(input.state0)) || !all(isfinite(input.state1)) ||
+        abs(input.legacy.w) >= 1.0 || !(input.state0.y > 1.0)) {
+        outputs[gid] = value;
+        return;
+    }
+
+    KerrState state;
+    state.t = input.state0.x;
+    state.r = input.state0.y;
+    state.theta = input.state0.z;
+    state.phi = input.state0.w;
+    state.pr = input.state1.x;
+    state.ptheta = input.state1.y;
+    KerrRayConstants rayConstants = kerr_ray_constants_phase1_adapter(
+        input.legacy.x, input.legacy.y, input.legacy.z
+    );
+    KerrDeriv adapted;
+    KerrDeriv frozen;
+    float adaptedNull = 0.0;
+    float frozenNull = 0.0;
+    kerr_rhs_hamiltonian(state, input.legacy.w, rayConstants,
+                         adapted, adaptedNull);
+    kerr_phase1_frozen_scalar_rhs(state, input.legacy.w, input.legacy.x,
+                                  frozen, frozenNull);
+    value.constants = float4(rayConstants.qT, rayConstants.qPhi,
+                             rayConstants.qObs, rayConstants.qObsOverZamo);
+    value.rhsDelta0 = float4(adapted.t - frozen.t,
+                             adapted.r - frozen.r,
+                             adapted.theta - frozen.theta,
+                             adapted.phi - frozen.phi);
+    float2 momentumDelta = float2(adapted.pr - frozen.pr,
+                                  adapted.ptheta - frozen.ptheta);
+    float nullDelta = adaptedNull - frozenNull;
+    float maxDelta = max(max(max(abs(value.rhsDelta0.x), abs(value.rhsDelta0.y)),
+                             max(abs(value.rhsDelta0.z), abs(value.rhsDelta0.w))),
+                         max(max(abs(momentumDelta.x), abs(momentumDelta.y)),
+                             abs(nullDelta)));
+    value.rhsDelta1 = float4(momentumDelta, nullDelta, maxDelta);
+    value.header.w = kerr_ray_constants_finite(rayConstants) &&
+                     isfinite(maxDelta) ? 1u : 0u;
+    outputs[gid] = value;
+}
+
+constant uint KerrReferenceRayInputV2Version = 2u;
+constant uint KerrReferenceRayInputV2ByteSize = 96u;
+constant uint KerrReferenceRayOutputV2Version = 2u;
+constant uint KerrReferenceRayOutputV2ByteSize = 176u;
+constant uint KerrReferenceRayInputFlagValid = 1u << 0;
+
+struct KerrReferenceRayInputV2 {
+    uint4 header;       // version, byte size, deterministic ray id, flags
+    float4 initialBL;   // t/M, r/M, theta, wrapped phi
+    float4 constants;   // a/M, Lz/E, Q/E^2, target theta
+    float4 canonical;   // q_r/E, q_theta/E, reserved=0, reserved=0
+    float4 controls;    // initial h/M, tolerance, escape r/M, max affine/M
+    uint4 limits;       // max accepted steps, remaining fields reserved=0
+};
+
+struct KerrReferenceRayOutputV2 {
+    uint4 header;       // version, byte size, ray id, RayTerminalStatus*
+    float4 constants;   // E, Lz/E, Q/E^2, screen theta-mu mismatch
+    float4 initialState0; // t, r, theta, wrapped phi
+    float4 initialState1; // p_r/E, p_theta/E, Q/E^2, raw 2H/E^2
+    float4 invariantDiagnostics; // initial/max scaled |2H|, max |dQ|, max embedded error
+    float4 eventBL;     // t (not equality), r, theta, wrapped phi
+    float4 eventFutureK; // future-directed k^mu/E
+    float4 eventCanonical; // q_r/E, q_theta/E, Q/E^2, event scaled |2H|
+    uint4 counts;       // accepted, rejected, trial guard, crossing ordinal
+    float4 integration; // affine span/M, last h/M, h_min/M, h_max/M
+    float4 terminalState; // r, theta, wrapped phi, q_r/E
+};
+
+static inline bool kerr_reference_init_checkpoint(thread const KerrReferenceRayInputV2& input,
+                                                   thread KerrState& state,
+                                                   thread KerrRayConstants& rayConstants,
+                                                   thread float& checkpointQ,
+                                                   thread float& rawNull,
+                                                   thread float& scaledNull,
+                                                   thread float& qMismatch) {
+    float a = input.constants.x;
+    state.t = input.initialBL.x;
+    state.r = input.initialBL.y;
+    state.theta = input.initialBL.z;
+    state.phi = input.initialBL.w;
+    state.pr = input.canonical.x;
+    state.ptheta = input.canonical.y;
+    rayConstants = kerr_ray_constants_phase1_adapter(input.constants.y, 1.0, 1.0);
+    checkpointQ = input.constants.z;
+    if (!(state.r > 1.0) || abs(a) >= 1.0 ||
+        abs(input.constants.w - 0.5 * M_PI) > 2.0e-6 ||
+        !all(isfinite(input.initialBL)) ||
+        !all(isfinite(input.constants)) ||
+        !all(isfinite(input.canonical)) ||
+        input.canonical.z != 0.0 || input.canonical.w != 0.0) return false;
+
+    KerrDeriv initialDerivative;
+    kerr_rhs_hamiltonian(state, a, rayConstants,
+                         initialDerivative, rawNull);
+    scaledNull = trace_kerr_scaled_null_residual(state, a, rayConstants);
+    float recomputedQ = trace_kerr_carter_q(state, a, rayConstants);
+    qMismatch = abs(recomputedQ - checkpointQ);
+    return trace_kerr_state_finite(state) &&
+           all(isfinite(float4(initialDerivative.t, initialDerivative.r,
+                               initialDerivative.theta, initialDerivative.phi))) &&
+           isfinite(initialDerivative.pr) && isfinite(initialDerivative.ptheta) &&
+           isfinite(rawNull) && isfinite(scaledNull) && isfinite(recomputedQ) &&
+           scaledNull <= 5.0e-5 && qMismatch <= 5.0e-4;
+}
+
+kernel void traceKerrReferenceCorpusV2(
+    constant Params& P [[buffer(0)]],
+    device const KerrReferenceRayInputV2* inputs [[buffer(1)]],
+    device KerrReferenceRayOutputV2* outputs [[buffer(2)]],
+    uint gid [[thread_position_in_grid]])
+{
+    KerrReferenceRayInputV2 input = inputs[gid];
+    KerrReferenceRayOutputV2 value;
+    value.header = uint4(KerrReferenceRayOutputV2Version,
+                         KerrReferenceRayOutputV2ByteSize,
+                         input.header.z, RayTerminalStatusInvalidState);
+    value.constants = float4(0.0);
+    value.initialState0 = float4(0.0);
+    value.initialState1 = float4(0.0);
+    value.invariantDiagnostics = float4(0.0);
+    value.eventBL = float4(0.0);
+    value.eventFutureK = float4(0.0);
+    value.eventCanonical = float4(0.0);
+    value.counts = uint4(0u);
+    value.integration = float4(0.0);
+    value.terminalState = float4(0.0);
+
+    if (input.header.x != KerrReferenceRayInputV2Version ||
+        input.header.y != KerrReferenceRayInputV2ByteSize ||
+        (input.header.w & KerrReferenceRayInputFlagValid) == 0u ||
+        input.limits.x == 0u || input.limits.y != 0u ||
+        input.limits.z != 0u || input.limits.w != 0u) {
+        outputs[gid] = value;
+        return;
+    }
+
+    KerrState state;
+    KerrRayConstants rayConstants;
+    float checkpointQ = 0.0;
+    float initialRawNull = 0.0;
+    float initialScaledNull = 0.0;
+    float qMismatch = 0.0;
+    if (!kerr_reference_init_checkpoint(input, state, rayConstants,
+                                        checkpointQ, initialRawNull,
+                                        initialScaledNull, qMismatch) ||
+        abs(P.spin - input.constants.x) > 2e-6 || FC_METRIC == 0 ||
+        FC_PHYSICS_MODE != 0u) {
+        outputs[gid] = value;
+        return;
+    }
+
+    state.phi = fmod(state.phi, 2.0 * M_PI);
+    if (state.phi < 0.0) state.phi += 2.0 * M_PI;
+    float initialQ = trace_kerr_carter_q(state, input.constants.x,
+                                         rayConstants);
+    float photonLzOverE = kerr_phase1_legacy_photon_lz_over_e(rayConstants);
+    value.constants = float4(1.0, photonLzOverE, checkpointQ, qMismatch);
+    value.initialState0 = float4(state.t, state.r, state.theta, state.phi);
+    value.initialState1 = float4(state.pr, state.ptheta, initialQ, initialRawNull);
+
+    float a = input.constants.x;
+    float massLen = 0.5 * P.rs;
+    float horizon = 1.0 + sqrt(max(0.0, 1.0 - a * a));
+    float hStep = max(input.controls.x, 1e-6);
+    float hMin = max(min(input.controls.x * 0.00125, 6.25e-6), 1e-8);
+    float hMax = max(input.controls.x * 2.0, hMin);
+    float tolerance = max(input.controls.y, 1e-6);
+    float escapeRadiusM = max(input.controls.z, input.initialBL.y);
+    float maxAffineM = max(input.controls.w, 1.0);
+    int targetSteps = min(int(input.limits.x), 40000);
+    int accepted = 0;
+    int rejected = 0;
+    int guard = 0;
+    float affineSpanM = 0.0;
+    float maxScaledNull = initialScaledNull;
+    float maxQDrift = abs(initialQ - checkpointQ);
+    float maxEmbeddedError = 0.0;
+    float3 world0 = conv(state.r * massLen, state.theta, state.phi);
+    uint terminal = RayTerminalStatusStepLimit;
+
+    while (accepted < targetSteps && guard < targetSteps * 12 &&
+           affineSpanM < maxAffineM) {
+        if (trace_kerr_certified_capture_excision(
+                state, a, rayConstants, initialQ, horizon,
+                BH_KERR_CAPTURE_EXCISION_EPS_MULTIPLE, P)) {
+            terminal = RayTerminalStatusHorizonCapture;
+            break;
+        }
+        guard += 1;
+        float distH = max(state.r - horizon, 0.0);
+        float nearH = clamp(distH / 0.8, 0.0, 1.0);
+        float hMaxLocal = max(hMin, hMax * mix(0.08, 1.0, nearH * nearH));
+        KerrState trial = state;
+        float hUsed = hStep;
+        float errNorm = 0.0;
+        float rawNull = 0.0;
+        uint stepResult = trace_kerr_adaptive_step(
+            state, a, rayConstants, hMin, hMaxLocal, tolerance,
+            hStep, trial, hUsed, errNorm, rawNull
+        );
+        if (isfinite(errNorm)) maxEmbeddedError = max(maxEmbeddedError, errNorm);
+        if (stepResult == RayTerminalStatusUnset) {
+            rejected += 1;
+            continue;
+        }
+        if (stepResult != RayTerminalStatusDiskHit) {
+            if (stepResult == RayTerminalStatusAdaptiveRejectLimit) rejected += 1;
+            terminal = stepResult;
+            break;
+        }
+
+        KerrState previous = state;
+        float3 rawWorldPos = conv(trial.r * massLen, trial.theta, trial.phi);
+        KerrSurfaceHitState hit = trace_refine_kerr_surface_hit_state(
+            world0, rawWorldPos, previous, trial, hUsed, a, rayConstants,
+            massLen, disk_emit_min_radius_m(P), tolerance, P
+        );
+        if (hit.valid) {
+            accepted += 1;
+            affineSpanM += hUsed;
+            state = hit.hitState;
+            terminal = RayTerminalStatusDiskHit;
+            KerrDeriv qDerivative;
+            float eventRawNull = 0.0;
+            kerr_rhs_hamiltonian(state, a, rayConstants,
+                                 qDerivative, eventRawNull);
+            float eventScaledNull = trace_kerr_scaled_null_residual(
+                state, a, rayConstants
+            );
+            float eventQ = trace_kerr_carter_q(state, a, rayConstants);
+            maxScaledNull = max(maxScaledNull, eventScaledNull);
+            maxQDrift = max(maxQDrift, abs(eventQ - checkpointQ));
+            value.eventBL = float4(state.t, state.r, state.theta, state.phi);
+            value.eventFutureK = -float4(qDerivative.t, qDerivative.r,
+                                         qDerivative.theta, qDerivative.phi);
+            value.eventCanonical = float4(state.pr, state.ptheta,
+                                           eventQ, eventScaledNull);
+            break;
+        }
+        if (hit.rootAttempted && hit.rootUnresolved) {
+            if (hUsed > hMin * 1.01) {
+                rejected += 1;
+                hStep = max(hMin, 0.5 * hUsed);
+                continue;
+            }
+            terminal = RayTerminalStatusInvalidState;
+            break;
+        }
+
+        accepted += 1;
+        affineSpanM += hUsed;
+        state = trial;
+        if (state.theta < 1e-4) {
+            state.theta = 1e-4;
+            state.ptheta = abs(state.ptheta);
+        } else if (state.theta > M_PI - 1e-4) {
+            state.theta = M_PI - 1e-4;
+            state.ptheta = -abs(state.ptheta);
+        }
+        state.phi = fmod(state.phi, 2.0 * M_PI);
+        if (state.phi < 0.0) state.phi += 2.0 * M_PI;
+
+        float scaledNull = trace_kerr_scaled_null_residual(
+            state, a, rayConstants
+        );
+        float currentQ = trace_kerr_carter_q(state, a, rayConstants);
+        maxScaledNull = max(maxScaledNull, scaledNull);
+        maxQDrift = max(maxQDrift, abs(currentQ - checkpointQ));
+        float3 worldPos = conv(state.r * massLen, state.theta, state.phi);
+
+        world0 = worldPos;
+        if (state.r <= horizon * (1.0 + P.eps)) {
+            terminal = RayTerminalStatusHorizonCapture;
+            break;
+        }
+        KerrInvMetric currentInv = kerr_inv_metric(state.r, state.theta, a);
+        float qRadial = currentInv.grr * state.pr;
+        if (state.r >= escapeRadiusM && qRadial > 0.0) {
+            terminal = RayTerminalStatusOuterEscape;
+            break;
+        }
+    }
+
+    if (terminal == RayTerminalStatusStepLimit && accepted < targetSteps &&
+        guard >= targetSteps * 12) {
+        terminal = RayTerminalStatusAdaptiveRejectLimit;
+    }
+    value.header.w = terminal;
+    value.invariantDiagnostics = float4(initialScaledNull, maxScaledNull,
+                                        maxQDrift, maxEmbeddedError);
+    value.counts = uint4(uint(max(accepted, 0)), uint(max(rejected, 0)),
+                         uint(max(guard, 0)),
+                         terminal == RayTerminalStatusDiskHit ? 1u : 0u);
+    value.integration = float4(affineSpanM, hStep, hMin, hMax);
+    value.terminalState = float4(state.r, state.theta, state.phi, state.pr);
+    outputs[gid] = value;
+}
+#endif

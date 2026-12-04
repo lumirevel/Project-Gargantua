@@ -17,6 +17,8 @@ explicit production orientation tokens introduced by GEO-SIGN-1.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import hashlib
 import json
@@ -511,7 +513,7 @@ def path_sign_audit(analytic: list[dict[str, Any]]) -> tuple[dict[str, float | i
 def production_audit() -> dict[str, bool]:
     gr = (ROOT / "Blackhole" / "Metal" / "gr_math.metal").read_text(encoding="utf-8")
     disk = (ROOT / "Blackhole" / "Metal" / "disk_models.metal").read_text(encoding="utf-8")
-    volume = (ROOT / "Blackhole" / "Metal" / "volume_rt.metal").read_text(encoding="utf-8")
+    volume = read_source(ROOT / "Blackhole" / "Metal" / "volume_rt.metal")
     legacy = (ROOT / "Blackhole" / "Metal" / "VolumeTransport" / "legacy.metal").read_text(encoding="utf-8")
     grmhd = (ROOT / "Blackhole" / "Metal" / "VolumeTransport" / "grmhd.metal").read_text(encoding="utf-8")
     bundle = (ROOT / "Blackhole" / "Metal" / "Bundle" / "ray_bundle.metal").read_text(encoding="utf-8")

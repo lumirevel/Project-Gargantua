@@ -1,0 +1,390 @@
+struct SurfaceHitSegment {
+    bool entered;
+    float tEnter;
+    int segment;
+};
+
+struct SchwarzschildSurfaceHitState {
+    bool valid;
+    bool rootAttempted;
+    bool rootUnresolved;
+    float4 pHit;
+    float4 vHit;
+    float3 hitPos;
+    float3 segStart;
+    float3 segEnd;
+    float dxy;
+    float phiHit;
+};
+
+struct KerrSurfaceHitState {
+    bool valid;
+    bool rootAttempted;
+    bool rootUnresolved;
+    KerrState hitState;
+    float3 hitPos;
+    float3 segStart;
+    float3 segEnd;
+    float dxy;
+    float r_M;
+    float phiHit;
+};
+
+static inline float trace_kerr_scaled_null_residual(
+    thread const KerrState& state,
+    float a,
+    KerrRayConstants rayConstants);
+static inline float trace_kerr_geodesic_scaled_null_cap_v1();
+static inline bool trace_kerr_state_finite(thread const KerrState& state);
+static inline float trace_kerr_carter_q(
+    thread const KerrState& state,
+    float a,
+    KerrRayConstants rayConstants);
+static inline float trace_kerr_radial_potential(
+    float r,
+    float a,
+    KerrRayConstants rayConstants,
+    float carterQ);
+
+static inline bool trace_surface_root_sign_change(float left, float right) {
+    return isfinite(left) && isfinite(right) &&
+           (left == 0.0 || right == 0.0 || signbit(left) != signbit(right));
+}
+
+static inline bool trace_surface_root_strict_sign_change(float left, float right) {
+    return isfinite(left) && isfinite(right) && left != 0.0 && right != 0.0 &&
+           signbit(left) != signbit(right);
+}
+
+// Endpoint ownership is provenance, not root acceptance.  Only an exactly
+// representable zero owns the half-open segment endpoint.  A separate launch-
+// geometry check is responsible for identifying a ray that is truly coplanar
+// with the zero-thickness source; no numerical residual band may turn a
+// shallow but non-coplanar launch into endpoint ownership.
+static inline bool trace_surface_owns_endpoint(float value) {
+    return isfinite(value) && value == 0.0;
+}
+
+// A ray launched exactly in the equatorial plane is not a point event for a
+// zero-thickness equatorial source: if it reaches the emitting annulus it
+// overlaps the surface over an interval.  Preserve that geometry provenance
+// before observer-tetrad and ray-plane arithmetic introduce roundoff.  This is
+// deliberately separate from root residuals and applies only to the exact
+// binary32 geometry declared by the launch.  Until an interval/finite-thickness
+// limb prescription exists, the conservative scientific result is invalid.
+static inline bool trace_razor_thin_launch_is_exactly_coplanar(
+    constant Params& P,
+    ObserverStateV1 O,
+    float3 untransformedDirection)
+{
+    return FC_PHYSICS_MODE == 0u &&
+           !disk_volume_mode_enabled_fc(P) &&
+           isfinite(P.camPos.z) && all(isfinite(untransformedDirection)) &&
+           isfinite(O.eventBL.z) && isfinite(O.uBL.z) &&
+           P.camPos.z == 0.0 && untransformedDirection.z == 0.0 &&
+           O.eventBL.z == 0.5 * M_PI && O.uBL.z == 0.0;
+}
+
+static inline float trace_surface_hermite_value(float f0,
+                                                float f1,
+                                                float m0,
+                                                float m1,
+                                                float x) {
+    float x2 = x * x;
+    float x3 = x2 * x;
+    return (2.0 * x3 - 3.0 * x2 + 1.0) * f0
+         + (x3 - 2.0 * x2 + x) * m0
+         + (-2.0 * x3 + 3.0 * x2) * f1
+         + (x3 - x2) * m1;
+}
+
+// Range of the scalar cubic Hermite interpolant, used only to identify a
+// possible tangent or double crossing before any expensive geodesic trial.
+// The physical bracket is always made from evaluated raw DP states below.
+static inline bool trace_surface_hermite_root_possible(float f0,
+                                                       float f1,
+                                                       float m0,
+                                                       float m1,
+                                                       thread bool& hasInteriorCritical) {
+    hasInteriorCritical = false;
+    float lo = min(f0, f1);
+    float hi = max(f0, f1);
+    float a = 2.0 * f0 + m0 - 2.0 * f1 + m1;
+    float b = -3.0 * f0 - 2.0 * m0 + 3.0 * f1 - m1;
+    float c = m0;
+    float qa = 3.0 * a;
+    float qb = 2.0 * b;
+    float scale = max(max(abs(qa), abs(qb)), max(abs(c), 1.0));
+    if (abs(qa) <= 1.0e-7 * scale) {
+        if (abs(qb) > 1.0e-7 * scale) {
+            float x = -c / qb;
+            if (x > 0.0 && x < 1.0 && isfinite(x)) {
+                hasInteriorCritical = true;
+                float fx = trace_surface_hermite_value(f0, f1, m0, m1, x);
+                lo = min(lo, fx);
+                hi = max(hi, fx);
+            }
+        }
+    } else {
+        float discriminant = qb * qb - 4.0 * qa * c;
+        if (isfinite(discriminant) && discriminant >= 0.0) {
+            float rootDiscriminant = sqrt(discriminant);
+            float invDenom = 0.5 / qa;
+            float x0 = (-qb - rootDiscriminant) * invDenom;
+            float x1 = (-qb + rootDiscriminant) * invDenom;
+            if (x0 > 0.0 && x0 < 1.0 && isfinite(x0)) {
+                hasInteriorCritical = true;
+                float fx = trace_surface_hermite_value(f0, f1, m0, m1, x0);
+                lo = min(lo, fx);
+                hi = max(hi, fx);
+            }
+            if (x1 > 0.0 && x1 < 1.0 && isfinite(x1) &&
+                abs(x1 - x0) > 1.0e-6) {
+                hasInteriorCritical = true;
+                float fx = trace_surface_hermite_value(f0, f1, m0, m1, x1);
+                lo = min(lo, fx);
+                hi = max(hi, fx);
+            }
+        }
+    }
+    return isfinite(lo) && isfinite(hi) && lo <= 0.0 && hi >= 0.0;
+}
+
+// Final event evaluation after the enclosure has already been contracted.
+// For opposite-signed finite endpoints the secant root lies in the bracket;
+// the midpoint fallback covers a nearly singular denominator and float
+// roundoff without weakening the enclosure.
+static inline float trace_surface_final_chord(float sLeft,
+                                              float sRight,
+                                              float fLeft,
+                                              float fRight) {
+    float midpoint = sLeft + 0.5 * (sRight - sLeft);
+    float denominator = fRight - fLeft;
+    if (!isfinite(denominator) || abs(denominator) <= 1.0e-30) return midpoint;
+    float chordFraction = -fLeft / denominator;
+    float chord = sLeft + chordFraction * (sRight - sLeft);
+    return isfinite(chord) && chord > sLeft && chord < sRight
+        ? chord : midpoint;
+}
+
+static inline float trace_schwarzschild_thin_root_value(
+    thread const SchwarzschildState& state,
+    float3 rayPlaneX,
+    float3 rayPlaneY) {
+    return cos(state.phi) * rayPlaneX.z + sin(state.phi) * rayPlaneY.z;
+}
+
+static inline float trace_schwarzschild_thin_root_derivative(
+    thread const SchwarzschildState& state,
+    float backwardQPhiOverE,
+    float3 rayPlaneX,
+    float3 rayPlaneY) {
+    float angularBasis = -sin(state.phi) * rayPlaneX.z
+                       + cos(state.phi) * rayPlaneY.z;
+    return backwardQPhiOverE * angularBasis /
+           max(state.r * state.r, 1.0e-12);
+}
+
+static inline float trace_kerr_thin_root_value(thread const KerrState& state) {
+    return state.theta - 0.5 * M_PI;
+}
+
+static inline float trace_kerr_thin_root_derivative(thread const KerrState& state,
+                                                    float a) {
+    float cosine = cos(state.theta);
+    float sigma = state.r * state.r + a * a * cosine * cosine;
+    return state.ptheta / max(sigma, 1.0e-12);
+}
+
+static inline bool trace_radial_rates_have_one_strict_sign(float left,
+                                                           float middle,
+                                                           float right) {
+    if (!(isfinite(left) && isfinite(middle) && isfinite(right))) return false;
+    float scale = max(max(abs(left), abs(middle)), max(abs(right), 1.0));
+    float floorValue = 1.0e-7 * scale;
+    if (abs(left) <= floorValue || abs(middle) <= floorValue ||
+        abs(right) <= floorValue) return false;
+    return signbit(left) == signbit(middle) &&
+           signbit(middle) == signbit(right);
+}
+
+// Annulus support can only be inferred from event-bracket radii when r is
+// monotone over that bracket.  Evaluating the canonical Hamiltonian rates at
+// both enclosure endpoints and the returned event rejects radial turning and
+// near-spherical ambiguity instead of assuming three radius samples bound an
+// unseen excursion.
+static inline bool trace_schwarzschild_radial_enclosure_monotone(
+    thread const SchwarzschildState& left,
+    thread const SchwarzschildState& middle,
+    thread const SchwarzschildState& right,
+    float backwardQPhiOverE) {
+    SchwarzschildDeriv dl, dm, dr;
+    float nl = 0.0, nm = 0.0, nr = 0.0;
+    if (!schwarzschild_rhs_hamiltonian(left, backwardQPhiOverE, dl, nl) ||
+        !schwarzschild_rhs_hamiltonian(middle, backwardQPhiOverE, dm, nm) ||
+        !schwarzschild_rhs_hamiltonian(right, backwardQPhiOverE, dr, nr)) {
+        return false;
+    }
+    return trace_radial_rates_have_one_strict_sign(dl.r, dm.r, dr.r);
+}
+
+static inline bool trace_kerr_radial_enclosure_monotone(
+    thread const KerrState& left,
+    thread const KerrState& middle,
+    thread const KerrState& right,
+    float a,
+    KerrRayConstants rayConstants) {
+    KerrDeriv dl, dm, dr;
+    float nl = 0.0, nm = 0.0, nr = 0.0;
+    kerr_rhs_hamiltonian(left, a, rayConstants, dl, nl);
+    kerr_rhs_hamiltonian(middle, a, rayConstants, dm, nm);
+    kerr_rhs_hamiltonian(right, a, rayConstants, dr, nr);
+    if (!(isfinite(nl) && isfinite(nm) && isfinite(nr))) return false;
+    return trace_radial_rates_have_one_strict_sign(dl.r, dm.r, dr.r);
+}
+
+// Resolve an equatorial crossing as a definite non-emitting event only when
+// the complete accepted parent segment is conservatively confined to one side
+// of the source annulus.  This is deliberately separate from accepting a disk
+// event state: a near-horizon Boyer-Lindquist trajectory can accumulate more
+// null-conditioning error than the source-event certificate permits, but it
+// need not solve theta=pi/2 to high precision when a conserved-potential
+// enclosure proves that no point on the segment can reach emitting support.
+//
+// The three-state rate gate rejects sampled radial turns.  The Kerr radial
+// potential then proves R(r)>0 across the entire endpoint interval, so q^r
+// cannot change sign between the samples.  A support-clearance envelope keeps
+// brackets that touch either annulus boundary on the normal fail-closed retry
+// path instead of turning a boundary ambiguity into a miss.
+static inline bool trace_kerr_thin_crossing_outside_emission_support(
+    thread const KerrState& left,
+    thread const KerrState& middle,
+    thread const KerrState& right,
+    float a,
+    KerrRayConstants rayConstants,
+    float massLen,
+    float diskEmitMin,
+    float diskEmitMax,
+    float hUsed,
+    float tolerance)
+{
+    if (!(massLen > 0.0) || !(hUsed > 0.0) ||
+        !trace_kerr_state_finite(left) ||
+        !trace_kerr_state_finite(middle) ||
+        !trace_kerr_state_finite(right) ||
+        !kerr_ray_constants_finite(rayConstants)) return false;
+
+    // Retain the same accepted-step jump envelope as the production adaptive
+    // controller.  The midpoint must also remain inside that parent envelope.
+    float rScale = max(left.r, 1.0);
+    float rMin = min(left.r, min(middle.r, right.r));
+    float rMax = max(left.r, max(middle.r, right.r));
+    float thetaMin = min(left.theta, min(middle.theta, right.theta));
+    float thetaMax = max(left.theta, max(middle.theta, right.theta));
+    float phiMin = min(left.phi, min(middle.phi, right.phi));
+    float phiMax = max(left.phi, max(middle.phi, right.phi));
+    if (rMax - rMin > 0.20 * rScale ||
+        thetaMax - thetaMin > 0.12 ||
+        phiMax - phiMin > 0.8) return false;
+
+    float horizon = 1.0 + sqrt(max(0.0, 1.0 - a * a));
+    if (!(rMin > horizon)) return false;
+    float radialSpan = rMax - rMin;
+    float emitMinM = diskEmitMin / massLen;
+    float emitMaxM = diskEmitMax / massLen;
+    if (!(emitMinM > horizon) || !(emitMaxM > emitMinM)) return false;
+    float supportScale = max(max(abs(emitMinM), abs(emitMaxM)), 1.0);
+    float supportClearance = max(8.0 * radialSpan,
+        128.0 * 1.1920928955078125e-7 * supportScale);
+    bool clearlyOutsideSupport =
+        rMax + supportClearance < emitMinM ||
+        rMin - supportClearance > emitMaxM;
+    if (!clearlyOutsideSupport) return false;
+
+    if (!trace_kerr_radial_enclosure_monotone(
+            left, middle, right, a, rayConstants)) return false;
+
+    // Carter Q is conserved analytically.  Use all three independently
+    // reconstructed values, reject excessive drift, and inflate the largest
+    // value before forming K so the lower bound on R is conservative outside
+    // the horizon (Delta > 0).
+    float qLeft = trace_kerr_carter_q(left, a, rayConstants);
+    float qMiddle = trace_kerr_carter_q(middle, a, rayConstants);
+    float qRight = trace_kerr_carter_q(right, a, rayConstants);
+    if (!(isfinite(qLeft) && isfinite(qMiddle) && isfinite(qRight))) return false;
+    float qMin = min(qLeft, min(qMiddle, qRight));
+    float qMax = max(qLeft, max(qMiddle, qRight));
+    float qScale = max(max(abs(qMin), abs(qMax)), 1.0);
+    float qAllowance = max(32.0 * max(tolerance, 1.0e-6) * qScale,
+                           128.0 * 1.1920928955078125e-7 * qScale);
+    if (qMax - qMin > qAllowance) return false;
+    float separationAngular = rayConstants.qPhi + a * rayConstants.qT;
+    float separationK = qMax + qAllowance +
+        separationAngular * separationAngular;
+    if (!(isfinite(separationK) && separationK >= 0.0)) return false;
+
+    float deltaMin = rMin * rMin - 2.0 * rMin + a * a;
+    float deltaMax = rMax * rMax - 2.0 * rMax + a * a;
+    if (!(deltaMin > 0.0) || !(deltaMax > 0.0)) return false;
+    float radialAMin = (rMin * rMin + a * a) * rayConstants.qT +
+                       a * rayConstants.qPhi;
+    float radialAMax = (rMax * rMax + a * a) * rayConstants.qT +
+                       a * rayConstants.qPhi;
+    float potentialMin = radialAMin * radialAMin - deltaMin * separationK;
+    float potentialMax = radialAMax * radialAMax - deltaMax * separationK;
+    float maxAbsA = max(abs(radialAMin), abs(radialAMax));
+    float maxAbsRMinusOne = max(abs(rMin - 1.0), abs(rMax - 1.0));
+    float derivativeBound = 4.0 * rMax * abs(rayConstants.qT) * maxAbsA +
+        2.0 * maxAbsRMinusOne * separationK;
+    float potentialScale = max(max(
+        radialAMin * radialAMin + abs(deltaMin * separationK),
+        radialAMax * radialAMax + abs(deltaMax * separationK)), 1.0);
+    float roundoffMargin = 128.0 * 1.1920928955078125e-7 * potentialScale;
+    float potentialAnchor = max(potentialMin, potentialMax);
+    if (!(isfinite(potentialAnchor) && isfinite(derivativeBound)) ||
+        potentialAnchor <= derivativeBound * radialSpan + roundoffMargin) {
+        return false;
+    }
+
+    return true;
+}
+
+// Crossing predicate for the geodesic-level bisection: inside the disk
+// volume, or past the midplane for thin crossings whose endpoints both stay
+// outside the volume box. The midplane branch requires the trial point to be
+// radially within emission bounds, mirroring segment_enter_disk's validation
+// of the chord z-crossing, so the bracket cannot latch onto an equatorial
+// crossing far outside (or inside) the disk annulus.
+static inline bool trace_refine_crossed(float3 wT,
+                                        float zA,
+                                        float diskEmitMin,
+                                        constant Params& P)
+{
+    if (FC_PHYSICS_MODE == 0u) {
+        if (!(wT.z * zA <= 0.0)) return false;
+        float dxyT = length(wT.xy);
+        return (dxyT > diskEmitMin && dxyT < P.re);
+    }
+    if (inside_disk_volume(wT, P)) return true;
+    if (!(wT.z * zA < 0.0)) return false;
+    float dxyT = length(float2(wT.x, wT.y));
+    return (dxyT > diskEmitMin && dxyT < P.re);
+}
+
+static inline SurfaceHitSegment trace_find_surface_hit_segment(float3 world0,
+                                                               float3 worldMid,
+                                                               float3 worldPos,
+                                                               constant Params& P)
+{
+    float tEnter = 0.0;
+    if (segment_enter_disk(world0, worldMid, P, tEnter)) {
+        return SurfaceHitSegment{true, tEnter, 0};
+    }
+    if (segment_enter_disk(worldMid, worldPos, P, tEnter)) {
+        return SurfaceHitSegment{true, tEnter, 1};
+    }
+    if (segment_enter_disk(world0, worldPos, P, tEnter)) {
+        return SurfaceHitSegment{true, tEnter, 2};
+    }
+    return SurfaceHitSegment{false, 0.0, -1};
+}

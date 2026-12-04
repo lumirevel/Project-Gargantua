@@ -1,0 +1,986 @@
+constant uint KSPrimaryEventCertNoneV1 = 1u;
+constant uint KSPrimaryEventCertEventV1 = 2u;
+constant uint KSPrimaryEventCertAmbiguousV1 = 3u;
+constant uint KSPrimaryEventKindHorizonV1 = 1u;
+constant uint KSPrimaryEventKindEscapeV1 = 2u;
+constant uint KSPrimaryEventCertificatePathNoneV1 = 0u;
+constant uint KSPrimaryEventCertificatePathFastRootFreeV1 = 1u;
+constant uint KSPrimaryEventCertificatePathMonotoneV1 = 2u;
+
+struct KSPrimaryIntervalV1 {
+    float lo;
+    float hi;
+};
+
+struct KSPrimaryHermiteComponentV1 {
+    KSPrimaryIntervalV1 c0;
+    KSPrimaryIntervalV1 c1;
+    KSPrimaryIntervalV1 c2;
+    KSPrimaryIntervalV1 c3;
+    KSPrimaryIntervalV1 d0;
+    KSPrimaryIntervalV1 d1;
+    KSPrimaryIntervalV1 d2;
+    KSPrimaryIntervalV1 positionHull;
+    KSPrimaryIntervalV1 derivativeHull;
+    KSPrimaryIntervalV1 secondDerivativeHull;
+};
+
+struct KSPrimarySurfaceCertificateV1 {
+    uint status;
+    ulong loNumerator;
+    ulong hiNumerator;
+    uint depth;
+    uint valid;
+};
+
+struct KSPrimaryEventCertificateV1 {
+    uint status;
+    uint eventKind;
+    ulong loNumerator;
+    ulong hiNumerator;
+    uint depth;
+    uint valid;
+};
+
+static inline float ks_primary_interval_down_v1(float value) {
+    if (!isfinite(value)) return NAN;
+    float result = nextafter(value, -FLT_MAX);
+    result = nextafter(result, -FLT_MAX);
+    return result;
+}
+
+static inline float ks_primary_interval_up_v1(float value) {
+    if (!isfinite(value)) return NAN;
+    float result = nextafter(value, FLT_MAX);
+    result = nextafter(result, FLT_MAX);
+    return result;
+}
+
+static inline bool ks_primary_interval_finite_v1(
+    KSPrimaryIntervalV1 value) {
+    return isfinite(value.lo) && isfinite(value.hi) &&
+           value.lo <= value.hi;
+}
+
+static inline KSPrimaryIntervalV1 ks_primary_interval_exact_v1(
+    float value) {
+    KSPrimaryIntervalV1 result;
+    result.lo = value;
+    result.hi = value;
+    return result;
+}
+
+static inline bool ks_primary_interval_add_v1(
+    KSPrimaryIntervalV1 a,
+    KSPrimaryIntervalV1 b,
+    thread KSPrimaryIntervalV1& out) {
+    if (!ks_primary_interval_finite_v1(a) ||
+        !ks_primary_interval_finite_v1(b)) return false;
+    out.lo = ks_primary_interval_down_v1(a.lo + b.lo);
+    out.hi = ks_primary_interval_up_v1(a.hi + b.hi);
+    return ks_primary_interval_finite_v1(out);
+}
+
+static inline bool ks_primary_interval_sub_v1(
+    KSPrimaryIntervalV1 a,
+    KSPrimaryIntervalV1 b,
+    thread KSPrimaryIntervalV1& out) {
+    if (!ks_primary_interval_finite_v1(a) ||
+        !ks_primary_interval_finite_v1(b)) return false;
+    out.lo = ks_primary_interval_down_v1(a.lo - b.hi);
+    out.hi = ks_primary_interval_up_v1(a.hi - b.lo);
+    return ks_primary_interval_finite_v1(out);
+}
+
+static inline bool ks_primary_interval_mul_v1(
+    KSPrimaryIntervalV1 a,
+    KSPrimaryIntervalV1 b,
+    thread KSPrimaryIntervalV1& out) {
+    if (!ks_primary_interval_finite_v1(a) ||
+        !ks_primary_interval_finite_v1(b)) return false;
+    float p0 = a.lo * b.lo;
+    float p1 = a.lo * b.hi;
+    float p2 = a.hi * b.lo;
+    float p3 = a.hi * b.hi;
+    if (!isfinite(p0) || !isfinite(p1) ||
+        !isfinite(p2) || !isfinite(p3)) return false;
+    out.lo = ks_primary_interval_down_v1(
+        min(min(p0, p1), min(p2, p3))
+    );
+    out.hi = ks_primary_interval_up_v1(
+        max(max(p0, p1), max(p2, p3))
+    );
+    return ks_primary_interval_finite_v1(out);
+}
+
+static inline bool ks_primary_interval_square_v1(
+    KSPrimaryIntervalV1 value,
+    thread KSPrimaryIntervalV1& out) {
+    if (!ks_primary_interval_finite_v1(value)) return false;
+    if (value.lo <= 0.0 && value.hi >= 0.0) {
+        float endpointMaximum =
+            max(value.lo * value.lo, value.hi * value.hi);
+        if (!isfinite(endpointMaximum)) return false;
+        out.lo = 0.0;
+        out.hi = ks_primary_interval_up_v1(endpointMaximum);
+        return ks_primary_interval_finite_v1(out);
+    }
+    return ks_primary_interval_mul_v1(value, value, out);
+}
+
+static inline KSPrimaryIntervalV1 ks_primary_interval_hull4_v1(
+    KSPrimaryIntervalV1 a,
+    KSPrimaryIntervalV1 b,
+    KSPrimaryIntervalV1 c,
+    KSPrimaryIntervalV1 d) {
+    KSPrimaryIntervalV1 result;
+    result.lo = min(min(a.lo, b.lo), min(c.lo, d.lo));
+    result.hi = max(max(a.hi, b.hi), max(c.hi, d.hi));
+    return result;
+}
+
+static inline bool ks_primary_interval_strict_positive_v1(
+    KSPrimaryIntervalV1 value) {
+    return ks_primary_interval_finite_v1(value) && value.lo > 0.0;
+}
+
+static inline bool ks_primary_interval_strict_negative_v1(
+    KSPrimaryIntervalV1 value) {
+    return ks_primary_interval_finite_v1(value) && value.hi < 0.0;
+}
+
+static inline bool ks_primary_hermite_component_v1(
+    float value0,
+    float value1,
+    float derivative0,
+    float derivative1,
+    thread KSPrimaryHermiteComponentV1& out) {
+    if (!isfinite(value0) || !isfinite(value1) ||
+        !isfinite(derivative0) || !isfinite(derivative1)) {
+        return false;
+    }
+    out.c0 = ks_primary_interval_exact_v1(value0);
+    out.c3 = ks_primary_interval_exact_v1(value1);
+    float oneThird = 1.0 / 3.0;
+    KSPrimaryIntervalV1 third;
+    third.lo = ks_primary_interval_down_v1(oneThird);
+    third.hi = ks_primary_interval_up_v1(oneThird);
+    KSPrimaryIntervalV1 derivative0Third;
+    KSPrimaryIntervalV1 derivative1Third;
+    if (!ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(derivative0),
+            third, derivative0Third) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(derivative1),
+            third, derivative1Third) ||
+        !ks_primary_interval_add_v1(
+            out.c0, derivative0Third, out.c1) ||
+        !ks_primary_interval_sub_v1(
+            out.c3, derivative1Third, out.c2)) {
+        return false;
+    }
+    out.positionHull = ks_primary_interval_hull4_v1(
+        out.c0, out.c1, out.c2, out.c3
+    );
+    KSPrimaryIntervalV1 middleDifference;
+    KSPrimaryIntervalV1 middleDerivative;
+    if (!ks_primary_interval_sub_v1(
+            out.c2, out.c1, middleDifference) ||
+        !ks_primary_interval_mul_v1(
+            middleDifference,
+            ks_primary_interval_exact_v1(3.0),
+            middleDerivative)) {
+        return false;
+    }
+    out.d0 = ks_primary_interval_exact_v1(derivative0);
+    out.d1 = middleDerivative;
+    out.d2 = ks_primary_interval_exact_v1(derivative1);
+    out.derivativeHull.lo =
+        min(out.d0.lo, min(out.d1.lo, out.d2.lo));
+    out.derivativeHull.hi =
+        max(out.d0.hi, max(out.d1.hi, out.d2.hi));
+    KSPrimaryIntervalV1 second0Difference;
+    KSPrimaryIntervalV1 second1Difference;
+    KSPrimaryIntervalV1 second0;
+    KSPrimaryIntervalV1 second1;
+    if (!ks_primary_interval_sub_v1(
+            out.d1, out.d0, second0Difference) ||
+        !ks_primary_interval_sub_v1(
+            out.d2, out.d1, second1Difference) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(2.0),
+            second0Difference, second0) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(2.0),
+            second1Difference, second1)) {
+        return false;
+    }
+    out.secondDerivativeHull.lo = min(second0.lo, second1.lo);
+    out.secondDerivativeHull.hi = max(second0.hi, second1.hi);
+    return ks_primary_interval_finite_v1(out.positionHull) &&
+           ks_primary_interval_finite_v1(out.derivativeHull) &&
+           ks_primary_interval_finite_v1(out.secondDerivativeHull);
+}
+
+static inline bool ks_primary_interval_lerp_v1(
+    KSPrimaryIntervalV1 a,
+    KSPrimaryIntervalV1 b,
+    KSPrimaryIntervalV1 fraction,
+    thread KSPrimaryIntervalV1& out) {
+    KSPrimaryIntervalV1 oneMinus;
+    KSPrimaryIntervalV1 first;
+    KSPrimaryIntervalV1 second;
+    if (!ks_primary_interval_sub_v1(
+            ks_primary_interval_exact_v1(1.0),
+            fraction, oneMinus) ||
+        !ks_primary_interval_mul_v1(oneMinus, a, first) ||
+        !ks_primary_interval_mul_v1(fraction, b, second) ||
+        !ks_primary_interval_add_v1(first, second, out)) {
+        return false;
+    }
+    return true;
+}
+
+static inline bool ks_primary_hermite_evaluate_v1(
+    KSPrimaryHermiteComponentV1 component,
+    float fractionValue,
+    thread KSPrimaryIntervalV1& out) {
+    if (!isfinite(fractionValue) ||
+        fractionValue < 0.0 || fractionValue > 1.0) return false;
+    KSPrimaryIntervalV1 fraction =
+        ks_primary_interval_exact_v1(fractionValue);
+    KSPrimaryIntervalV1 level10;
+    KSPrimaryIntervalV1 level11;
+    KSPrimaryIntervalV1 level12;
+    KSPrimaryIntervalV1 level20;
+    KSPrimaryIntervalV1 level21;
+    return ks_primary_interval_lerp_v1(
+               component.c0, component.c1, fraction, level10) &&
+           ks_primary_interval_lerp_v1(
+               component.c1, component.c2, fraction, level11) &&
+           ks_primary_interval_lerp_v1(
+               component.c2, component.c3, fraction, level12) &&
+           ks_primary_interval_lerp_v1(
+               level10, level11, fraction, level20) &&
+           ks_primary_interval_lerp_v1(
+               level11, level12, fraction, level21) &&
+           ks_primary_interval_lerp_v1(
+               level20, level21, fraction, out);
+}
+
+static inline bool ks_primary_hermite_derivative_evaluate_v1(
+    KSPrimaryHermiteComponentV1 component,
+    float fractionValue,
+    thread KSPrimaryIntervalV1& out) {
+    if (!isfinite(fractionValue) ||
+        fractionValue < 0.0 || fractionValue > 1.0) return false;
+    KSPrimaryIntervalV1 fraction =
+        ks_primary_interval_exact_v1(fractionValue);
+    KSPrimaryIntervalV1 level0;
+    KSPrimaryIntervalV1 level1;
+    return ks_primary_interval_lerp_v1(
+               component.d0, component.d1, fraction, level0) &&
+           ks_primary_interval_lerp_v1(
+               component.d1, component.d2, fraction, level1) &&
+           ks_primary_interval_lerp_v1(
+               level0, level1, fraction, out);
+}
+
+static inline bool ks_primary_surface_value_v1(
+    KSPrimaryIntervalV1 x,
+    KSPrimaryIntervalV1 y,
+    KSPrimaryIntervalV1 z,
+    float spin,
+    float surfaceRadius,
+    thread KSPrimaryIntervalV1& out) {
+    KSPrimaryIntervalV1 x2;
+    KSPrimaryIntervalV1 y2;
+    KSPrimaryIntervalV1 z2;
+    KSPrimaryIntervalV1 rho2;
+    KSPrimaryIntervalV1 temporary;
+    KSPrimaryIntervalV1 spin2;
+    KSPrimaryIntervalV1 radius2;
+    KSPrimaryIntervalV1 radial;
+    KSPrimaryIntervalV1 first;
+    KSPrimaryIntervalV1 second;
+    if (!ks_primary_interval_square_v1(x, x2) ||
+        !ks_primary_interval_square_v1(y, y2) ||
+        !ks_primary_interval_square_v1(z, z2) ||
+        !ks_primary_interval_add_v1(x2, y2, temporary) ||
+        !ks_primary_interval_add_v1(temporary, z2, rho2) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(spin),
+            ks_primary_interval_exact_v1(spin), spin2) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(surfaceRadius),
+            ks_primary_interval_exact_v1(surfaceRadius), radius2) ||
+        !ks_primary_interval_add_v1(radius2, spin2, temporary) ||
+        !ks_primary_interval_sub_v1(temporary, rho2, radial) ||
+        !ks_primary_interval_mul_v1(radius2, radial, first) ||
+        !ks_primary_interval_mul_v1(spin2, z2, second) ||
+        !ks_primary_interval_sub_v1(first, second, out)) {
+        return false;
+    }
+    return true;
+}
+
+static inline bool ks_primary_surface_derivative_from_values_v1(
+    KSPrimaryIntervalV1 x,
+    KSPrimaryIntervalV1 y,
+    KSPrimaryIntervalV1 z,
+    KSPrimaryIntervalV1 dx,
+    KSPrimaryIntervalV1 dy,
+    KSPrimaryIntervalV1 dz,
+    float spin,
+    float surfaceRadius,
+    thread KSPrimaryIntervalV1& out) {
+    KSPrimaryIntervalV1 xdx;
+    KSPrimaryIntervalV1 ydy;
+    KSPrimaryIntervalV1 zdz;
+    KSPrimaryIntervalV1 dotPositionDerivative;
+    KSPrimaryIntervalV1 temporary;
+    KSPrimaryIntervalV1 radius2;
+    KSPrimaryIntervalV1 spin2;
+    KSPrimaryIntervalV1 radialTerm;
+    KSPrimaryIntervalV1 spinTerm;
+    if (!ks_primary_interval_mul_v1(
+            x, dx, xdx) ||
+        !ks_primary_interval_mul_v1(
+            y, dy, ydy) ||
+        !ks_primary_interval_mul_v1(
+            z, dz, zdz) ||
+        !ks_primary_interval_add_v1(xdx, ydy, temporary) ||
+        !ks_primary_interval_add_v1(
+            temporary, zdz, dotPositionDerivative) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(surfaceRadius),
+            ks_primary_interval_exact_v1(surfaceRadius), radius2) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(spin),
+            ks_primary_interval_exact_v1(spin), spin2) ||
+        !ks_primary_interval_mul_v1(
+            radius2, dotPositionDerivative, radialTerm) ||
+        !ks_primary_interval_mul_v1(spin2, zdz, spinTerm) ||
+        !ks_primary_interval_add_v1(
+            radialTerm, spinTerm, temporary) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(-2.0),
+            temporary, out)) {
+        return false;
+    }
+    return true;
+}
+
+static inline bool ks_primary_surface_second_derivative_v1(
+    KSPrimaryHermiteComponentV1 x,
+    KSPrimaryHermiteComponentV1 y,
+    KSPrimaryHermiteComponentV1 z,
+    float spin,
+    float surfaceRadius,
+    thread KSPrimaryIntervalV1& out) {
+    KSPrimaryIntervalV1 dx2;
+    KSPrimaryIntervalV1 dy2;
+    KSPrimaryIntervalV1 dz2;
+    KSPrimaryIntervalV1 xddx;
+    KSPrimaryIntervalV1 yddy;
+    KSPrimaryIntervalV1 zddz;
+    KSPrimaryIntervalV1 velocitySquared;
+    KSPrimaryIntervalV1 positionSecond;
+    KSPrimaryIntervalV1 temporary;
+    KSPrimaryIntervalV1 radius2;
+    KSPrimaryIntervalV1 spin2;
+    KSPrimaryIntervalV1 radialTerm;
+    KSPrimaryIntervalV1 spinTerm;
+    KSPrimaryIntervalV1 zTerm;
+    if (!ks_primary_interval_square_v1(x.derivativeHull, dx2) ||
+        !ks_primary_interval_square_v1(y.derivativeHull, dy2) ||
+        !ks_primary_interval_square_v1(z.derivativeHull, dz2) ||
+        !ks_primary_interval_add_v1(dx2, dy2, temporary) ||
+        !ks_primary_interval_add_v1(
+            temporary, dz2, velocitySquared) ||
+        !ks_primary_interval_mul_v1(
+            x.positionHull, x.secondDerivativeHull, xddx) ||
+        !ks_primary_interval_mul_v1(
+            y.positionHull, y.secondDerivativeHull, yddy) ||
+        !ks_primary_interval_mul_v1(
+            z.positionHull, z.secondDerivativeHull, zddz) ||
+        !ks_primary_interval_add_v1(xddx, yddy, temporary) ||
+        !ks_primary_interval_add_v1(
+            temporary, zddz, positionSecond) ||
+        !ks_primary_interval_add_v1(
+            velocitySquared, positionSecond, temporary) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(surfaceRadius),
+            ks_primary_interval_exact_v1(surfaceRadius), radius2) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(spin),
+            ks_primary_interval_exact_v1(spin), spin2) ||
+        !ks_primary_interval_mul_v1(
+            radius2, temporary, radialTerm) ||
+        !ks_primary_interval_add_v1(dz2, zddz, zTerm) ||
+        !ks_primary_interval_mul_v1(spin2, zTerm, spinTerm) ||
+        !ks_primary_interval_add_v1(
+            radialTerm, spinTerm, temporary) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(-2.0),
+            temporary, out)) {
+        return false;
+    }
+    return true;
+}
+
+static inline bool ks_primary_surface_derivative_v1(
+    KSPrimaryHermiteComponentV1 x,
+    KSPrimaryHermiteComponentV1 y,
+    KSPrimaryHermiteComponentV1 z,
+    float spin,
+    float surfaceRadius,
+    thread KSPrimaryIntervalV1& out) {
+    KSPrimaryIntervalV1 xMid;
+    KSPrimaryIntervalV1 yMid;
+    KSPrimaryIntervalV1 zMid;
+    KSPrimaryIntervalV1 dxMid;
+    KSPrimaryIntervalV1 dyMid;
+    KSPrimaryIntervalV1 dzMid;
+    KSPrimaryIntervalV1 derivativeMid;
+    KSPrimaryIntervalV1 secondDerivative;
+    if (!ks_primary_hermite_evaluate_v1(x, 0.5, xMid) ||
+        !ks_primary_hermite_evaluate_v1(y, 0.5, yMid) ||
+        !ks_primary_hermite_evaluate_v1(z, 0.5, zMid) ||
+        !ks_primary_hermite_derivative_evaluate_v1(x, 0.5, dxMid) ||
+        !ks_primary_hermite_derivative_evaluate_v1(y, 0.5, dyMid) ||
+        !ks_primary_hermite_derivative_evaluate_v1(z, 0.5, dzMid) ||
+        !ks_primary_surface_derivative_from_values_v1(
+            xMid, yMid, zMid, dxMid, dyMid, dzMid,
+            spin, surfaceRadius, derivativeMid) ||
+        !ks_primary_surface_second_derivative_v1(
+            x, y, z, spin, surfaceRadius, secondDerivative)) {
+        return false;
+    }
+    float secondMaximum =
+        max(abs(secondDerivative.lo), abs(secondDerivative.hi));
+    if (!isfinite(secondMaximum)) return false;
+    KSPrimaryIntervalV1 variation;
+    variation.lo = ks_primary_interval_down_v1(-0.5 * secondMaximum);
+    variation.hi = ks_primary_interval_up_v1(0.5 * secondMaximum);
+    return ks_primary_interval_add_v1(derivativeMid, variation, out);
+}
+
+static inline void ks_primary_surface_certificate_init_v1(
+    thread KSPrimarySurfaceCertificateV1& out) {
+    out.status = KSPrimaryEventCertAmbiguousV1;
+    out.loNumerator = 0ul;
+    out.hiNumerator = 0ul;
+    out.depth = 0u;
+    out.valid = 0u;
+}
+
+static inline bool ks_primary_certify_one_surface_v1(
+    KSPrimaryHermiteComponentV1 x,
+    KSPrimaryHermiteComponentV1 y,
+    KSPrimaryHermiteComponentV1 z,
+    float spin,
+    float surfaceRadius,
+    uint eventKind,
+    uint targetDepth,
+    thread KSPrimarySurfaceCertificateV1& out) {
+    ks_primary_surface_certificate_init_v1(out);
+    if ((eventKind != KSPrimaryEventKindHorizonV1 &&
+         eventKind != KSPrimaryEventKindEscapeV1) ||
+        targetDepth == 0u || targetDepth > 23u) {
+        return false;
+    }
+    KSPrimaryIntervalV1 hullValue;
+    if (!ks_primary_surface_value_v1(
+            x.positionHull, y.positionHull, z.positionHull,
+            spin, surfaceRadius, hullValue)) return false;
+    bool outsideHull =
+        eventKind == KSPrimaryEventKindHorizonV1
+        ? ks_primary_interval_strict_negative_v1(hullValue)
+        : ks_primary_interval_strict_positive_v1(hullValue);
+    if (outsideHull) {
+        out.status = KSPrimaryEventCertNoneV1;
+        return true;
+    }
+
+    KSPrimaryIntervalV1 startValue;
+    KSPrimaryIntervalV1 endValue;
+    if (!ks_primary_surface_value_v1(
+            x.c0, y.c0, z.c0, spin, surfaceRadius, startValue) ||
+        !ks_primary_surface_value_v1(
+            x.c3, y.c3, z.c3, spin, surfaceRadius, endValue)) {
+        return false;
+    }
+    bool startOutside =
+        eventKind == KSPrimaryEventKindHorizonV1
+        ? ks_primary_interval_strict_negative_v1(startValue)
+        : ks_primary_interval_strict_positive_v1(startValue);
+    if (!startOutside) {
+        out.depth = 1u;
+        return true;
+    }
+
+    KSPrimaryIntervalV1 derivative;
+    if (!ks_primary_surface_derivative_v1(
+            x, y, z, spin, surfaceRadius, derivative)) return false;
+    // Keep the production-lightweight path inside the same compiled
+    // mutation surface as the general certificate.  This branch exists only
+    // so the negative-control suite can prove that derivative orientation is
+    // actually load bearing; normal builds retain the strict interval test.
+#if defined(BH_KS_CERT_EVENT_MUTATE_SKIP_DERIVATIVE_ORIENTATION) && \
+    (BH_KS_CERT_EVENT_MUTATE_SKIP_DERIVATIVE_ORIENTATION)
+    bool monotone = true;
+#else
+    bool monotone =
+        eventKind == KSPrimaryEventKindHorizonV1
+        ? ks_primary_interval_strict_positive_v1(derivative)
+        : ks_primary_interval_strict_negative_v1(derivative);
+#endif
+    if (!monotone) {
+        out.depth = 2u;
+        return true;
+    }
+    bool endOutside =
+        eventKind == KSPrimaryEventKindHorizonV1
+        ? ks_primary_interval_strict_negative_v1(endValue)
+        : ks_primary_interval_strict_positive_v1(endValue);
+    if (endOutside) {
+        out.status = KSPrimaryEventCertNoneV1;
+        return true;
+    }
+    bool endAcross =
+        eventKind == KSPrimaryEventKindHorizonV1
+        ? ks_primary_interval_strict_positive_v1(endValue)
+        : ks_primary_interval_strict_negative_v1(endValue);
+    if (!endAcross) {
+        out.depth = 3u;
+        return true;
+    }
+
+    ulong numerator = 0ul;
+    uint depth = 0u;
+    for (; depth < targetDepth; ++depth) {
+        ulong middleNumerator = numerator * 2ul + 1ul;
+        uint middleDepth = depth + 1u;
+        float fraction =
+            float(middleNumerator) * exp2(-float(middleDepth));
+        KSPrimaryIntervalV1 middleX;
+        KSPrimaryIntervalV1 middleY;
+        KSPrimaryIntervalV1 middleZ;
+        KSPrimaryIntervalV1 middleValue;
+        if (!ks_primary_hermite_evaluate_v1(
+                x, fraction, middleX) ||
+            !ks_primary_hermite_evaluate_v1(
+                y, fraction, middleY) ||
+            !ks_primary_hermite_evaluate_v1(
+                z, fraction, middleZ) ||
+            !ks_primary_surface_value_v1(
+                middleX, middleY, middleZ,
+                spin, surfaceRadius, middleValue)) {
+            return false;
+        }
+        bool middleOutside =
+            eventKind == KSPrimaryEventKindHorizonV1
+            ? ks_primary_interval_strict_negative_v1(middleValue)
+            : ks_primary_interval_strict_positive_v1(middleValue);
+        bool middleAcross =
+            eventKind == KSPrimaryEventKindHorizonV1
+            ? ks_primary_interval_strict_positive_v1(middleValue)
+            : ks_primary_interval_strict_negative_v1(middleValue);
+        if (middleOutside) {
+            numerator = numerator * 2ul + 1ul;
+        } else if (middleAcross) {
+            numerator = numerator * 2ul;
+        } else {
+            // Strict global monotonicity plus oppositely oriented endpoint
+            // signs already proves exactly one represented-Hermite root in
+            // the current dyadic cell.  If outward interval arithmetic cannot
+            // classify the midpoint, retain that coarser certified cell
+            // instead of discarding the proof.  The fresh fractional-DP5
+            // commit below independently refines and orients the physical
+            // trial path before any terminal is accepted.
+            out.status = KSPrimaryEventCertEventV1;
+            out.loNumerator = numerator;
+            out.hiNumerator = numerator + 1ul;
+            out.depth = depth;
+            out.valid = 1u;
+            return true;
+        }
+    }
+    out.status = KSPrimaryEventCertEventV1;
+    out.loNumerator = numerator;
+    out.hiNumerator = numerator + 1ul;
+    out.depth = targetDepth;
+    out.valid = 1u;
+    return true;
+}
+
+static inline bool ks_primary_surface_bracket_before_v1(
+    KSPrimarySurfaceCertificateV1 first,
+    KSPrimarySurfaceCertificateV1 second) {
+    uint depth = max(first.depth, second.depth);
+    ulong firstHi = first.hiNumerator << (depth - first.depth);
+    ulong secondLo = second.loNumerator << (depth - second.depth);
+    return firstHi < secondLo;
+}
+
+static inline bool ks_primary_certify_events_v1(
+    float3 position0,
+    float3 position1,
+    float3 derivative0,
+    float3 derivative1,
+    float spin,
+    float horizonRadius,
+    float escapeRadius,
+    uint targetDepth,
+    thread KSPrimaryEventCertificateV1& out,
+    thread uint& certificatePath) {
+    out.status = KSPrimaryEventCertAmbiguousV1;
+    out.eventKind = 0u;
+    out.loNumerator = 0ul;
+    out.hiNumerator = 0ul;
+    out.depth = 0u;
+    out.valid = 0u;
+    certificatePath = KSPrimaryEventCertificatePathNoneV1;
+    if (!all(isfinite(position0)) || !all(isfinite(position1)) ||
+        !all(isfinite(derivative0)) || !all(isfinite(derivative1)) ||
+        !isfinite(spin) || !(horizonRadius > 0.0) ||
+        !(escapeRadius > horizonRadius) ||
+        !isfinite(horizonRadius) || !isfinite(escapeRadius)) {
+        return false;
+    }
+    KSPrimaryHermiteComponentV1 x;
+    KSPrimaryHermiteComponentV1 y;
+    KSPrimaryHermiteComponentV1 z;
+    if (!ks_primary_hermite_component_v1(
+            position0.x, position1.x,
+            derivative0.x, derivative1.x, x) ||
+        !ks_primary_hermite_component_v1(
+            position0.y, position1.y,
+            derivative0.y, derivative1.y, y) ||
+        !ks_primary_hermite_component_v1(
+            position0.z, position1.z,
+            derivative0.z, derivative1.z, z)) {
+        return false;
+    }
+
+    // The control-hull Euclidean radius inequalities are sufficient for both
+    // Kerr terminal surfaces and avoid any surface polynomial work far away.
+    KSPrimaryIntervalV1 x2;
+    KSPrimaryIntervalV1 y2;
+    KSPrimaryIntervalV1 z2;
+    KSPrimaryIntervalV1 rho2;
+    KSPrimaryIntervalV1 temporary;
+    KSPrimaryIntervalV1 spin2;
+    KSPrimaryIntervalV1 horizon2;
+    KSPrimaryIntervalV1 escape2;
+    KSPrimaryIntervalV1 horizonLimit;
+    KSPrimaryIntervalV1 horizonMargin;
+    KSPrimaryIntervalV1 escapeMargin;
+    if (!ks_primary_interval_square_v1(x.positionHull, x2) ||
+        !ks_primary_interval_square_v1(y.positionHull, y2) ||
+        !ks_primary_interval_square_v1(z.positionHull, z2) ||
+        !ks_primary_interval_add_v1(x2, y2, temporary) ||
+        !ks_primary_interval_add_v1(temporary, z2, rho2) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(spin),
+            ks_primary_interval_exact_v1(spin), spin2) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(horizonRadius),
+            ks_primary_interval_exact_v1(horizonRadius), horizon2) ||
+        !ks_primary_interval_mul_v1(
+            ks_primary_interval_exact_v1(escapeRadius),
+            ks_primary_interval_exact_v1(escapeRadius), escape2) ||
+        !ks_primary_interval_add_v1(
+            horizon2, spin2, horizonLimit) ||
+        !ks_primary_interval_sub_v1(
+            rho2, horizonLimit, horizonMargin) ||
+        !ks_primary_interval_sub_v1(
+            escape2, rho2, escapeMargin)) {
+        return false;
+    }
+    if (ks_primary_interval_strict_positive_v1(horizonMargin) &&
+        ks_primary_interval_strict_positive_v1(escapeMargin)) {
+        out.status = KSPrimaryEventCertNoneV1;
+        certificatePath = KSPrimaryEventCertificatePathFastRootFreeV1;
+        return true;
+    }
+
+    certificatePath = KSPrimaryEventCertificatePathMonotoneV1;
+    KSPrimarySurfaceCertificateV1 horizon;
+    KSPrimarySurfaceCertificateV1 escape;
+    if (!ks_primary_certify_one_surface_v1(
+            x, y, z, spin, horizonRadius,
+            KSPrimaryEventKindHorizonV1, targetDepth, horizon) ||
+        !ks_primary_certify_one_surface_v1(
+            x, y, z, spin, escapeRadius,
+            KSPrimaryEventKindEscapeV1, targetDepth, escape)) {
+        return false;
+    }
+    if (horizon.status == KSPrimaryEventCertAmbiguousV1 ||
+        escape.status == KSPrimaryEventCertAmbiguousV1) {
+        return true;
+    }
+    bool horizonEvent =
+        horizon.status == KSPrimaryEventCertEventV1 &&
+        horizon.valid != 0u;
+    bool escapeEvent =
+        escape.status == KSPrimaryEventCertEventV1 &&
+        escape.valid != 0u;
+    if (!horizonEvent && !escapeEvent) {
+        out.status = KSPrimaryEventCertNoneV1;
+        return true;
+    }
+    KSPrimarySurfaceCertificateV1 selected;
+    uint selectedKind = 0u;
+    if (horizonEvent && escapeEvent) {
+        if (ks_primary_surface_bracket_before_v1(horizon, escape)) {
+            selected = horizon;
+            selectedKind = KSPrimaryEventKindHorizonV1;
+        } else if (ks_primary_surface_bracket_before_v1(
+                       escape, horizon)) {
+            selected = escape;
+            selectedKind = KSPrimaryEventKindEscapeV1;
+        } else {
+            return true;
+        }
+    } else if (horizonEvent) {
+        selected = horizon;
+        selectedKind = KSPrimaryEventKindHorizonV1;
+    } else {
+        selected = escape;
+        selectedKind = KSPrimaryEventKindEscapeV1;
+    }
+    out.status = KSPrimaryEventCertEventV1;
+    out.eventKind = selectedKind;
+    out.loNumerator = selected.loNumerator;
+    out.hiNumerator = selected.hiNumerator;
+    out.depth = selected.depth;
+    out.valid = 1u;
+    return true;
+}
+
+static inline bool ks_primary_dyadic_float_enclosure_v1(
+    KSPrimaryEventCertificateV1 certificate,
+    thread float& lo,
+    thread float& hi) {
+    if (certificate.valid == 0u ||
+        certificate.loNumerator >= certificate.hiNumerator ||
+        certificate.depth > 23u) {
+        return false;
+    }
+    // targetDepth <= 23 keeps both dyadic numerators exactly representable in
+    // binary32.  Expand the converted endpoints outward by two ULPs so the
+    // direct-DP5 commit cannot narrow the certified rational bracket through
+    // a conversion-rounding accident.  Keep this helper local to the
+    // lightweight production path: importing the probe-only general
+    // certificate ABI here would enlarge every renderer translation unit.
+    float scale = exp2(-float(certificate.depth));
+    float rawLo = float(certificate.loNumerator) * scale;
+    float rawHi = float(certificate.hiNumerator) * scale;
+    if (!isfinite(rawLo) || !isfinite(rawHi)) return false;
+    lo = max(0.0, nextafter(nextafter(rawLo, -FLT_MAX), -FLT_MAX));
+    hi = min(1.0, nextafter(nextafter(rawHi, FLT_MAX), FLT_MAX));
+    return isfinite(lo) && isfinite(hi) && lo < hi;
+}
+
+static inline bool ks_primary_candidate_direct_certified_event_v1(
+    KerrKSCartState parent,
+    float parentStep,
+    float integrationSpin,
+    float mass,
+    KSPrimaryEventCertificateV1 certificate,
+    float horizonRadius,
+    float escapeRadius,
+    float eventRadiusTolerance,
+    float absoluteTolerance,
+    float relativeTolerance,
+    float hamiltonianCap,
+    float initialPT,
+    float initialPPhi,
+    float momentumScale,
+    float killingCap,
+    float initialKillingTensor,
+    float killingTensorScale,
+    float killingTensorCap,
+    thread KerrKSCartEventCandidate& out)
+{
+    ks_primary_candidate_empty_event_v1(parent, out);
+    if (certificate.status != KSPrimaryEventCertEventV1 ||
+        certificate.valid == 0u ||
+        (certificate.eventKind != KSPrimaryEventKindHorizonV1 &&
+         certificate.eventKind != KSPrimaryEventKindEscapeV1)) {
+        return false;
+    }
+    float lower = 0.0;
+    float upper = 0.0;
+    if (!ks_primary_dyadic_float_enclosure_v1(
+            certificate, lower, upper)) {
+        return false;
+    }
+
+    KerrKSCartState lowerState;
+    KerrKSCartState upperState;
+    float lowerError = 0.0;
+    float upperError = 0.0;
+    float lowerH = 0.0;
+    float upperH = 0.0;
+    float lowerPT = 0.0;
+    float upperPT = 0.0;
+    float lowerPPhi = 0.0;
+    float upperPPhi = 0.0;
+    float lowerK = 0.0;
+    float upperK = 0.0;
+    if (!kerr_ks_cartesian_direct_fractional_dp5(
+            parent, parentStep, lower, integrationSpin, mass,
+            absoluteTolerance, absoluteTolerance, relativeTolerance,
+            hamiltonianCap, initialPT, initialPPhi, momentumScale,
+            killingCap, initialKillingTensor, killingTensorScale,
+            killingTensorCap, lowerState, lowerError, lowerH,
+            lowerPT, lowerPPhi, lowerK) ||
+        !kerr_ks_cartesian_direct_fractional_dp5(
+            parent, parentStep, upper, integrationSpin, mass,
+            absoluteTolerance, absoluteTolerance, relativeTolerance,
+            hamiltonianCap, initialPT, initialPPhi, momentumScale,
+            killingCap, initialKillingTensor, killingTensorScale,
+            killingTensorCap, upperState, upperError, upperH,
+            upperPT, upperPPhi, upperK)) {
+        return false;
+    }
+    out.evaluations = 2u;
+    out.maxTrialError = max(lowerError, upperError);
+    out.maxNormalizedHamiltonian = max(lowerH, upperH);
+    out.maxNormalizedPTDrift = max(lowerPT, upperPT);
+    out.maxNormalizedPPhiDrift = max(lowerPPhi, upperPPhi);
+    out.maxNormalizedKillingTensorDrift = max(lowerK, upperK);
+
+    float surfaceRadius =
+        certificate.eventKind == KSPrimaryEventKindHorizonV1
+        ? horizonRadius : escapeRadius;
+    float lowerResidual = 0.0;
+    float upperResidual = 0.0;
+    float lowerRadius = 0.0;
+    float upperRadius = 0.0;
+    if (!kerr_ks_cartesian_radius_residual(
+            lowerState, integrationSpin, surfaceRadius,
+            lowerResidual, lowerRadius) ||
+        !kerr_ks_cartesian_radius_residual(
+            upperState, integrationSpin, surfaceRadius,
+            upperResidual, upperRadius)) {
+        return false;
+    }
+    bool oriented =
+        certificate.eventKind == KSPrimaryEventKindHorizonV1
+        ? (lowerResidual > 0.0 && upperResidual <= 0.0)
+        : (lowerResidual < 0.0 && upperResidual >= 0.0);
+    if (!oriented) return false;
+
+    constexpr uint directRefinementBudget = 32u;
+    for (uint iteration = 0u;
+         iteration < directRefinementBudget; ++iteration) {
+        float middle = 0.5 * (lower + upper);
+        if (!(middle > lower && middle < upper)) break;
+        KerrKSCartState middleState;
+        float middleError = 0.0;
+        float middleH = 0.0;
+        float middlePT = 0.0;
+        float middlePPhi = 0.0;
+        float middleK = 0.0;
+        if (!kerr_ks_cartesian_direct_fractional_dp5(
+                parent, parentStep, middle, integrationSpin, mass,
+                absoluteTolerance, absoluteTolerance, relativeTolerance,
+                hamiltonianCap, initialPT, initialPPhi, momentumScale,
+                killingCap, initialKillingTensor, killingTensorScale,
+                killingTensorCap, middleState, middleError, middleH,
+                middlePT, middlePPhi, middleK)) {
+            return false;
+        }
+        out.evaluations += 1u;
+        out.rootIterations += 1u;
+        out.maxTrialError = max(out.maxTrialError, middleError);
+        out.maxNormalizedHamiltonian =
+            max(out.maxNormalizedHamiltonian, middleH);
+        out.maxNormalizedPTDrift =
+            max(out.maxNormalizedPTDrift, middlePT);
+        out.maxNormalizedPPhiDrift =
+            max(out.maxNormalizedPPhiDrift, middlePPhi);
+        out.maxNormalizedKillingTensorDrift =
+            max(out.maxNormalizedKillingTensorDrift, middleK);
+        float middleResidual = 0.0;
+        float middleRadius = 0.0;
+        if (!kerr_ks_cartesian_radius_residual(
+                middleState, integrationSpin, surfaceRadius,
+                middleResidual, middleRadius)) {
+            return false;
+        }
+        bool leftOwns =
+            certificate.eventKind == KSPrimaryEventKindHorizonV1
+            ? (lowerResidual > 0.0 && middleResidual <= 0.0)
+            : (lowerResidual < 0.0 && middleResidual >= 0.0);
+        bool rightOwns =
+            certificate.eventKind == KSPrimaryEventKindHorizonV1
+            ? (middleResidual > 0.0 && upperResidual <= 0.0)
+            : (middleResidual < 0.0 && upperResidual >= 0.0);
+        if (leftOwns) {
+            upper = middle;
+            upperState = middleState;
+            upperResidual = middleResidual;
+            upperError = middleError;
+        } else if (rightOwns) {
+            lower = middle;
+            lowerState = middleState;
+            lowerResidual = middleResidual;
+            lowerError = middleError;
+        } else {
+            return false;
+        }
+    }
+
+    bool useLower = abs(lowerResidual) <= abs(upperResidual);
+    float selectedFraction = useLower ? lower : upper;
+    KerrKSCartState selectedState =
+        useLower ? lowerState : upperState;
+    float selectedResidual =
+        useLower ? lowerResidual : upperResidual;
+    float selectedError = useLower ? lowerError : upperError;
+    if (abs(selectedResidual) > eventRadiusTolerance) return false;
+
+    KerrKSCartState freshState;
+    float freshError = 0.0;
+    float freshH = 0.0;
+    float freshPT = 0.0;
+    float freshPPhi = 0.0;
+    float freshK = 0.0;
+    if (!kerr_ks_cartesian_direct_fractional_dp5(
+            parent, parentStep, selectedFraction,
+            integrationSpin, mass,
+            absoluteTolerance, absoluteTolerance, relativeTolerance,
+            hamiltonianCap, initialPT, initialPPhi, momentumScale,
+            killingCap, initialKillingTensor, killingTensorScale,
+            killingTensorCap, freshState, freshError, freshH,
+            freshPT, freshPPhi, freshK) ||
+        !all(as_type<uint4>(freshState.X) ==
+             as_type<uint4>(selectedState.X)) ||
+        !all(as_type<uint4>(freshState.P) ==
+             as_type<uint4>(selectedState.P)) ||
+        as_type<uint>(freshError) != as_type<uint>(selectedError)) {
+        return false;
+    }
+    out.evaluations += 1u;
+    out.maxTrialError = max(out.maxTrialError, freshError);
+    out.maxNormalizedHamiltonian =
+        max(out.maxNormalizedHamiltonian, freshH);
+    out.maxNormalizedPTDrift =
+        max(out.maxNormalizedPTDrift, freshPT);
+    out.maxNormalizedPPhiDrift =
+        max(out.maxNormalizedPPhiDrift, freshPPhi);
+    out.maxNormalizedKillingTensorDrift =
+        max(out.maxNormalizedKillingTensorDrift, freshK);
+    out.found = 1u;
+    out.fraction = selectedFraction;
+    out.residual = selectedResidual;
+    out.bracketLeft = lower;
+    out.bracketRight = upper;
+    out.state = freshState;
+    return true;
+}

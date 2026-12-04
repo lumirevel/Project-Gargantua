@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import hashlib
 import importlib.util
@@ -1207,7 +1209,7 @@ def main() -> int:
         and "expectedGRMHDReadbackSize = 112" in ABI_SWIFT.read_text(encoding="utf-8")
     )
 
-    volume_rt = VOLUME_RT.read_text(encoding="utf-8")
+    volume_rt = read_source(VOLUME_RT)
     grmhd_metal = GRMHD_METAL.read_text(encoding="utf-8")
     gr_math = GR_MATH.read_text(encoding="utf-8")
     trace_tile = TRACE_TILE.read_text(encoding="utf-8")

@@ -1,0 +1,32 @@
+static inline bool trace_commit_volume_hit(thread const VolumeAccum& volumeA,
+                                           bool volumeMode,
+                                           float diskInner,
+                                           float3 volumeObsDir,
+                                           float ctLen,
+                                           float impactRs,
+                                           constant Params& P,
+                                           thread CollisionInfo& info)
+{
+    PreparedVolumeHit prepared = trace_prepare_volume_hit(volumeA, volumeMode, diskInner, volumeObsDir, P);
+    if (!prepared.valid) {
+        // A strict covariant ray that transported positive invariant intensity
+        // must not silently disappear if the final physical brightness-
+        // temperature inversion rejects it.  Preserve the legacy FC0 miss
+        // behavior, but make this an explicit scientific-lane failure.
+        if (FC_COVARIANT_GRMHD_RT != 0u && volumeA.I > 0.0) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+        }
+        return false;
+    }
+    info.ct  = ctLen;
+    trace_store_volume_hit(volumeA, prepared, P, info);
+    if (P.rayBundleJacobian == 0u &&
+        (grmhd_visible_mode_enabled() ||
+         (FC_PHYSICS_MODE == 2u && P.diskVolumeMode != 0u))) {
+        // Original camera-ray impact parameter. Compose uses this only for
+        // diagnostics and observer-side presentation; scientific/debug output
+        // is not attenuated by it.
+        info.direct_world.w = max(impactRs, 0.0);
+    }
+    return true;
+}

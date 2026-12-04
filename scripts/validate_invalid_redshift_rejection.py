@@ -2,6 +2,8 @@
 """Gate against repairing invalid Kerr redshift by changing the physical emitter."""
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import json
 import re
 from pathlib import Path
@@ -18,7 +20,7 @@ OUT = Path("/private/tmp/bh_invalid_redshift_rejection.json")
 
 def main() -> None:
     failures: list[str] = []
-    combined = "\n".join(path.read_text(encoding="utf-8") for path in FILES)
+    combined = "\n".join(read_source(path) for path in FILES)
     disk_models = FILES[0].read_text(encoding="utf-8")
     schwarzschild_direct = disk_models.split("disk_schwarzschild_direct_gfactor", 1)[1].split(
         "// Invariant Kerr redshift factor", 1

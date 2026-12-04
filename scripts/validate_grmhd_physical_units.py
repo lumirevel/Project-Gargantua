@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import importlib.util
 import json
@@ -663,7 +665,7 @@ def main() -> int:
 
     metal = METAL_GRMHD.read_text(encoding="utf-8")
     gr_math = METAL_GR_MATH.read_text(encoding="utf-8")
-    volume_rt = METAL_VOLUME_RT.read_text(encoding="utf-8")
+    volume_rt = read_source(METAL_VOLUME_RT)
     blockers = pu["blockers"]
     checks["production_scale_bridge_and_diagnostic_fallback_are_distinct"] = (
         "grmhd_density_cgs_from_code(rhoCode, U)" in metal

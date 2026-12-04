@@ -13,6 +13,8 @@ renderer dispatch, continuum-geodesic enclosure, or scientific promotion.
 
 from __future__ import annotations
 
+from metal_trace_source import trace_source_files
+
 import argparse
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -2520,7 +2522,7 @@ def selected_mutations(mode: str) -> tuple[str, ...]:
 
 def source_snapshot() -> dict[str, Any]:
     paths = (
-        INTEGRAL, GR_MATH, VOLUME_RT, CONTRACT, EXACT_VALIDATOR,
+        INTEGRAL, GR_MATH, *trace_source_files(VOLUME_RT), CONTRACT, EXACT_VALIDATOR,
         KS_REFERENCE, SWIFT_TOOLCHAIN, *REGRESSION_SCRIPTS, SCRIPT,
     )
     return {

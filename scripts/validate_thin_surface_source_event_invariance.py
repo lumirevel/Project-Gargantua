@@ -13,6 +13,8 @@ as numeric values for profiles 2, 3, and 4.
 """
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import base64
 import hashlib
@@ -797,7 +799,7 @@ def main() -> int:
         raise SystemExit(f"missing renderer binary: {binary}")
 
     texts = {
-        name: path.read_text(encoding="utf-8") for name, path in SOURCES.items()
+        name: read_source(path) for name, path in SOURCES.items()
     }
     static_failures, static_checks = evaluate_static(texts)
     negative_controls = static_negative_controls(texts)
@@ -938,7 +940,9 @@ def main() -> int:
             "sha256": sha256(binary),
         },
         "sources": {
-            name: {"path": str(path), "sha256": sha256(path)}
+            name: {"path": str(path), "sha256": sha256(path),
+                   **({"fragmentSha256": trace_fragment_hashes(path)}
+                      if path.name == "volume_rt.metal" else {})}
             for name, path in SOURCES.items()
         },
         "artifacts": {

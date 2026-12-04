@@ -1,0 +1,57 @@
+static inline bool rt_covariant_grmhd_config_valid_v1(
+    constant Params& P,
+    constant GRMHDPhysicalUnitsV1& U,
+    constant GRMHDNativeGridV1& N)
+{
+    if (FC_COVARIANT_GRMHD_RT == 0u) return true;
+    bool volumeShapeValid =
+        P.diskVolumeR0 > 0u && P.diskVolumePhi0 > 0u && P.diskVolumeZ0 > 0u &&
+        P.diskVolumeR1 == P.diskVolumeR0 &&
+        P.diskVolumePhi1 == P.diskVolumePhi0 &&
+        P.diskVolumeZ1 == P.diskVolumeZ0;
+    float rgMeters = 0.5 * P.rs;
+    float unitRg = U.scales0.x;
+    float rgRelativeMismatch = abs(rgMeters - unitRg) /
+        max(max(abs(rgMeters), abs(unitRg)), 1.0e-30);
+    bool invariantLedgerContract =
+        (P.diskGrmhdDebugView == 68u ||
+         P.diskGrmhdDebugView == 69u) &&
+        FC_TRACE_DEBUG_OFF != 0u;
+    bool debugContractValid =
+        (P.diskGrmhdDebugView == 0u && FC_TRACE_DEBUG_OFF != 0u) ||
+        invariantLedgerContract ||
+        ((P.diskGrmhdDebugView == 66u ||
+          P.diskGrmhdDebugView == 67u) && FC_TRACE_DEBUG_OFF == 0u);
+    bool derivedRepresentation =
+        P.diskVolumeFormat == 1u && grmhd_exact_primitive_vectors(U) &&
+        (U.header.z & GRMHDUnitsFlagRuntimeNativePrimitives) == 0u;
+    bool nativeShapeValid =
+        P.diskVolumeR0 == N.layout.z &&
+        P.diskVolumePhi0 == N.layout.y &&
+        P.diskVolumeZ0 == N.layout.x;
+    bool nativeRepresentation =
+        P.diskVolumeFormat == 2u && nativeShapeValid &&
+        grmhd_runtime_native_primitives(U, N);
+    return FC_PHYSICS_MODE == 3u && FC_VISIBLE_MODE == 0u &&
+           debugContractValid &&
+           FC_METRIC != 0 && P.spin != 0.0 && abs(P.spin) <= 0.999 &&
+           P.diskPolarizedRT == 0u &&
+           P.diskVolumeMode != 0u &&
+           volumeShapeValid && (derivedRepresentation || nativeRepresentation) &&
+           P.diskGrmhdDensityScale == 1.0 &&
+           P.diskGrmhdBScale == 1.0 &&
+           P.diskGrmhdEmissionScale == 1.0 &&
+           P.diskGrmhdAbsorptionScale == 1.0 &&
+           P.diskGrmhdVelScale == 1.0 &&
+           P.grmhdTransportAlphaScale == 1.0 &&
+           P.rayBundleSSAA == 0u && P.rayBundleJacobian == 0u &&
+           isfinite(P.diskNuObsHz) && P.diskNuObsHz > 0.0 &&
+           isfinite(P.rs) && P.rs > 0.0 &&
+           isfinite(P.diskVolumeRNormMin) &&
+           isfinite(P.diskVolumeRNormMax) &&
+           isfinite(P.diskVolumeZNormMax) &&
+           P.diskVolumeRNormMin >= 0.0 &&
+           P.diskVolumeRNormMax > P.diskVolumeRNormMin &&
+           P.diskVolumeZNormMax > 0.0 &&
+           isfinite(rgRelativeMismatch) && rgRelativeMismatch <= 2.0e-4;
+}

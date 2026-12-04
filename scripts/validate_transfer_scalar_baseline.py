@@ -7,6 +7,8 @@ surface. It does not render and does not modify source or presentation paths.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import json
 import math
@@ -68,7 +70,7 @@ def implementation_evidence() -> dict[str, Any]:
     }
     evidence: dict[str, Any] = {}
     for key, path in files.items():
-        text = path.read_text(encoding="utf-8")
+        text = read_source(path)
         evidence[key] = {
             "path": str(path),
             "tokens": {token: token in text for token in tokens[key]},

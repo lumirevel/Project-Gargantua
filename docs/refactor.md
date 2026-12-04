@@ -74,7 +74,8 @@ Entry point policy:
 
 - `Blackhole/Metal/gr_math.metal`
 - `Blackhole/Metal/disk_models.metal`
-- `Blackhole/Metal/volume_rt.metal`: entry points and trace orchestration
+- `Blackhole/Metal/volume_rt.metal`: ordered trace include manifest
+- `Blackhole/Metal/Trace/` and `Blackhole/Metal/Validation/`: modular trace and probe source (see [Metal trace modules](metal_trace_modules.md))
 - `Blackhole/Metal/VolumeTransport/*.metal`: legacy, GRMHD, and commit helpers
 - `Blackhole/Metal/Bundle/ray_bundle.metal`
 - `Blackhole/Metal/Visible/bridge.metal`

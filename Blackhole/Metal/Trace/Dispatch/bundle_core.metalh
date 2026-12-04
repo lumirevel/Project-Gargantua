@@ -1,0 +1,262 @@
+static inline void renderBH_core_bundle(constant Params& P,
+                                        ObserverStateV1 O,
+                                        constant GRMHDPhysicalUnitsV1& U,
+                                        constant GRMHDNativeGridV1& N,
+                                        device CollisionInfo* outInfo,
+                                        texture2d<float, access::sample> diskAtlasTex,
+                                        texture3d<float, access::sample> diskVol0Tex,
+                                        texture3d<float, access::sample> diskVol1Tex,
+                                        uint2 gid,
+                                        uint outIndex,
+                                        thread TraceTerminalLedgerLocal& terminalLedger)
+{
+    if (gid.x >= P.width || gid.y >= P.height) return;
+    uint idx = outIndex;
+
+    uint gx = gid.x + P.offsetX;
+    uint gy = gid.y + P.offsetY;
+    float baseX = (float(gx) + 0.5) - float(P.fullWidth)  * 0.5;
+    float baseY = (float(gy) + 0.5) - float(P.fullHeight) * 0.5;
+
+    const float2 ssaaJitter[4] = {
+        float2(-0.25, -0.25),
+        float2( 0.25, -0.25),
+        float2(-0.25,  0.25),
+        float2( 0.25,  0.25)
+    };
+    const uint sampleCount = 4u;
+    const float sampleW = 1.0 / 4.0;
+    const float diffOffset = 0.25;
+
+    bool haveHit = false;
+    bool thinReferenceBundle = (FC_PHYSICS_MODE == 0u &&
+                                (P.visibleTeffModel == 3u || P.visibleTeffModel == 4u) &&
+                                FC_TRACE_DEBUG_OFF != 0u);
+    bool bundleLinearAnchors = thinReferenceBundle ||
+                               (FC_PHYSICS_MODE == 3u &&
+                                FC_VISIBLE_MODE != 0u &&
+                                P.visiblePhotosphereRhoThreshold <= 0.0 &&
+                                FC_TRACE_DEBUG_OFF != 0u);
+    bool bundleVisibleSpectrum = (FC_PHYSICS_MODE == 3u &&
+                                  FC_VISIBLE_MODE != 0u &&
+                                  FC_TRACE_DEBUG_OFF != 0u);
+    float sumTemp4 = 0.0;
+    float sumI = 0.0;
+    float sumMuEmit = 0.0;
+    float sumMuWeight = 0.0;
+    float sumHitWeight = 0.0;
+    float hitCoverage = 0.0;
+    float sumEmitR = 0.0;
+    float sumEmitPhi = 0.0;
+    float sumEmitPhiCos = 0.0;
+    float sumEmitPhiSin = 0.0;
+    float sumEmitZ = 0.0;
+    float3 sumVisibleXYZ = float3(0.0);
+    bool haveVisibleXYZ = false;
+    CollisionInfo firstHitInfo;
+    init_collision_info(firstHitInfo);
+    bool haveFirstHitInfo = false;
+    CollisionInfo sampleInfos[4];
+    uint sampleHits[4] = {0u, 0u, 0u, 0u};
+    for (uint s = 0u; s < sampleCount; ++s) {
+        init_collision_info(sampleInfos[s]);
+    }
+
+    CollisionInfo centerInfo;
+    init_collision_info(centerInfo);
+    bool centerTraced = trace_single_ray(
+        P, O, U, N, baseX, baseY,
+        diskAtlasTex, diskVol0Tex, diskVol1Tex, centerInfo);
+    trace_terminal_ledger_record_local(centerTraced, centerInfo, terminalLedger);
+    bool centerHit = centerTraced && (centerInfo.hit != 0u);
+    CollisionInfo diffXInfo;
+    CollisionInfo diffYInfo;
+    init_collision_info(diffXInfo);
+    init_collision_info(diffYInfo);
+    bool diffXHit = false;
+    bool diffYHit = false;
+    if (P.rayBundleJacobian != 0u) {
+        bool diffXTraced = trace_single_ray(
+            P, O, U, N, baseX + 0.5, baseY,
+            diskAtlasTex, diskVol0Tex, diskVol1Tex, diffXInfo);
+        bool diffYTraced = trace_single_ray(
+            P, O, U, N, baseX, baseY + 0.5,
+            diskAtlasTex, diskVol0Tex, diskVol1Tex, diffYInfo);
+        trace_terminal_ledger_record_local(diffXTraced, diffXInfo, terminalLedger);
+        trace_terminal_ledger_record_local(diffYTraced, diffYInfo, terminalLedger);
+        diffXHit = diffXTraced && (diffXInfo.hit != 0u);
+        diffYHit = diffYTraced && (diffYInfo.hit != 0u);
+    }
+
+    for (uint s = 0u; s < sampleCount; ++s) {
+        float2 j = ssaaJitter[s];
+        float x = baseX + j.x;
+        float y = baseY + j.y;
+
+        CollisionInfo subInfo;
+        init_collision_info(subInfo);
+        bool hit = trace_single_ray(P, O, U, N, x, y, diskAtlasTex, diskVol0Tex, diskVol1Tex, subInfo);
+        trace_terminal_ledger_record_local(hit, subInfo, terminalLedger);
+        if (!hit || subInfo.hit == 0u) continue;
+        sampleInfos[s] = subInfo;
+        sampleHits[s] = 1u;
+    }
+
+    float bundleJacW = 1.0;
+    bool haveBundleJacW = false;
+    if (P.rayBundleJacobian != 0u) {
+        if (centerHit && diffXHit && diffYHit) {
+            haveBundleJacW = ray_bundle_compute_center_diff_weight(P, centerInfo, diffXInfo, diffYInfo, 0.5, bundleJacW);
+        }
+        if (!haveBundleJacW) {
+            haveBundleJacW = ray_bundle_compute_emitpos_bundle_weight(P, sampleInfos, sampleHits, bundleJacW);
+        }
+    }
+
+    for (uint s = 0u; s < sampleCount; ++s) {
+        if (sampleHits[s] == 0u) continue;
+        float2 j = ssaaJitter[s];
+        float x = baseX + j.x;
+        float y = baseY + j.y;
+        CollisionInfo subInfo = sampleInfos[s];
+        if (!haveFirstHitInfo) {
+            firstHitInfo = subInfo;
+            haveFirstHitInfo = true;
+        }
+
+        float jacW = 1.0;
+        if (P.rayBundleJacobian != 0u) {
+            jacW = haveBundleJacW
+                ? bundleJacW
+                : ray_bundle_compute_jacobian_weight(P, O, x, y, diffOffset, subInfo);
+        }
+
+        float tSafe = clamp(subInfo.T, 0.0, 1e9);
+        float t2 = tSafe * tSafe;
+        float t4Raw = t2 * t2;
+        float scalarIRaw = max(subInfo.v_disk.w, 0.0);
+        if (!haveHit) {
+            haveHit = true;
+        }
+
+        float weightedW = jacW * sampleW;
+        sumHitWeight += weightedW;
+        hitCoverage += sampleW;
+        sumTemp4 += t4Raw * weightedW;
+        sumI += scalarIRaw * weightedW;
+        if (thinReferenceBundle &&
+            subInfo.direct_world.w <= -1.0 && subInfo.direct_world.w >= -2.0001) {
+            sumMuEmit += clamp(-subInfo.direct_world.w - 1.0, 0.0, 1.0) * weightedW;
+            sumMuWeight += weightedW;
+        }
+        if (bundleLinearAnchors) {
+            sumEmitR += max(subInfo.emit_r_norm, 0.0) * weightedW;
+            if (thinReferenceBundle) {
+                sumEmitPhiCos += cos(subInfo.emit_phi) * weightedW;
+                sumEmitPhiSin += sin(subInfo.emit_phi) * weightedW;
+            } else {
+                sumEmitPhi += max(subInfo.emit_phi, 0.0) * weightedW;
+            }
+            sumEmitZ += max(subInfo.emit_z_norm, 0.0) * weightedW;
+        }
+        if (bundleVisibleSpectrum) {
+            bool xyzOk = false;
+            float3 xyz = ray_bundle_visible_xyz_from_collision(subInfo, P, xyzOk);
+            if (xyzOk) {
+                sumVisibleXYZ += xyz * weightedW;
+                haveVisibleXYZ = true;
+            }
+        }
+    }
+
+    if (!haveHit && centerHit) {
+        haveHit = true;
+        firstHitInfo = centerInfo;
+        haveFirstHitInfo = true;
+
+        float tSafe = clamp(centerInfo.T, 0.0, 1e9);
+        float t2 = tSafe * tSafe;
+        sumTemp4 = t2 * t2;
+        sumI = max(centerInfo.v_disk.w, 0.0);
+        if (thinReferenceBundle &&
+            centerInfo.direct_world.w <= -1.0 && centerInfo.direct_world.w >= -2.0001) {
+            sumMuEmit = clamp(-centerInfo.direct_world.w - 1.0, 0.0, 1.0);
+            sumMuWeight = 1.0;
+        }
+        sumHitWeight = 1.0;
+        hitCoverage = 1.0;
+        if (bundleLinearAnchors) {
+            sumEmitR = max(centerInfo.emit_r_norm, 0.0);
+            if (thinReferenceBundle) {
+                sumEmitPhiCos = cos(centerInfo.emit_phi);
+                sumEmitPhiSin = sin(centerInfo.emit_phi);
+            } else {
+                sumEmitPhi = max(centerInfo.emit_phi, 0.0);
+            }
+            sumEmitZ = max(centerInfo.emit_z_norm, 0.0);
+        }
+        if (bundleVisibleSpectrum) {
+            bool xyzOk = false;
+            float3 xyz = ray_bundle_visible_xyz_from_collision(centerInfo, P, xyzOk);
+            if (xyzOk) {
+                sumVisibleXYZ = xyz;
+                haveVisibleXYZ = true;
+            }
+        }
+    }
+
+    CollisionInfo out;
+    init_collision_info(out);
+    if (!haveHit) {
+        // Preserve the center ray's physical terminal class. The previous
+        // reinitialization collapsed capture/escape/invalid/step-limit to unset.
+        out = centerInfo;
+        outInfo[idx] = out;
+        return;
+    }
+
+    out = (centerHit ? centerInfo : firstHitInfo);
+    if (!centerHit && haveFirstHitInfo) {
+        out = firstHitInfo;
+    }
+    out.hit = 1u;
+    if (sumTemp4 > 0.0 && isfinite(sumTemp4)) {
+        out.T = pow(sumTemp4, 0.25);
+    }
+    out.v_disk.w = max(sumI, 0.0);
+    if (bundleVisibleSpectrum && haveVisibleXYZ) {
+        out.emit_r_norm = max(sumVisibleXYZ.x, 0.0);
+        out.emit_phi = max(sumVisibleXYZ.y, 0.0);
+        out.emit_z_norm = max(sumVisibleXYZ.z, 0.0);
+        out.noise = -100.0; // Sentinel: visible XYZ pre-averaged in render stage.
+    } else if (thinReferenceBundle && bundleLinearAnchors && sumHitWeight > 0.0) {
+        // Thin visible reference may use the four traced sub-pixel hits as a
+        // source-footprint sample, but only when they agree on one coherent disk
+        // patch. Around caustics or partial disk silhouettes the source points
+        // can be unrelated; keep the center/first-hit coordinate there and use
+        // the bundle only as a coverage factor.
+        float invW = 1.0 / max(sumHitWeight, 1e-6);
+        float phiCoherence = length(float2(sumEmitPhiCos, sumEmitPhiSin)) * invW;
+        bool coherentThinPatch = (hitCoverage > 0.999) && (phiCoherence > 0.965);
+        if (coherentThinPatch) {
+            out.emit_r_norm = max(sumEmitR * invW, 0.0);
+            out.emit_phi = atan2(sumEmitPhiSin, sumEmitPhiCos);
+            out.emit_z_norm = max(sumEmitZ * invW, 0.0);
+        }
+        out.v_disk.w = clamp(hitCoverage, 0.0, 1.0);
+    } else if (bundleLinearAnchors) {
+        out.emit_r_norm = max(sumEmitR, 0.0);
+        out.emit_phi = max(sumEmitPhi, 0.0);
+        out.emit_z_norm = max(sumEmitZ, 0.0);
+    }
+    if (thinReferenceBundle && sumMuWeight > 0.0) {
+        float muEmit = clamp(sumMuEmit / sumMuWeight, 0.0, 1.0);
+        out.direct_world.w = -(1.0 + muEmit);
+    } else if (P.rayBundleJacobian != 0u) {
+        // Preserve the computed bundle Jacobian weight for collision-debug inspection.
+        // Thin-surface bundles reserve w for the physical mu_emit encoding.
+        out.direct_world.w = bundleJacW;
+    }
+
+    outInfo[idx] = out;
+}

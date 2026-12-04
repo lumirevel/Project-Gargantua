@@ -1,0 +1,57 @@
+#if defined(BH_ENABLE_KS_SLAB_EVENT_PROBE) && \
+    (BH_ENABLE_KS_SLAB_EVENT_PROBE)
+// KS-VOL-1 validation-only readback of kerr_ks_slab_events_v1.  The ABI is
+// isolated from PackedParams and every renderer dispatch function.
+struct KerrKSSlabEventProbeInputV1 {
+    uint4 header;    // row id, flags (bit 0 valid), 0, 0
+    float4 X0;       // xyz at s = 0, w unused
+    float4 X1;       // xyz at s = 1
+    float4 M0;       // dX/ds at s = 0
+    float4 M1;       // dX/ds at s = 1
+    float4 shapeA;   // a, rLo, rHi, rInH
+    float4 shapeB;   // hScale, hFloor, hCap, zMaxInH
+    float4 shapeC;   // rFloor, 0, 0, 0
+};
+
+struct KerrKSSlabEventProbeOutputV1 {
+    uint4 header;    // marker "KSSE", count, flags, evaluations
+    uint4 misc;      // entering mask, row id, 0, 0
+    float4 s0;
+    float4 s1;
+    float4 diag;     // lipschitz, grazingMargin, g0, g1
+};
+
+kernel void kerrKSSlabEventProbeV1(
+    device const KerrKSSlabEventProbeInputV1* inputs [[buffer(0)]],
+    device KerrKSSlabEventProbeOutputV1* outputs [[buffer(1)]],
+    constant uint& rowCount [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= rowCount) return;
+    KerrKSSlabEventProbeInputV1 input = inputs[gid];
+    KerrKSSlabShapeV1 shape;
+    shape.a = input.shapeA.x;
+    shape.rLo = input.shapeA.y;
+    shape.rHi = input.shapeA.z;
+    shape.rInH = input.shapeA.w;
+    shape.hScale = input.shapeB.x;
+    shape.hFloor = input.shapeB.y;
+    shape.hCap = input.shapeB.z;
+    shape.zMaxInH = input.shapeB.w;
+    shape.rFloor = input.shapeC.x;
+    float4 cx = kerr_ks_slab_hermite_coefficients_v1(
+        input.X0.x, input.X1.x, input.M0.x, input.M1.x);
+    float4 cy = kerr_ks_slab_hermite_coefficients_v1(
+        input.X0.y, input.X1.y, input.M0.y, input.M1.y);
+    float4 cz = kerr_ks_slab_hermite_coefficients_v1(
+        input.X0.z, input.X1.z, input.M0.z, input.M1.z);
+    KerrKSSlabEventsV1 ev = kerr_ks_slab_events_v1(cx, cy, cz, shape);
+    if ((input.header.y & 1u) == 0u) ev.flags |= KerrKSSlabFlagInvalidV1;
+    KerrKSSlabEventProbeOutputV1 value;
+    value.header = uint4(0x4b535345u, ev.count, ev.flags, ev.evaluations);
+    value.misc = uint4(ev.entering, input.header.x, 0u, 0u);
+    value.s0 = float4(ev.s[0], ev.s[1], ev.s[2], ev.s[3]);
+    value.s1 = float4(ev.s[4], ev.s[5], ev.s[6], ev.s[7]);
+    value.diag = float4(ev.lipschitz, ev.grazingMargin, ev.g0, ev.g1);
+    outputs[gid] = value;
+}
+#endif

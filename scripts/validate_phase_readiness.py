@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import subprocess
 from pathlib import Path
 
@@ -599,7 +601,7 @@ TOKENS = {
 def read(rel: str) -> str:
     if rel == "tools/GargantuaLauncher/*.swift":
         return launcher_sources_text()
-    return (ROOT / rel).read_text(encoding="utf-8")
+    return read_source(ROOT / rel)
 
 
 def run_help(topic: str) -> str:

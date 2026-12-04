@@ -1,0 +1,185 @@
+// ---------------------------------------------------------------------------
+// GEO-KS production razor-thin surface (Params.kerrChartMode == 1).
+//
+// Primary rays are integrated in the horizon-regular outgoing Cartesian
+// Kerr--Schild chart of the validated source-free candidate above: the same
+// observer launch, unprojected DP5(4) controller, H / p_T / p_phi / Killing-
+// tensor caps and horizon/escape event certificate.  The chart has no
+// coordinate singularity on the polar axis, so the Boyer--Lindquist pole
+// failures (theta clamp, flyby rescue) do not arise.
+//
+// The razor-thin disk is the KS plane z = 0, on which the Kerr radius is
+// r^2 = x^2 + y^2 - a^2.  Every simple root of the represented cubic-Hermite
+// z(s) in (0,1] is enumerated over its monotone pieces, then confirmed and
+// refined only with fresh fractional DP5 states from the untouched parent
+// (never by interpolation).  A piece whose surrogate and direct signs
+// disagree, or a direct state that violates a conservation cap, leaves the
+// segment unresolved: the parent is retried at half step and the ray fails
+// closed at h_min.  Off-support crossings pass through.  As for the candidate,
+// this certifies the represented step, not the continuum geodesic.
+//
+// At the event the state is mapped to Boyer--Lindquist, which is regular on
+// the equatorial plane, and committed through
+// trace_commit_kerr_refined_surface_hit, the same function the BL tracer
+// uses.  The conserved constants map as q_t = -p_T' (T' = -t + T_s(r)) and
+// q_phi = x p_y - y p_x, both normalized by q.u_obs = 1 at launch.
+//
+// Scope: FC_PHYSICS_MODE == 0 only (the dispatcher fails closed otherwise).
+// Kerr a = 0 is routed through the Schwarzschild planar tracer upstream.
+// ---------------------------------------------------------------------------
+
+struct KerrKSInvariantGateV1 {
+    float absoluteTolerance;
+    float relativeTolerance;
+    float hamiltonianCap;
+    float initialPT;
+    float initialPPhi;
+    float momentumScale;
+    float killingCap;
+    float initialKillingTensor;
+    float killingTensorScale;
+    float killingTensorCap;
+};
+
+struct KerrKSPlaneRootsV1 {
+    uint count;
+    float3 s;
+    float3 lo;
+    float3 hi;
+};
+
+struct KerrKSPlaneEventV1 {
+    uint found;
+    float fraction;
+    KerrKSCartState state;
+    float maxTrialError;
+    float maxNormalizedHamiltonian;
+    float maxNormalizedPTDrift;
+    float maxNormalizedPPhiDrift;
+    float maxNormalizedKillingTensorDrift;
+};
+
+// Inverse of the launch map T' = -t + T_s(r), phi' = phi - Phi_s(r) used by
+// ks_primary_candidate_observer_from_bl_v1.  Returns absolute BL t.
+static inline bool trace_kerr_ks_bl_state_v1(KerrKSCartState state,
+                                             float a,
+                                             float integrationSpin,
+                                             float mass,
+                                             thread KerrState& bl)
+{
+    KerrKSChartDifferential zeroDifferential;
+    zeroDifferential.dX = float4(0.0);
+    KerrKSSphericalState spherical;
+    KerrKSChartDifferential sphericalDifferential;
+    KerrKSSpatialChart chart;
+    if (!kerr_ks_cartesian_to_spherical(
+            state, zeroDifferential, integrationSpin, mass,
+            spherical, sphericalDifferential, chart)) {
+        return false;
+    }
+    KerrKSBLShift shift;
+    if (!kerr_ks_bl_shift(spherical.X.y, a, mass, shift)) return false;
+    bl.t = shift.timeShift - spherical.X.x;
+    bl.r = spherical.X.y;
+    bl.theta = spherical.X.z;
+    bl.phi = spherical.X.w + shift.phiShift;
+    // p_r(BL) = p_r' + T_s'(r) p_T' - Phi_s'(r) p_phi'; p_theta is unchanged.
+    bl.pr = spherical.P.y
+          + shift.timeRadialDerivative * spherical.P.x
+          - shift.phiRadialDerivative * spherical.P.w;
+    bl.ptheta = spherical.P.z;
+    return trace_kerr_state_finite(bl);
+}
+
+static inline float trace_kerr_ks_hermite_value_v1(float4 c, float s) {
+    return fma(fma(fma(c.w, s, c.z), s, c.y), s, c.x);
+}
+
+// Simple roots in (0,1] of the represented cubic Hermite
+// z(s) = h00 z0 + h10 m0 + h01 z1 + h11 m1, ascending, each with the monotone
+// piece that brackets it.  A root at s = 0 belongs to the previous segment; a
+// zero critical value is a tangency (grazing ray), not a crossing.
+static inline KerrKSPlaneRootsV1 trace_kerr_ks_plane_roots_v1(float z0,
+                                                              float z1,
+                                                              float m0,
+                                                              float m1)
+{
+    KerrKSPlaneRootsV1 out;
+    out.count = 0u;
+    out.s = float3(0.0);
+    out.lo = float3(0.0);
+    out.hi = float3(0.0);
+    float4 c = float4(
+        z0,
+        m0,
+        -3.0 * z0 - 2.0 * m0 + 3.0 * z1 - m1,
+        2.0 * z0 + m0 - 2.0 * z1 + m1
+    );
+    if (!all(isfinite(c))) return out;
+
+    float4 splits = float4(0.0, 1.0, 1.0, 1.0);
+    uint splitCount = 1u;
+    float qa = 3.0 * c.w;
+    float qb = 2.0 * c.z;
+    float qc = c.y;
+    float2 critical = float2(2.0);
+    uint criticalCount = 0u;
+    float coefficientScale = abs(qa) + abs(qb) + abs(qc);
+    if (abs(qa) > 1.0e-7 * coefficientScale) {
+        float discriminant = qb * qb - 4.0 * qa * qc;
+        if (discriminant > 0.0) {
+            float q = -0.5 * (qb + copysign(sqrt(discriminant), qb));
+            float r1 = q / qa;
+            float r2 = (q != 0.0) ? qc / q : r1;
+            critical = float2(min(r1, r2), max(r1, r2));
+            criticalCount = 2u;
+        } else if (discriminant == 0.0) {
+            critical.x = -qb / (2.0 * qa);
+            criticalCount = 1u;
+        }
+    } else if (qb != 0.0) {
+        critical.x = -qc / qb;
+        criticalCount = 1u;
+    }
+    for (uint i = 0u; i < criticalCount; ++i) {
+        float s = critical[i];
+        if (isfinite(s) && s > splits[splitCount - 1u] && s < 1.0) {
+            splits[splitCount] = s;
+            splitCount += 1u;
+        }
+    }
+    splits[splitCount] = 1.0;
+    splitCount += 1u;
+
+    for (uint i = 0u; i + 1u < splitCount && out.count < 3u; ++i) {
+        float lo = splits[i];
+        float hi = splits[i + 1u];
+        float flo = trace_kerr_ks_hermite_value_v1(c, lo);
+        float fhi = trace_kerr_ks_hermite_value_v1(c, hi);
+        if (flo == 0.0 || !isfinite(flo) || !isfinite(fhi)) continue;
+        if (fhi != 0.0 && ((flo < 0.0) == (fhi < 0.0))) continue;
+        float left = lo;
+        float right = hi;
+        float fLeft = flo;
+        for (uint it = 0u; it < 40u; ++it) {
+            float mid = 0.5 * (left + right);
+            float fMid = trace_kerr_ks_hermite_value_v1(c, mid);
+            if (fMid == 0.0) {
+                left = mid;
+                right = mid;
+                break;
+            }
+            if ((fMid < 0.0) == (fLeft < 0.0)) {
+                left = mid;
+                fLeft = fMid;
+            } else {
+                right = mid;
+            }
+        }
+        out.s[out.count] = 0.5 * (left + right);
+        out.lo[out.count] = lo;
+        out.hi[out.count] = hi;
+        out.count += 1u;
+    }
+    return out;
+}

@@ -10,6 +10,8 @@ transfer, or any external benchmark.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import hashlib
 import importlib.util
@@ -259,11 +261,11 @@ def build(derived: Path, out_dir: Path, no_build: bool) -> tuple[Path, Path, dic
     }
 
 
-def source_contract() -> tuple[dict[str, bool], dict[str, str]]:
+def source_contract() -> tuple[dict[str, bool], dict[str, Any]]:
     gr_path = ROOT / "Blackhole/Metal/gr_math.metal"
     volume_path = ROOT / "Blackhole/Metal/volume_rt.metal"
     gr = gr_path.read_text(encoding="utf-8")
-    volume = volume_path.read_text(encoding="utf-8")
+    volume = read_source(volume_path)
     helper_start = gr.index("kerr_init_observer_normalized_canonical(")
     helper_end = gr.index("static inline bool kerr_init_backward_hamiltonian", helper_start)
     helper = gr[helper_start:helper_end]
@@ -332,6 +334,7 @@ def source_contract() -> tuple[dict[str, bool], dict[str, str]]:
     hashes = {
         "grMathSha256": sha256(gr_path),
         "volumeRTSha256": sha256(volume_path),
+        "volumeRTFragmentSha256": trace_fragment_hashes(volume_path),
         "sharedHelperSliceSha256": text_sha256(helper),
         "signedKernelSliceSha256": text_sha256(kernel),
         "phase1FrozenSliceSha256": text_sha256(phase1),

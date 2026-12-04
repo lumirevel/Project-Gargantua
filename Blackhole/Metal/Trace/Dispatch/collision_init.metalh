@@ -1,0 +1,12 @@
+static inline void init_collision_info(thread CollisionInfo& info) {
+    info.hit = 0;
+    info.ct  = 0.0;
+    info.T   = 0.0;
+    info.terminalStatus = RayTerminalStatusUnset;
+    info.v_disk = float4(0);
+    info.direct_world = float4(0);
+    info.noise = 0.0;
+    info.emit_r_norm = 0.0;
+    info.emit_phi = 0.0;
+    info.emit_z_norm = 0.0;
+}

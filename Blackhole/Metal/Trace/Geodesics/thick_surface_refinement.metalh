@@ -1,0 +1,230 @@
+static __attribute__((noinline)) SchwarzschildSurfaceHitState trace_refine_schwarzschild_surface_hit_state(float3 world0,
+                                                                                         float3 worldPos,
+                                                                                         float3 newX,
+                                                                                         float3 newY,
+                                                                                         thread const SchwarzschildState& statePrev,
+                                                                                         thread const SchwarzschildState& state,
+                                                                                         float hUsed,
+                                                                                         float backwardQPhiOverE,
+                                                                                         float affineScale,
+                                                                                         float diskEmitMin,
+    constant Params& P)
+{
+    if (FC_PHYSICS_MODE == 0u) {
+        return trace_refine_schwarzschild_thin_root(
+            world0, worldPos, newX, newY, statePrev, state, hUsed,
+            backwardQPhiOverE, affineScale, diskEmitMin, P
+        );
+    }
+    SchwarzschildSurfaceHitState result;
+    result.valid = false;
+    result.rootAttempted = false;
+    result.rootUnresolved = false;
+    result.pHit = schwarzschild_hamiltonian_position_si(state, P);
+    float initialNull = 0.0;
+    if (!schwarzschild_hamiltonian_backward_q_si(state, backwardQPhiOverE,
+                                                 affineScale, P, result.vHit,
+                                                 initialNull)) {
+        result.vHit = float4(0.0);
+    }
+    result.hitPos = float3(0.0);
+    result.segStart = world0;
+    result.segEnd = worldPos;
+    result.dxy = 0.0;
+    result.phiHit = 0.0;
+
+    SchwarzschildState stateMid = statePrev;
+    float midErr = 0.0;
+    float midNull = 0.0;
+    if (!schwarzschild_dp45_trial(statePrev, 0.5 * hUsed,
+                                  backwardQPhiOverE, stateMid,
+                                  midErr, midNull)) return result;
+    float3 worldMid = schwarzschild_hamiltonian_world_pos(stateMid, newX, newY, P);
+    SurfaceHitSegment hitSeg = trace_find_surface_hit_segment(world0, worldMid, worldPos, P);
+    if (!hitSeg.entered) return result;
+
+    // Start of the bracketing sub-segment and its geodesic parameter length.
+    SchwarzschildState stateA = statePrev;
+    float3 worldA = world0;
+    float segLen = hUsed;
+    if (hitSeg.segment == 0) {
+        segLen = 0.5 * hUsed;
+        result.segEnd = worldMid;
+    } else if (hitSeg.segment == 1) {
+        stateA = stateMid;
+        worldA = worldMid;
+        segLen = 0.5 * hUsed;
+        result.segStart = worldMid;
+    }
+
+    // Bracketed bisection on the geodesic integration parameter. The chord
+    // solve in segment_enter_disk locates the crossing on the straight segment
+    // between integrated endpoints; here the bracket is tightened against true
+    // integrated states so the hit no longer inherits the chord's curvature
+    // error. "Crossed" means inside the disk volume, or past the midplane for
+    // thin crossings whose endpoints both stay outside the volume box.
+    float zA = worldA.z;
+    float sLo = 0.0;
+    float sHi = segLen * clamp(hitSeg.tEnter, 0.0, 1.0);
+    if (sHi > 0.0) {
+        SchwarzschildState stateT = stateA;
+        float trialErr = 0.0;
+        float trialNull = 0.0;
+        bool trialOK = schwarzschild_dp45_trial(stateA, sHi,
+                                                backwardQPhiOverE, stateT,
+                                                trialErr, trialNull);
+        float3 wT = trialOK
+            ? schwarzschild_hamiltonian_world_pos(stateT, newX, newY, P)
+            : worldA;
+        // Chord estimate can undershoot the geodesic crossing; fall back to
+        // the full sub-segment bracket when it has not crossed yet.
+        if (!trialOK || !trace_refine_crossed(wT, zA, diskEmitMin, P)) sHi = segLen;
+    } else {
+        sHi = segLen;
+    }
+    for (int rootIteration = 0; rootIteration < 10; ++rootIteration) {
+        float sMid = 0.5 * (sLo + sHi);
+        if (!(sMid > 0.0)) break;
+        SchwarzschildState stateT = stateA;
+        float trialErr = 0.0;
+        float trialNull = 0.0;
+        bool trialOK = schwarzschild_dp45_trial(stateA, sMid,
+                                                backwardQPhiOverE, stateT,
+                                                trialErr, trialNull);
+        if (!trialOK) break;
+        float3 wT = schwarzschild_hamiltonian_world_pos(stateT, newX, newY, P);
+        if (trace_refine_crossed(wT, zA, diskEmitMin, P)) {
+            sHi = sMid;
+        } else {
+            sLo = sMid;
+        }
+    }
+    SchwarzschildState hitState = stateA;
+    float hitErr = 0.0;
+    float hitNull = 0.0;
+    if (!schwarzschild_dp45_trial(stateA, sHi, backwardQPhiOverE,
+                                  hitState, hitErr, hitNull)) return result;
+    result.pHit = schwarzschild_hamiltonian_position_si(hitState, P);
+    if (!schwarzschild_hamiltonian_backward_q_si(hitState, backwardQPhiOverE,
+                                                 affineScale, P, result.vHit,
+                                                 hitNull)) return result;
+
+    result.hitPos = schwarzschild_hamiltonian_world_pos(hitState, newX, newY, P);
+    result.dxy = length(float2(result.hitPos.x, result.hitPos.y));
+    if (!(result.dxy > diskEmitMin && result.dxy < P.re)) return result;
+
+    result.phiHit = atan2(result.hitPos.y, result.hitPos.x);
+    result.valid = true;
+    return result;
+}
+
+static __attribute__((noinline)) KerrSurfaceHitState trace_refine_kerr_surface_hit_state(float3 world0,
+                                                                      float3 worldPos,
+                                                                      thread const KerrState& prevState,
+                                                                      thread const KerrState& state,
+                                                                      float hUsed,
+                                                                      float a,
+                                                                      KerrRayConstants rayConstants,
+                                                                      float massLen,
+                                                                      float diskEmitMin,
+                                                                      float parentTolerance,
+                                                                      constant Params& P)
+{
+    if (FC_PHYSICS_MODE == 0u) {
+        return trace_refine_kerr_thin_root(
+            world0, worldPos, prevState, state, hUsed, a, rayConstants, massLen,
+            diskEmitMin, parentTolerance, P
+        );
+    }
+    KerrSurfaceHitState result;
+    result.valid = false;
+    result.rootAttempted = false;
+    result.rootUnresolved = false;
+    result.hitState = state;
+    result.hitPos = float3(0.0);
+    result.segStart = world0;
+    result.segEnd = worldPos;
+    result.dxy = 0.0;
+    result.r_M = 0.0;
+    result.phiHit = 0.0;
+
+    KerrState midState;
+    float midErr = 0.0;
+    float midNull = 0.0;
+    float3 midWorld = worldPos;
+    kerr_dp45_trial(prevState, 0.5 * hUsed, a, rayConstants, midState, midErr, midNull);
+    if (isfinite(midState.r) && isfinite(midState.theta) && isfinite(midState.phi)) {
+        midState.theta = clamp(midState.theta, 1e-4, M_PI - 1e-4);
+        midState.phi = fmod(midState.phi, 2.0 * M_PI);
+        if (midState.phi < 0.0) midState.phi += 2.0 * M_PI;
+        midWorld = conv(max(midState.r, 0.0) * massLen, midState.theta, midState.phi);
+    }
+    SurfaceHitSegment hitSeg = trace_find_surface_hit_segment(world0, midWorld, worldPos, P);
+    if (!hitSeg.entered) return result;
+
+    // Start of the bracketing sub-segment and its geodesic parameter length.
+    KerrState stateA = prevState;
+    float3 worldA = world0;
+    float segLen = hUsed;
+    if (hitSeg.segment == 0) {
+        segLen = 0.5 * hUsed;
+        result.segEnd = midWorld;
+    } else if (hitSeg.segment == 1) {
+        stateA = midState;
+        worldA = midWorld;
+        segLen = 0.5 * hUsed;
+        result.segStart = midWorld;
+    }
+
+    // Bracketed bisection on the geodesic integration parameter against true
+    // integrated states (see the Schwarzschild variant for the rationale).
+    float zA = worldA.z;
+    float sLo = 0.0;
+    float sHi = segLen * clamp(hitSeg.tEnter, 0.0, 1.0);
+    {
+        float trialErr = 0.0;
+        float trialNull = 0.0;
+        if (sHi > 0.0) {
+            KerrState stT = stateA;
+            kerr_dp45_trial(stateA, sHi, a, rayConstants, stT, trialErr, trialNull);
+            float3 wT = conv(max(stT.r, 0.0) * massLen,
+                             clamp(stT.theta, 1e-4, M_PI - 1e-4),
+                             stT.phi);
+            if (!trace_refine_crossed(wT, zA, diskEmitMin, P) || !isfinite(stT.r)) sHi = segLen;
+        } else {
+            sHi = segLen;
+        }
+        for (int rootIteration = 0; rootIteration < 10; ++rootIteration) {
+            float sMid = 0.5 * (sLo + sHi);
+            if (!(sMid > 0.0)) break;
+            KerrState stT = stateA;
+            kerr_dp45_trial(stateA, sMid, a, rayConstants, stT, trialErr, trialNull);
+            if (!isfinite(stT.r) || !isfinite(stT.theta) || !isfinite(stT.phi)) break;
+            float3 wT = conv(max(stT.r, 0.0) * massLen,
+                             clamp(stT.theta, 1e-4, M_PI - 1e-4),
+                             stT.phi);
+            if (trace_refine_crossed(wT, zA, diskEmitMin, P)) {
+                sHi = sMid;
+            } else {
+                sLo = sMid;
+            }
+        }
+        float hitErr = 0.0;
+        float hitNull = 0.0;
+        result.hitState = stateA;
+        kerr_dp45_trial(stateA, sHi, a, rayConstants, result.hitState, hitErr, hitNull);
+    }
+
+    result.hitState.theta = clamp(result.hitState.theta, 1e-4, M_PI - 1e-4);
+    result.hitState.phi = fmod(result.hitState.phi, 2.0 * M_PI);
+    if (result.hitState.phi < 0.0) result.hitState.phi += 2.0 * M_PI;
+    result.hitPos = conv(max(result.hitState.r, 0.0) * massLen, result.hitState.theta, result.hitState.phi);
+    result.dxy = length(float2(result.hitPos.x, result.hitPos.y));
+    result.r_M = result.dxy / max(massLen, 1e-12);
+    float rEmitMinM = diskEmitMin / max(massLen, 1e-12);
+    if (!(result.r_M > rEmitMinM && result.dxy < P.re)) return result;
+
+    result.phiHit = atan2(result.hitPos.y, result.hitPos.x);
+    result.valid = true;
+    return result;
+}

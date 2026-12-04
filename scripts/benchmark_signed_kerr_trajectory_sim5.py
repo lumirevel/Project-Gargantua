@@ -23,6 +23,8 @@ radiative transfer, or exact-zero-E external propagation.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import copy
 import hashlib
@@ -1688,7 +1690,7 @@ def comparator_mutation_self_tests(
 
 def source_audit(sim5_root: Path) -> tuple[dict[str, bool], dict[str, Any]]:
     gr = GR_MATH.read_text(encoding="utf-8")
-    volume = VOLUME_RT.read_text(encoding="utf-8")
+    volume = read_source(VOLUME_RT)
     swift = "\n".join(
         path.read_text(encoding="utf-8", errors="replace")
         for path in (ROOT / "Blackhole/Sources").rglob("*.swift")
@@ -1741,6 +1743,7 @@ def source_audit(sim5_root: Path) -> tuple[dict[str, bool], dict[str, Any]]:
         "integralMetalSha256": sha256(INTEGRAL_METAL),
         "grMathSha256": sha256(GR_MATH),
         "volumeRtSha256": sha256(VOLUME_RT),
+        "volumeRTFragmentSha256": trace_fragment_hashes(VOLUME_RT),
         "metalProbeTemplateSha256": sha256_text(METAL_PROBE),
         "sim5RaytraceSha256": sha256(sim5_root / "src/sim5raytrace.c"),
         "sim5KerrSha256": sha256(sim5_root / "src/sim5kerr.c"),

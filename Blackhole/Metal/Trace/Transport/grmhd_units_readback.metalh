@@ -1,0 +1,36 @@
+// Opt-in production readback for GRMHD-UNITS validation.  It consumes the
+// exact ABI used by trace buffer 5 and reports both the payload and the scales
+// reached by Metal helpers for unit code density/B/ne and one r_g segment.
+struct GRMHDPhysicalUnitsReadbackV1 {
+    uint4 header;
+    float4 scales0;
+    float4 scales1;
+    float4 inputs;
+    uint4 provenanceHash0;
+    uint4 provenanceHash1;
+    float4 consumedScales; // rho_cgs, B_gauss, ne_cm^-3, length_m for unit inputs
+};
+
+kernel void readGRMHDPhysicalUnitsV1(
+    constant GRMHDPhysicalUnitsV1& U [[buffer(0)]],
+    device GRMHDPhysicalUnitsReadbackV1* output [[buffer(1)]],
+    uint gid [[thread_position_in_grid]])
+{
+    if (gid != 0u) return;
+    GRMHDPhysicalUnitsReadbackV1 value;
+    value.header = U.header;
+    value.scales0 = U.scales0;
+    value.scales1 = U.scales1;
+    value.inputs = U.inputs;
+    value.provenanceHash0 = U.provenanceHash0;
+    value.provenanceHash1 = U.provenanceHash1;
+    bool calibrated = grmhd_physical_units_calibrated(U);
+    bool invalidClaim = grmhd_physical_units_calibration_claimed(U) && !calibrated;
+    value.consumedScales = invalidClaim ? float4(0.0) : float4(
+        grmhd_density_cgs_from_code(1.0, U),
+        calibrated ? U.scales0.w : 1.0,
+        calibrated ? U.scales1.x : 1.0,
+        grmhd_segment_length_m(1.0, 0.5, U)
+    );
+    output[0] = value;
+}

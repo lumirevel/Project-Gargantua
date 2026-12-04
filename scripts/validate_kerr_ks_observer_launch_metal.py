@@ -10,6 +10,8 @@ it neither constructs/transports a worldline nor changes renderer dispatch.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_source_files
+
 import argparse
 import copy
 import hashlib
@@ -1100,9 +1102,12 @@ def main() -> None:
     out.mkdir(parents=True)
 
     source_before = source_aggregate()
-    provenance_paths = (Path(__file__).resolve(), CPU_ORACLE, CONTRACT, GR_MATH, VOLUME_RT)
+    provenance_paths = (
+        Path(__file__).resolve(), CPU_ORACLE, CONTRACT, GR_MATH,
+        *trace_source_files(VOLUME_RT),
+    )
     provenance_before = {str(path): sha256(path) for path in provenance_paths}
-    volume_source = VOLUME_RT.read_text(encoding="utf-8")
+    volume_source = read_source(VOLUME_RT)
     kernel_position = volume_source.find(f"kernel void {KERNEL}(")
     guard_position = volume_source.rfind(f"#if defined({ENABLE})", 0, kernel_position)
     guard_end = preprocessor_guard_end(volume_source, guard_position) if guard_position >= 0 else -1
@@ -1123,7 +1128,10 @@ def main() -> None:
     production_scan_paths.add(ROOT / "Blackhole.xcodeproj" / "project.pbxproj")
     unexpected_references: list[str] = []
     for path in sorted(production_scan_paths):
-        if path.resolve() == VOLUME_RT.resolve():
+        if path.resolve() in {
+            VOLUME_RT.resolve(),
+            (VOLUME_RT.parent / "Validation/ks_observer_launch.metalh").resolve(),
+        }:
             continue
         text = path.read_text(encoding="utf-8")
         if KERNEL in text or ENABLE in text:

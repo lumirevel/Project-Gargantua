@@ -1,0 +1,136 @@
+// First in-support crossing of the plane z = 0 with fraction <= maxFraction.
+// Returns false only when the segment is unresolved (caller retries at half
+// step).  On success, event.found says whether a disk event exists.
+static inline bool trace_kerr_ks_disk_event_v1(KerrKSCartState parent,
+                                               KerrKSCartState endpoint,
+                                               float parentStep,
+                                               float3 hermiteDerivative0,
+                                               float3 hermiteDerivative1,
+                                               float maxFraction,
+                                               float integrationSpin,
+                                               float mass,
+                                               KerrKSInvariantGateV1 gate,
+                                               float rEmitMinM,
+                                               float rOuterM,
+                                               thread KerrKSPlaneEventV1& event,
+                                               constant Params& P,
+                                               float blSpin,
+                                               float observerT,
+                                               uint raySeed)
+{
+    event.found = 0u;
+    event.fraction = -1.0;
+    event.state = parent;
+    KerrKSPlaneRootsV1 roots = trace_kerr_ks_plane_roots_v1(
+        parent.X.w, endpoint.X.w, hermiteDerivative0.z, hermiteDerivative1.z
+    );
+    for (uint i = 0u; i < roots.count; ++i) {
+        if (roots.s[i] > maxFraction) break;
+        float lo = roots.lo[i];
+        float hi = roots.hi[i];
+        KerrKSCartState leftState = parent;
+        KerrKSCartState rightState = endpoint;
+        if (lo > 0.0 && !trace_kerr_ks_direct_state_v1(
+                parent, parentStep, lo, integrationSpin, mass, gate,
+                leftState, event)) {
+            return false;
+        }
+        if (hi < 1.0 && !trace_kerr_ks_direct_state_v1(
+                parent, parentStep, hi, integrationSpin, mass, gate,
+                rightState, event)) {
+            return false;
+        }
+        float fLeft = leftState.X.w;
+        float fRight = rightState.X.w;
+        if (!isfinite(fLeft) || !isfinite(fRight) || fLeft == 0.0 ||
+            (fRight != 0.0 && ((fLeft < 0.0) == (fRight < 0.0)))) {
+            // The represented surrogate and the direct DP5 states disagree.
+            return false;
+        }
+        float left = lo;
+        float right = hi;
+        float fLeftScaled = fLeft;
+        float fRightScaled = fRight;
+        KerrKSCartState root = rightState;
+        float rootFraction = hi;
+        bool converged = (fRight == 0.0);
+        int lastSide = 0;
+        for (uint it = 0u; it < 48u && !converged; ++it) {
+            float denominator = fLeftScaled - fRightScaled;
+            float trialFraction = (denominator != 0.0)
+                ? (fLeftScaled * right - fRightScaled * left) / denominator
+                : 0.5 * (left + right);
+            if (!(trialFraction > left && trialFraction < right)) {
+                trialFraction = 0.5 * (left + right);
+            }
+            KerrKSCartState middle;
+            if (!trace_kerr_ks_direct_state_v1(
+                    parent, parentStep, trialFraction, integrationSpin, mass,
+                    gate, middle, event)) {
+                return false;
+            }
+            float fMiddle = middle.X.w;
+            if (!isfinite(fMiddle)) return false;
+            root = middle;
+            rootFraction = trialFraction;
+            float zScale = max(1.0, length(middle.X.yzw));
+            if (abs(fMiddle) <= 2.0e-6 * zScale ||
+                (right - left) <= 1.0e-6) {
+                converged = true;
+                break;
+            }
+            // Illinois modification keeps regula falsi from stalling.
+            if ((fMiddle < 0.0) == (fLeft < 0.0)) {
+                left = trialFraction;
+                fLeftScaled = fMiddle;
+                if (lastSide == -1) fRightScaled *= 0.5;
+                lastSide = -1;
+            } else {
+                right = trialFraction;
+                fRightScaled = fMiddle;
+                if (lastSide == 1) fLeftScaled *= 0.5;
+                lastSide = 1;
+            }
+        }
+        if (!converged) return false;
+        KerrKSCartGeometry rootGeometry;
+        if (!kerr_ks_cartesian_geometry(
+                root.X.yzw, integrationSpin, mass, rootGeometry)) {
+            return false;
+        }
+        float rootRadius = rootGeometry.r;
+        if (!isfinite(rootRadius)) return false;
+        if (!(rootRadius > rEmitMinM && rootRadius < rOuterM)) {
+            continue;   // off-support plane crossing: the ray passes through
+        }
+        if (P.diskCloudPorosity > 1e-4 && P.diskTurbulence > 1e-4) {
+            // Fragmented disk (--disk-cloud-porosity, mri-eddy): evaluate the
+            // dissipation field at exactly the (r, phi_BL, retarded t) the
+            // compose stage will use for this hit, and let gaps pass the ray
+            // on to the next crossing (far side, lower lensed image).
+            KerrState blRoot;
+            if (!trace_kerr_ks_bl_state_v1(
+                    root, blSpin, integrationSpin, mass, blRoot)) {
+                return false;
+            }
+            float phiBL = fmod(blRoot.phi, 2.0 * M_PI);
+            if (phiBL < 0.0) phiBL += 2.0 * M_PI;
+            float dn, vn;
+            if (disk_mri_eddy_field_v1(blRoot.r, phiBL, blRoot.t - observerT,
+                                       P, dn, vn)) {
+                float opacity = disk_mri_eddy_clump_opacity_v1(
+                    dn / sqrt(vn), clamp(P.diskCloudPorosity, 0.0, 0.95));
+                // Per-ray, per-crossing draw: keyed on the ray and a coarse
+                // (r, phi) cell so a retried step reproduces the decision.
+                float u = disk_mri_eddy_hash01(
+                    raySeed, uint(blRoot.r * 8.0), uint(phiBL * 64.0) + 0x9A7Eu);
+                if (u >= opacity) continue;   // gap: optically thin gas
+            }
+        }
+        event.found = 1u;
+        event.fraction = rootFraction;
+        event.state = root;
+        return true;
+    }
+    return true;
+}

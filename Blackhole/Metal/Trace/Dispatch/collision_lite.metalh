@@ -1,0 +1,65 @@
+static inline float2 oct_encode_unit(float3 n) {
+    float3 v = n / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-12);
+    float2 e = v.xy;
+    if (v.z < 0.0) {
+        float2 s = float2((e.x >= 0.0) ? 1.0 : -1.0,
+                          (e.y >= 0.0) ? 1.0 : -1.0);
+        e = (1.0 - abs(float2(e.y, e.x))) * s;
+    }
+    return e;
+}
+
+static inline float3 oct_decode_unit(float2 e) {
+    float3 v = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
+    if (v.z < 0.0) {
+        float2 s = float2((v.x >= 0.0) ? 1.0 : -1.0,
+                          (v.y >= 0.0) ? 1.0 : -1.0);
+        v.xy = (1.0 - abs(float2(v.y, v.x))) * s;
+    }
+    float len2 = dot(v, v);
+    return (len2 > 1e-20) ? normalize(v) : float3(0.0, 0.0, 1.0);
+}
+
+static inline CollisionLite32 pack_collision_lite32(const CollisionInfo rec) {
+    CollisionLite32 out;
+    float3 dir = rec.direct_world.xyz;
+    float len2 = dot(dir, dir);
+    if (!(len2 > 1e-20)) dir = float3(0.0, 0.0, 1.0);
+    else dir = normalize(dir);
+    float2 dirOct = oct_encode_unit(dir);
+    out.vDiskXYZ_T = float4(rec.v_disk.x, rec.v_disk.y, rec.v_disk.z, rec.T);
+    float hitOrTerminal = -float(max(rec.terminalStatus, RayTerminalStatusUnset));
+    if (rec.hit != 0u) {
+        // Positive 10..11 carries the versioned thin-surface mu_emit while
+        // preserving 1 as the legacy hit marker. Negative integers remain
+        // terminal classes, so the compact ABI stays unambiguous.
+        bool hasMuEmit = rec.direct_world.w <= -1.0 && rec.direct_world.w >= -2.0001;
+        float muEmit = clamp(-rec.direct_world.w - 1.0, 0.0, 1.0);
+        hitOrTerminal = hasMuEmit ? (10.0 + muEmit) : 1.0;
+    }
+    out.noise_dirOct_hit = float4(rec.noise, dirOct.x, dirOct.y, hitOrTerminal);
+    return out;
+}
+
+static inline CollisionInfo unpack_collision_lite32(const CollisionLite32 recLite) {
+    CollisionInfo rec;
+    rec.hit = (recLite.noise_dirOct_hit.w > 0.5) ? 1u : 0u;
+    rec.ct = 0.0;
+    rec.T = max(recLite.vDiskXYZ_T.w, 0.0);
+    rec.terminalStatus = (rec.hit != 0u)
+        ? RayTerminalStatusDiskHit
+        : uint(clamp(round(-recLite.noise_dirOct_hit.w),
+                     float(RayTerminalStatusUnset),
+                     float(RayTerminalStatusAdaptiveRejectLimit)));
+    rec.v_disk = float4(recLite.vDiskXYZ_T.xyz, 0.0);
+    float hitEncoding = recLite.noise_dirOct_hit.w;
+    float directW = (hitEncoding >= 9.5)
+        ? -(1.0 + clamp(hitEncoding - 10.0, 0.0, 1.0))
+        : 0.0;
+    rec.direct_world = float4(oct_decode_unit(recLite.noise_dirOct_hit.yz), directW);
+    rec.noise = recLite.noise_dirOct_hit.x;
+    rec.emit_r_norm = 0.0;
+    rec.emit_phi = 0.0;
+    rec.emit_z_norm = 0.0;
+    return rec;
+}

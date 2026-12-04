@@ -23,6 +23,8 @@ coarse map may hide.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import hashlib
 import json
@@ -355,7 +357,7 @@ def render(
 
 
 def source_contract() -> dict[str, bool]:
-    trace = (ROOT / "Blackhole" / "Metal" / "volume_rt.metal").read_text(encoding="utf-8")
+    trace = read_source(ROOT / "Blackhole" / "Metal" / "volume_rt.metal")
     gr = (ROOT / "Blackhole" / "Metal" / "gr_math.metal").read_text(encoding="utf-8")
     bundle = (ROOT / "Blackhole" / "Metal" / "Bundle" / "ray_bundle.metal").read_text(encoding="utf-8")
     builder = (ROOT / "Blackhole" / "Sources" / "Params" / "ParamsBuilder.swift").read_text(encoding="utf-8")
@@ -776,6 +778,7 @@ def main() -> int:
     git_commit = run_text(["git", "rev-parse", "HEAD"]).strip()
     diff = subprocess.run(
         ["git", "diff", "--binary", "HEAD", "--", "Blackhole/Metal/volume_rt.metal",
+         "Blackhole/Metal/Trace", "Blackhole/Metal/Validation",
          "Blackhole/Sources/Params/ParamsBuilder.swift", "Blackhole/run_pipeline.sh"],
         cwd=str(ROOT), capture_output=True, check=True,
     ).stdout
@@ -865,6 +868,7 @@ def main() -> int:
             "binary": str(binary), "binarySha256": sha256(binary),
             "metallib": str(metallib), "metallibSha256": sha256(metallib),
             "volumeRtSha256": sha256(ROOT / "Blackhole/Metal/volume_rt.metal"),
+            "volumeRTFragmentSha256": trace_fragment_hashes(ROOT / "Blackhole/Metal/volume_rt.metal"),
             "paramsBuilderSha256": sha256(ROOT / "Blackhole/Sources/Params/ParamsBuilder.swift"),
             "runPipelineSha256": sha256(PIPELINE),
             "priorMetrics": str(PRIOR_ROOT / "geo_step_diag_1_metrics.json"),

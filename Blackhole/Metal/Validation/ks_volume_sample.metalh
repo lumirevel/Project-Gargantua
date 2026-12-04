@@ -1,0 +1,81 @@
+#if defined(BH_ENABLE_KS_VOL_SAMPLE_PROBE) && \
+    (BH_ENABLE_KS_VOL_SAMPLE_PROBE)
+// KS-VOL-2 validation-only readback of kerr_ks_volume_sample_v1, the step
+// and the invariant source.  Isolated from PackedParams and every renderer
+// dispatch function.
+struct KerrKSVolumeSampleProbeInputV1 {
+    uint4 header;    // row id, bit 0 field valid, 0, 0
+    float4 xyz;      // KS Cartesian x, y, z; w = dLambda
+    float4 shapeA;   // a, rLo, rHi, rInH
+    float4 shapeB;   // hScale, hFloor, hCap, zMaxInH
+    float4 shapeC;   // rFloor, tau0, columnNorm, porosity
+    float4 shapeD;   // aspect, sigmaTurb, 0, 0
+    float4 field;    // dn, vn, tNT, tFg
+    float4 ray;      // qT, qPhi, qObs, nuObs (Hz)
+};
+
+struct KerrKSVolumeSampleProbeOutputV1 {
+    uint4 header;    // marker "KSVS", status, row id, 0
+    float4 o0;       // r, sin2Theta, H, clump
+    float4 o1;       // densityRel, alpha, tauZ, fluxFactor
+    float4 o2;       // tEff, temperature, omega, uT
+    float4 o3;       // qFluid, g, dTau, weight
+    float4 o4;       // transmittance, sourceInv, 0, 0
+};
+
+kernel void kerrKSVolumeSampleProbeV1(
+    device const KerrKSVolumeSampleProbeInputV1* inputs [[buffer(0)]],
+    device KerrKSVolumeSampleProbeOutputV1* outputs [[buffer(1)]],
+    constant uint& rowCount [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= rowCount) return;
+    KerrKSVolumeSampleProbeInputV1 input = inputs[gid];
+    KerrKSVolumeMediumV1 medium;
+    medium.slab.a = input.shapeA.x;
+    medium.slab.rLo = input.shapeA.y;
+    medium.slab.rHi = input.shapeA.z;
+    medium.slab.rInH = input.shapeA.w;
+    medium.slab.hScale = input.shapeB.x;
+    medium.slab.hFloor = input.shapeB.y;
+    medium.slab.hCap = input.shapeB.z;
+    medium.slab.zMaxInH = input.shapeB.w;
+    medium.slab.rFloor = input.shapeC.x;
+    medium.tau0 = input.shapeC.y;
+    medium.columnNorm = input.shapeC.z;
+    medium.porosity = input.shapeC.w;
+    medium.aspect = input.shapeD.x;
+    medium.sigmaTurb = input.shapeD.y;
+    medium.physV2 = 0u;          // probes check the v1 sample
+    medium.hEnvelope = 1.0;
+    medium.reliefSigma = 0.0;
+    medium.tableMode = 0u;
+    medium.tableNR = 0u;
+    medium.tableNTheta = 0u;
+    medium.tableScattering = 0u;
+    medium.tableLnRMin = 0.0;
+    medium.tableLnRMax = 0.0;
+    medium.tableRgCm = 0.0;
+    medium.tableKappaEs = 0.0;
+    KerrKSVolumeFieldV1 field;
+    field.dn = input.field.x;
+    field.vn = input.field.y;
+    field.valid = input.header.y & 1u;
+    field.tNT = input.field.z;
+    field.hRatio = 1.0;
+    KerrRayConstants ray = {input.ray.x, input.ray.y, input.ray.z, 1.0};
+    KerrKSVolumeSampleV1 s = kerr_ks_volume_sample_v1(
+        input.xyz.xyz, medium, field, ray);
+    KerrKSVolumeStepV1 st = kerr_ks_volume_step_v1(
+        s.alpha, s.qFluid, input.xyz.w, input.field.w);
+    float sInv = (s.status == KerrKSVolumeSampleInsideV1)
+        ? kerr_ks_volume_source_inv_v1(input.ray.w, s.g, s.temperature) : 0.0;
+    KerrKSVolumeSampleProbeOutputV1 o;
+    o.header = uint4(0x4b535653u, s.status, input.header.x, 0u);
+    o.o0 = float4(s.r, s.sin2Theta, s.H, s.clump);
+    o.o1 = float4(s.densityRel, s.alpha, s.tauZ, s.fluxFactor);
+    o.o2 = float4(s.tEff, s.temperature, s.omega, s.uT);
+    o.o3 = float4(s.qFluid, s.g, st.dTau, st.weight);
+    o.o4 = float4(st.transmittance, sInv, 0.0, 0.0);
+    outputs[gid] = o;
+}
+#endif

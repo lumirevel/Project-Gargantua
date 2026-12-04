@@ -1,0 +1,433 @@
+// ---------------------------------------------------------------------------
+// KS-VOL-2 local sample (docs/realism/kerr_ks_volume_clouds_v1.md).
+//
+// Local physics of the mri-eddy volume layer at one KS Cartesian point.  The
+// caller evaluates the shared dissipation field disk_mri_eddy_field_v1 at
+// (r, phi_BL, retarded t) and T_NT(r) (disk_thin_surface_teff) exactly as the
+// thin route does at its hit, and passes them in.  The sample therefore needs
+// no PackedParams and a probe can compare it with binary64.  Lengths in M.
+//
+//   u = |z| / H(r),  k(u) = sqrt(2/pi) exp(-u^2/2),  gN = dn / sqrt(vn)
+//   C(u)  = smoothstep(z_p - 0.35, z_p + 0.35, gN - (u/kappa_c)^2)   clumps
+//         = 1   (porosity or sigma <= 1e-4, or field undefined: smooth)
+//   alpha = tau0 w C(u) k(u) / H               fluid-frame, grey, 1/M
+//   tau_z = tau0 w int_u^{zMaxInH} C k du'     column top down to |z|;
+//                                              plane-parallel (declared)
+//   T^4   = (3/4) T_eff^4 (tau_z + 2/3),  T_eff = T_NT F^(1/4)
+//   F     = comp_mri_eddy_flux_factor_v1 of the same (dn, vn) (twin below)
+// Kinematics: prograde equatorial circular orbit of the same Kerr r,
+// Omega = 1/(r^1.5 + a), normalised at the point's own (r, theta).  BL
+// u^mu = u^t (1, 0, 0, Omega); since u^r = 0 the spherical KS components are
+// the same (u^T = u^t + (2Mr/Delta) u^r, u^phi_KS = u^phi + (a/Delta) u^r).
+//   (u^t)^-2 = 1 - Omega^2 rho^2 - f (1 - a Omega rho^2 / (r^2 + a^2))^2,
+//   rho^2 = x^2 + y^2 = (r^2 + a^2) sin^2 theta,  f = 2 r^3 / (r^4 + a^2 z^2)
+// (= -(g_tt + 2 Omega g_tphi + Omega^2 g_phiphi) in BL).  With the ray's
+// conserved BL covector, qFluid = u^t (qT + Omega qPhi) and g = qObs/qFluid,
+// as disk_kerr_flow_gfactor.  Both are invariant under q -> c q (gate G3).
+// w (columnNorm) keeps the annulus-mean column of the clumpy layer equal to
+// the smooth one under gN ~ N(0,1).  It depends only on (p, kappa_c): a
+// per-frame host constant, 1 for the smooth layer.
+struct KerrKSVolumeMediumV1 {
+    KerrKSSlabShapeV1 slab;  // physical spin a, support, H(r), zMaxInH, rFloor
+    float tau0;              // vertical tau of the smooth layer to the midplane
+    float columnNorm;        // w
+    float porosity;          // clamp(--disk-cloud-porosity, 0, 0.95)
+    float aspect;            // kappa_c (> 0)
+    float sigmaTurb;         // clamp(diskTurbulence, 0, 1.5)
+    // EXPERIMENTAL (exp/mri-eddy-calibrated-v2).  physV2 bits: 1 relativistic
+    // H (field.hRatio), 2 alpha-disk column tau(r), 4 colour-corrected
+    // (diluted) blackbody.  0 = v1 behaviour (validation probes).
+    uint physV2;
+    float hEnvelope;         // slab support = zMaxInH * H_N; physical u <= zMaxInH / hEnvelope
+    float reliefSigma;       // surface-layer sigma of ln rho (--disk-cloud-relief); 0 = off
+    // EXPERIMENTAL (exp/super-eddington-scattering): radiation-table medium
+    // (mriEddyPhysicsVersion 3, --disk-radiation-table).  0 = off.  The
+    // table header row of the disk atlas texture fills the rest.
+    uint tableMode;
+    uint tableNR;
+    uint tableNTheta;
+    uint tableScattering;    // 0 full S = (1-eps) J + eps B, 1 no scattering, 2 scattering as absorption
+    float tableLnRMin;
+    float tableLnRMax;
+    float tableRgCm;         // r_g of the table's mass, cm
+    float tableKappaEs;      // cm^2 / g
+};
+
+struct KerrKSVolumeFieldV1 {
+    float dn;      // disk_mri_eddy_field_v1 at (r, phi_BL, retarded t)
+    float vn;
+    uint valid;    // 0: field undefined there (smooth, F = 1)
+    float tNT;     // T_NT(r) in K (disk_thin_surface_teff)
+    float hRatio;  // H / H_N (disk_mri_eddy_h_ratio_v2); 1 when physV2 & 1 is off
+};
+
+constant uint KerrKSVolumeSampleInsideV1 = 0u;
+constant uint KerrKSVolumeSampleOutsideV1 = 1u;   // off the slab: vacuum
+constant uint KerrKSVolumeSampleInvalidV1 = 2u;   // fail-closed
+
+struct KerrKSVolumeSampleV1 {
+    uint status;
+    float r;
+    float sin2Theta;
+    float H;
+    float clump;        // C
+    float densityRel;   // rho / rho_midplane,smooth = w C exp(-u^2/2)
+    float alpha;        // 1/M, fluid frame
+    float tauZ;
+    float fluxFactor;   // F
+    float tEff;         // K
+    float temperature;  // K
+    float omega;
+    float uT;           // u^t = u^T(KS); u^phi = omega u^t
+    float qFluid;
+    float g;
+    float fcol;         // colour correction of the local source (1 = blackbody)
+};
+
+// EXPERIMENTAL: viscosity parameter of the alpha-disk column (physV2 & 2).
+constant float kKerrKSVolumeAlphaViscV2 = 0.1;
+
+// Colour-temperature correction (Done et al. 2012, MNRAS 420, 1848, eqs. 1-2,
+// applied per annulus on the local T_eff as in optxagnf):
+//   T > 1e5 K:        f = (72 keV / kT)^(1/9)   (Davis et al. 2006 A13)
+//   3e4 K < T < 1e5:  f = (T / 3e4 K)^0.82       (the paper states it for T_max)
+//   below:            f = 1.
+// The source is the diluted blackbody f^-4 B_nu(f T), which keeps the
+// bolometric intensity.
+static inline float kerr_ks_volume_fcol_v2(float tEff) {
+    if (!(tEff > 3.0e4) || !isfinite(tEff)) return 1.0;
+    if (tEff < 1.0e5) return pow(tEff / 3.0e4, 0.82);
+    float tKeV = tEff / 1.16045e7;
+    return pow(72.0 / tKeV, 1.0 / 9.0);
+}
+
+struct KerrKSVolumeStepV1 {
+    float dTau;
+    float weight;         // T_fg (1 - e^-dTau): multiplies S_inv
+    float transmittance;  // T_fg e^-dTau
+};
+
+constant float kKerrKSVolumeGaussNorm = 0.7978845608;   // sqrt(2/pi)
+constant float kKerrKSVolumeGLX[3] = {0.2386191861, 0.6612093865, 0.9324695142};
+constant float kKerrKSVolumeGLW[3] = {0.4679139346, 0.3607615730, 0.1713244924};
+
+// erfc, Numerical Recipes erfcc: fractional error < 1.2e-7 for all x, so
+// Gaussian tails near |z| = 4H keep their relative accuracy.
+static inline float kerr_ks_volume_erfc_v1(float x) {
+    float z = abs(x);
+    float t = 1.0 / (1.0 + 0.5 * z);
+    float p = -z * z - 1.26551223 + t * (1.00002368 + t * (0.37409196 +
+              t * (0.09678418 + t * (-0.18628806 + t * (0.27886807 +
+              t * (-1.13520398 + t * (1.48851587 + t * (-0.82215223 +
+              t * 0.17087277))))))));
+    float r = t * exp(p);
+    return (x >= 0.0) ? r : 2.0 - r;
+}
+
+// int_lo^hi k(u) du for 0 <= lo <= hi.
+static inline float kerr_ks_volume_column_v1(float lo, float hi) {
+    return kerr_ks_volume_erfc_v1(lo * 0.7071067812)
+         - kerr_ks_volume_erfc_v1(hi * 0.7071067812);
+}
+
+static inline float kerr_ks_volume_clump_v1(float gN, float zp, float u,
+                                            float aspect) {
+    float q = u / aspect;
+#if defined(BH_KS_VOL_SAMPLE_PROBE_MUTATE_LENS) && \
+    (BH_KS_VOL_SAMPLE_PROBE_MUTATE_LENS)
+    q = 0.0;   // validation-only mutation: clumps without vertical extent
+#endif
+    return smoothstep(zp - kDiskGapRampHalfWidth, zp + kDiskGapRampHalfWidth,
+                      gN - q * q);
+}
+
+// int_u^uMax C k du' for one column.  C = 1 below uIn, 0 above uOut, and a
+// smooth ramp between, integrated with 6-point Gauss-Legendre.
+static inline float kerr_ks_volume_clump_column_v1(float gN, float zp,
+                                                   float aspect, float u,
+                                                   float uMax) {
+    float e0 = zp - kDiskGapRampHalfWidth;
+    float e1 = zp + kDiskGapRampHalfWidth;
+    if (!(gN > e0) || !(u < uMax)) return 0.0;
+    float uOut = aspect * sqrt(gN - e0);
+    float uIn = (gN > e1) ? aspect * sqrt(gN - e1) : 0.0;
+    float sum = 0.0;
+    float fullHi = min(uIn, uMax);
+    if (u < fullHi) sum += kerr_ks_volume_column_v1(u, fullHi);
+    float lo = max(u, uIn);
+    float hi = min(uOut, uMax);
+    if (hi > lo) {
+        float c = 0.5 * (lo + hi);
+        float h = 0.5 * (hi - lo);
+        float acc = 0.0;
+        for (uint i = 0u; i < 3u; ++i) {
+            float du = h * kKerrKSVolumeGLX[i];
+            float um = c - du;
+            float up = c + du;
+            acc += kKerrKSVolumeGLW[i] * (
+                kerr_ks_volume_clump_v1(gN, zp, um, aspect) * exp(-0.5 * um * um) +
+                kerr_ks_volume_clump_v1(gN, zp, up, aspect) * exp(-0.5 * up * up));
+        }
+        sum += kKerrKSVolumeGaussNorm * h * acc;
+    }
+    return sum;
+}
+
+// EXPERIMENTAL (exp/mri-eddy-calibrated-v2): surface relief without holes.
+// The density is a mean-preserving log-normal in the MRI field value gN,
+// rho = rho_0(u) exp(s(u) gN - s(u)^2 / 2), with s = 0 below 1 H, ramping
+// (smoothstep) to reliefSigma at 2 H and constant above: radiation-MHD
+// shearing boxes show density fluctuating by about a factor of ten above and
+// below the mean in the layers outside ~2H (Blaes, Hirose & Krolik 2007,
+// Sec. 5), with no holes through the disk.  The tau ~ 1 surface then rises
+// over dense columns and sinks over rarefied ones.
+static inline float kerr_ks_volume_relief_s_v2(float u, float sigma) {
+    return sigma * smoothstep(1.0, 2.0, u);
+}
+static inline float kerr_ks_volume_relief_f_v2(float gN, float u, float sigma) {
+    float sg = kerr_ks_volume_relief_s_v2(u, sigma);
+    return exp(sg * gN - 0.5 * sg * sg);
+}
+// int_u^uMax f(u') k(u') du': analytic below 1 H and above 2 H (f constant),
+// 6-point Gauss-Legendre on the ramp.
+static inline float kerr_ks_volume_relief_column_v2(float gN, float sigma,
+                                                    float u, float uMax) {
+    if (!(u < uMax)) return 0.0;
+    float sum = 0.0;
+    float a1 = min(max(u, 1.0), uMax);
+    float a2 = min(max(u, 2.0), uMax);
+    if (u < a1) sum += kerr_ks_volume_column_v1(u, a1);
+    if (a2 > a1) {
+        float c = 0.5 * (a1 + a2);
+        float h = 0.5 * (a2 - a1);
+        float acc = 0.0;
+        for (uint i = 0u; i < 3u; ++i) {
+            float du = h * kKerrKSVolumeGLX[i];
+            float um = c - du;
+            float up = c + du;
+            acc += kKerrKSVolumeGLW[i] * (
+                kerr_ks_volume_relief_f_v2(gN, um, sigma) * exp(-0.5 * um * um) +
+                kerr_ks_volume_relief_f_v2(gN, up, sigma) * exp(-0.5 * up * up));
+        }
+        sum += kKerrKSVolumeGaussNorm * h * acc;
+    }
+    if (uMax > a2) {
+        float fTop = exp(sigma * gN - 0.5 * sigma * sigma);
+        sum += fTop * kerr_ks_volume_column_v1(a2, uMax);
+    }
+    return sum;
+}
+
+// Twin of comp_mri_eddy_flux_factor_v1 (Compose/helpers.metalh) for an
+// already evaluated field.  The two must stay identical; KS-VOL-4 makes the
+// compose helper call this one (under the G7 byte-identity check).
+static inline float kerr_ks_volume_flux_factor_v1(float dn, float vn,
+                                                  bool valid, float sigma,
+                                                  float porosity) {
+    if (!(sigma > 1e-4) || !valid) return 1.0;
+    float lnF = clamp(sigma * dn - 0.5 * sigma * sigma * vn, -6.0, 6.0);
+    float factor = exp(lnF);
+    if (porosity > 1e-4) {
+        float z = disk_std_normal_quantile(porosity);
+        float covered = 1.0 - disk_std_normal_cdf(z - sigma * sqrt(vn));
+        factor /= max(covered, 0.05);
+    }
+    return factor;
+}
+
+// Prograde circular orbit at the point's own (r, theta); see the block
+// comment above.  rho2 = x^2 + y^2, zz = KS z.
+static inline bool kerr_ks_volume_kinematics_v1(float r, float r2, float rho2,
+                                                float zz, float a,
+                                                KerrRayConstants ray,
+                                                thread float& omega,
+                                                thread float& uT,
+                                                thread float& qFluid) {
+    float rr2a2 = r2 + a * a;
+    omega = 1.0 / (r * sqrt(r) + a);
+    float f = 2.0 * r * r2 / (r2 * r2 + a * a * zz * zz);
+    float lu = 1.0 - a * omega * rho2 / rr2a2;
+    float D = 1.0 - omega * omega * rho2 - f * lu * lu;
+    if (!(D > 0.0) || !isfinite(D) || !isfinite(omega)) return false;
+    uT = 1.0 / sqrt(D);
+    qFluid = uT * (ray.qT + omega * ray.qPhi);
+    return true;
+}
+
+static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
+    float3 xyz,
+    KerrKSVolumeMediumV1 medium,
+    KerrKSVolumeFieldV1 field,
+    KerrRayConstants ray)
+{
+    KerrKSVolumeSampleV1 s;
+    s.status = KerrKSVolumeSampleInvalidV1;
+    s.r = 0.0; s.sin2Theta = 0.0; s.H = 0.0; s.clump = 0.0;
+    s.densityRel = 0.0; s.alpha = 0.0; s.tauZ = 0.0; s.fluxFactor = 0.0;
+    s.tEff = 0.0; s.temperature = 0.0; s.omega = 0.0; s.uT = 0.0;
+    s.qFluid = 0.0; s.g = 0.0; s.fcol = 1.0;
+    KerrKSSlabShapeV1 shape = medium.slab;
+    float a = shape.a;
+    if (!all(isfinite(xyz)) || !(abs(a) < 1.0) ||
+        !(medium.tau0 >= 0.0) || !isfinite(medium.tau0) ||
+        !(medium.columnNorm > 0.0) || !isfinite(medium.columnNorm) ||
+        !(medium.aspect > 0.0) || !isfinite(medium.aspect) ||
+        !(medium.porosity >= 0.0 && medium.porosity <= 0.95) ||
+        !(medium.sigmaTurb >= 0.0 && medium.sigmaTurb <= 1.5) ||
+        !(shape.zMaxInH > 0.0) || !(shape.rFloor > 0.0) ||
+        !(shape.hFloor > 0.0) || !(shape.hCap >= shape.hFloor) ||
+        !(shape.rInH > 0.0) || !(shape.hScale >= 0.0) ||
+        !kerr_ray_constants_finite(ray) || !(ray.qObs > 0.0) ||
+        !(field.tNT >= 0.0) || !isfinite(field.tNT) ||
+        !(medium.hEnvelope >= 1.0) || !isfinite(medium.hEnvelope) ||
+        !(medium.reliefSigma >= 0.0 && medium.reliefSigma <= 2.0) ||
+        !(field.hRatio >= 0.0) || !isfinite(field.hRatio)) {
+        return s;
+    }
+    float r = 0.0, r2 = 0.0, disc = 0.0;
+    if (!kerr_ks_cartesian_radius(xyz, a, r, r2, disc) ||
+        !(r >= shape.rFloor)) {
+        return s;
+    }
+    float rr2a2 = r2 + a * a;
+    float rho2 = xyz.x * xyz.x + xyz.y * xyz.y;
+    float zz = xyz.z;
+#if defined(BH_KS_VOL_SAMPLE_PROBE_MUTATE_EQUATORIAL) && \
+    (BH_KS_VOL_SAMPLE_PROBE_MUTATE_EQUATORIAL)
+    rho2 = rr2a2;   // validation-only mutation: equatorial u^t off the plane
+    zz = 0.0;
+#endif
+    s.r = r;
+    s.sin2Theta = rho2 / rr2a2;
+    float H = kerr_ks_slab_scale_height_v1(r, shape);
+    float qN = shape.hScale * max(1.0 - sqrt(shape.rInH / r), 0.0) / r;
+    if ((medium.physV2 & 1u) != 0u) {
+        // Physical H = r clamp(q_N R, floor, cap), R unclamped.  The medium
+        // builder sized hEnvelope to max_r H/H_N for this spin; a sample
+        // outside that support is not silently cut but fails closed.
+        float hPhys = r * clamp(qN * field.hRatio, shape.hFloor, shape.hCap);
+        if (!(hPhys <= medium.hEnvelope * H * (1.0 + 1.0e-5))) return s;
+        H = hPhys;
+    }
+    s.H = H;
+    if (!(H > 0.0) || !isfinite(H)) return s;
+    float absZ = abs(xyz.z);
+    if (!(kerr_ks_slab_max3_v1(kerr_ks_slab_pieces_v1(r, absZ, shape)) < 0.0)) {
+        s.status = KerrKSVolumeSampleOutsideV1;
+        return s;
+    }
+
+    // Density, opacity and the vertical column above the point.
+    float u = absZ / H;
+    float uMax = shape.zMaxInH / medium.hEnvelope;
+    if (!(u < uMax)) {
+        s.status = KerrKSVolumeSampleOutsideV1;
+        return s;
+    }
+    bool clumpy = medium.porosity > 1e-4 && medium.sigmaTurb > 1e-4 &&
+                  field.valid != 0u;
+    if (field.valid != 0u && medium.sigmaTurb > 1e-4 &&
+        (!isfinite(field.dn) || !(field.vn > 0.0) || !isfinite(field.vn))) {
+        return s;
+    }
+    float clump = 1.0;
+    float column = 0.0;
+    if (clumpy) {
+        float gN = field.dn / sqrt(field.vn);
+        float zp = disk_std_normal_quantile(medium.porosity);
+        clump = kerr_ks_volume_clump_v1(gN, zp, u, medium.aspect);
+        column = kerr_ks_volume_clump_column_v1(gN, zp, medium.aspect, u, uMax);
+    } else if (medium.reliefSigma > 1e-4 && field.valid != 0u &&
+               field.vn > 0.0 && isfinite(field.vn) && isfinite(field.dn)) {
+        float gN = field.dn / sqrt(field.vn);
+        clump = kerr_ks_volume_relief_f_v2(gN, u, medium.reliefSigma);
+        column = kerr_ks_volume_relief_column_v2(gN, medium.reliefSigma, u, uMax);
+    } else {
+        column = kerr_ks_volume_column_v1(u, uMax);
+    }
+    float tw = medium.tau0 * medium.columnNorm;
+    if ((medium.physV2 & 2u) != 0u) {
+        // Electron-scattering column of a radiation-dominated alpha-disk,
+        // tau = kappa_es Sigma / 2 with Sigma = Mdot f_eff / (3 pi alpha
+        // omega_z H^2), f_eff = (1 - sqrt(r_in/r)) F_PT/F_N.  In units of M:
+        //   tau = (4/9) hScale f_N R omega_z r^3 / (alpha H^2),
+        // hScale = 1.5 mdot/eta, R = field.hRatio.  --disk-cloud-optical-depth
+        // multiplies it (1 = alpha 0.1).  Valid only where radiation pressure
+        // dominates (see docs/realism/mri_eddy_literature_comparison_v1.md).
+        float x15 = pow(r, 1.5);
+        float vert = max(1.0 - 4.0 * a / x15 + 3.0 * a * a / (r * r), 0.0);
+        float omZ = sqrt(vert) / (x15 + a);
+        float fN = max(1.0 - sqrt(shape.rInH / r), 0.0);
+        float tauPhys = (4.0 / 9.0) * shape.hScale * fN * field.hRatio * omZ * (r * r * r)
+                      / (kKerrKSVolumeAlphaViscV2 * H * H);
+        tw *= max(tauPhys, 0.0);
+    }
+    float gauss = exp(-0.5 * u * u);
+    s.clump = clump;
+    s.densityRel = medium.columnNorm * clump * gauss;
+    s.alpha = tw * clump * kKerrKSVolumeGaussNorm * gauss / H;
+    s.tauZ = tw * max(column, 0.0);
+
+    // Eddington grey atmosphere on the column.
+    float F = kerr_ks_volume_flux_factor_v1(field.dn, field.vn,
+                                            field.valid != 0u,
+                                            medium.sigmaTurb, medium.porosity);
+    s.fluxFactor = F;
+    s.tEff = field.tNT * sqrt(sqrt(F));
+    s.temperature = s.tEff * sqrt(sqrt(0.75 * (s.tauZ + 2.0 / 3.0)));
+    if ((medium.physV2 & 4u) != 0u) s.fcol = kerr_ks_volume_fcol_v2(s.tEff);
+
+    // Circular-orbit kinematics and the invariant frequency ratio.
+    float omega = 0.0, uT = 0.0, qFluid = 0.0;
+    if (!kerr_ks_volume_kinematics_v1(r, r2, rho2, zz, a, ray,
+                                      omega, uT, qFluid)) {
+        return s;
+    }
+    float g = ray.qObs / qFluid;
+    s.omega = omega;
+    s.uT = uT;
+    s.qFluid = qFluid;
+    s.g = g;
+    if (!(qFluid > 0.0) || !isfinite(qFluid) || !(g > 0.0) || !isfinite(g) ||
+        !isfinite(s.alpha) || !isfinite(s.tauZ) || !isfinite(s.temperature)) {
+        return s;
+    }
+    s.status = KerrKSVolumeSampleInsideV1;
+    return s;
+}
+
+// expm1 without the 1-ulp/x cancellation of exp(x) - 1 (Kahan:
+// (u - 1) x / log u with u = exp(x) rounded); for |x| <= 30.
+static inline float kerr_ks_volume_expm1_v1(float x) {
+    float u = exp(x);
+    if (u == 1.0) return x;
+    float um1 = u - 1.0;
+    return um1 * x / log(u);
+}
+
+// One backward (near-to-far) transfer step:  dTau = alpha qFluid dLambda,
+// Delta I_inv = T_fg (1 - e^-dTau) S_inv,  T_fg <- T_fg e^-dTau.  A vacuum
+// step (alpha = 0) returns weight 0 and T_fg unchanged bit for bit (G4).
+static inline KerrKSVolumeStepV1 kerr_ks_volume_step_v1(float alpha,
+                                                        float qFluid,
+                                                        float dLambda,
+                                                        float tFg) {
+    KerrKSVolumeStepV1 st;
+    float d = alpha * (qFluid * dLambda);
+    st.dTau = d;
+    float absorbed = (d <= 20.0) ? -kerr_ks_volume_expm1_v1(-d)
+                                 : 1.0 - exp(-d);
+    st.weight = tFg * absorbed;
+    st.transmittance = tFg * exp(-d);
+    return st;
+}
+
+// S_inv = B_nu(nu_emit, T) / nu_emit^3 in units of 2h/c^2, nu_emit = nu_obs/g.
+// It depends on x = h nu_obs / (k g T) only (I_nu/nu^3 is invariant).
+static inline float kerr_ks_volume_source_inv_v1(float nuObsHz, float g,
+                                                 float T) {
+    float x = 4.799243073e-11 * nuObsHz / (g * T);   // h/k in K s
+    if (!(x > 0.0) || !isfinite(x)) return 0.0;
+    if (x > 30.0) return exp(-x);   // 1/(e^x - 1) = e^-x to < 1e-13
+    return 1.0 / kerr_ks_volume_expm1_v1(x);
+}

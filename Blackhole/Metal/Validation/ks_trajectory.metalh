@@ -1,0 +1,569 @@
+#if defined(BH_ENABLE_KS_TRAJECTORY_PROBE) && \
+    (BH_ENABLE_KS_TRAJECTORY_PROBE)
+// KS-GEO-2 validation-only adaptive trajectory/event readback.  This probe is
+// deliberately absent from every renderer dispatch table.  It integrates the
+// Cartesian KS canonical state without null projection or Carter momentum
+// reconstruction and exposes enough ledger state for an independent host
+// oracle to audit accept/reject and terminal ordering.
+constant uint KerrKSTrajectoryProbeMarkerV1 = 0x4b535452u; // "KSTR"
+constant uint KerrKSTrajectoryProbeVersionV1 = 1u;
+constant uint KerrKSTrajectoryProbeInputBytesV1 = 128u;
+constant uint KerrKSTrajectoryProbeOutputBytesV1 = 320u;
+constant uint KerrKSTrajectoryProbeFullMaskV1 = 0xffu;
+constant uint KerrKSTrajectoryInputFlagValid = 1u << 0;
+constant uint KerrKSTrajectoryInputFlagHorizonEvent = 1u << 1;
+constant uint KerrKSTrajectoryInputFlagEscapeEvent = 1u << 2;
+constant uint KerrKSTrajectoryInputFlagsKnown =
+    KerrKSTrajectoryInputFlagValid |
+    KerrKSTrajectoryInputFlagHorizonEvent |
+    KerrKSTrajectoryInputFlagEscapeEvent;
+constant uint KerrKSTrajectoryEventNone = 0u;
+constant uint KerrKSTrajectoryEventHorizon = 1u;
+constant uint KerrKSTrajectoryEventEscape = 2u;
+
+struct KerrKSCartesianTrajectoryInputV1 {
+    uint4 header;       // version, 128, row id (=gid), flags
+    float4 X0;          // T,x,y,z
+    float4 P0;          // covariant p_T,p_x,p_y,p_z
+    float4 spacetime;   // a, M, escape radius, maximum affine parameter
+    float4 adaptive;    // h0, hMin, hMax, relative tolerance
+    float4 tolerances;  // absolute X/P, event radius, fractional null cap
+    uint4 budgets;      // max attempts, max accepted, root iters, scan intervals
+    float4 reserved;    // exact zero in V1
+}; // 128 bytes
+
+struct KerrKSCartesianTrajectoryOutputV1 {
+    uint4 header;       // marker, version, row id, validation mask
+    float4 finalX;
+    float4 finalP;
+    float4 parentStartX;
+    float4 parentStartP;
+    float4 parentTrialX;
+    float4 parentTrialP;
+    uint4 counts;       // attempted, accepted, rejected, root evaluations
+    uint4 eventInfo;    // kind, candidate mask, selected root iters, terminal
+    uint4 ordering;     // root-integrated, classified, committed, priority used
+    float4 affine;      // final, parent start, parent h, selected fraction
+    float4 drifts;      // normalized 2H, |dp_T|, |dp_phi|, max accepted error
+    float4 surfaces;    // r_+, r_escape, final r, selected event residual
+    float4 candidateFractions; // horizon, escape, selected, parent error
+    float4 candidateResiduals; // horizon, escape, selected, event tolerance
+    float4 initialInvariants;  // 2H, p_T, p_phi, Hamiltonian scale
+    float4 finalInvariants;
+    float4 eventInvariants;
+    float4 stepStats;   // min accepted, max accepted, last accepted, next h
+    float4 reserved;
+}; // 320 bytes
+
+static inline KerrKSCartesianTrajectoryOutputV1
+kerr_ks_trajectory_probe_zero(uint rowID) {
+    KerrKSCartesianTrajectoryOutputV1 value;
+    value.header = uint4(KerrKSTrajectoryProbeMarkerV1,
+                         KerrKSTrajectoryProbeVersionV1, rowID, 0u);
+    value.finalX = float4(0.0);
+    value.finalP = float4(0.0);
+    value.parentStartX = float4(0.0);
+    value.parentStartP = float4(0.0);
+    value.parentTrialX = float4(0.0);
+    value.parentTrialP = float4(0.0);
+    value.counts = uint4(0u);
+    value.eventInfo = uint4(0u);
+    value.ordering = uint4(0u);
+    value.affine = float4(0.0, 0.0, 0.0, -1.0);
+    value.drifts = float4(0.0);
+    value.surfaces = float4(0.0);
+    value.candidateFractions = float4(-1.0, -1.0, -1.0, 0.0);
+    value.candidateResiduals = float4(0.0);
+    value.initialInvariants = float4(0.0);
+    value.finalInvariants = float4(0.0);
+    value.eventInvariants = float4(0.0);
+    value.stepStats = float4(0.0);
+    value.reserved = float4(0.0);
+    return value;
+}
+
+static inline bool kerr_ks_trajectory_probe_invariants(
+    KerrKSCartState state,
+    float a,
+    float mass,
+    thread float4& invariants,
+    thread float& radius) {
+    KerrKSCartGeometry geometry;
+    if (!kerr_ks_cartesian_geometry(state.X.yzw, a, mass, geometry)) {
+        return false;
+    }
+    float twoH = kerr_ks_cartesian_two_hamiltonian(state, geometry);
+    float pPhi = kerr_ks_cartesian_p_phi(state);
+    float scale = kerr_ks_cartesian_hamiltonian_scale(state, geometry);
+    invariants = float4(twoH, state.P.x, pPhi, scale);
+    radius = geometry.r;
+    return all(isfinite(invariants)) && isfinite(radius) && radius > 0.0;
+}
+
+static inline void kerr_ks_trajectory_probe_update_drifts(
+    float4 initialInvariants,
+    float4 currentInvariants,
+    thread float& maxNormalizedTwoHDrift,
+    thread float& maxPTDrift,
+    thread float& maxPPhiDrift) {
+    float scale = max(initialInvariants.w, currentInvariants.w);
+    float normalizedH = abs(currentInvariants.x - initialInvariants.x) / scale;
+    maxNormalizedTwoHDrift = max(maxNormalizedTwoHDrift, normalizedH);
+    maxPTDrift = max(maxPTDrift,
+                     abs(currentInvariants.y - initialInvariants.y));
+    maxPPhiDrift = max(maxPPhiDrift,
+                       abs(currentInvariants.z - initialInvariants.z));
+}
+
+kernel void kerrKSCartesianTrajectoryProbeV1(
+    device const KerrKSCartesianTrajectoryInputV1* inputs [[buffer(0)]],
+    device KerrKSCartesianTrajectoryOutputV1* outputs [[buffer(1)]],
+    constant uint& rowCount [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= rowCount) return;
+    KerrKSCartesianTrajectoryInputV1 input = inputs[gid];
+    KerrKSCartesianTrajectoryOutputV1 value =
+        kerr_ks_trajectory_probe_zero(gid);
+
+    uint flags = input.header.w;
+    bool horizonEnabled =
+        (flags & KerrKSTrajectoryInputFlagHorizonEvent) != 0u;
+    bool escapeEnabled =
+        (flags & KerrKSTrajectoryInputFlagEscapeEvent) != 0u;
+    float a = input.spacetime.x;
+    float mass = input.spacetime.y;
+    float escapeRadius = input.spacetime.z;
+    float maximumAffine = input.spacetime.w;
+    float h = input.adaptive.x;
+    float hMin = input.adaptive.y;
+    float hMax = input.adaptive.z;
+    float relativeTolerance = input.adaptive.w;
+    float absoluteToleranceX = input.tolerances.x;
+    float absoluteToleranceP = input.tolerances.y;
+    float eventRadiusTolerance = input.tolerances.z;
+    float fractionalNullCap = input.tolerances.w;
+    uint maxAttempts = input.budgets.x;
+    uint maxAccepted = input.budgets.y;
+    uint rootIterationBudget = input.budgets.z;
+    uint scanIntervals = input.budgets.w;
+
+    float horizonRadicand = kerr_compensated_product_sum(
+        mass, mass, -a, a
+    );
+    bool inputValid = input.header.x == KerrKSTrajectoryProbeVersionV1 &&
+                      input.header.y == KerrKSTrajectoryProbeInputBytesV1 &&
+                      input.header.z == gid &&
+                      (flags & KerrKSTrajectoryInputFlagValid) != 0u &&
+                      (flags & ~KerrKSTrajectoryInputFlagsKnown) == 0u &&
+                      all(isfinite(input.X0)) && all(isfinite(input.P0)) &&
+                      all(isfinite(input.spacetime)) &&
+                      all(isfinite(input.adaptive)) &&
+                      all(isfinite(input.tolerances)) &&
+                      all(isfinite(input.reserved)) &&
+                      all(input.reserved == float4(0.0)) &&
+                      mass > 0.0 && abs(a) <= mass &&
+                      horizonRadicand >= 0.0 && isfinite(horizonRadicand) &&
+                      maximumAffine > 0.0 && h > 0.0 && hMin > 0.0 &&
+                      hMax >= hMin && h >= hMin && h <= hMax &&
+                      relativeTolerance > 0.0 &&
+                      absoluteToleranceX > 0.0 &&
+                      absoluteToleranceP > 0.0 &&
+                      eventRadiusTolerance > 0.0 &&
+                      fractionalNullCap > 0.0 &&
+                      maxAttempts > 0u && maxAttempts <= 8192u &&
+                      maxAccepted > 0u && maxAccepted <= 4096u &&
+                      rootIterationBudget >= 4u &&
+                      rootIterationBudget <= 48u &&
+                      scanIntervals >= 2u && scanIntervals <= 64u;
+    float horizonRadius = 0.0;
+    if (inputValid) {
+        horizonRadius = mass + sqrt(horizonRadicand);
+        inputValid = isfinite(horizonRadius) && horizonRadius > 0.0 &&
+                     (!escapeEnabled || escapeRadius > horizonRadius) &&
+                     (escapeEnabled || escapeRadius >= 0.0);
+    }
+    if (!inputValid) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 0;
+
+    KerrKSCartState state = kerr_ks_cart_state(input.X0, input.P0);
+    float4 initialInvariants;
+    float initialRadius = 0.0;
+    if (!kerr_ks_trajectory_probe_invariants(state, a, mass,
+                                             initialInvariants,
+                                             initialRadius)) {
+        outputs[gid] = value;
+        return;
+    }
+    float initialNormalizedHamiltonian =
+        abs(initialInvariants.x) / initialInvariants.w;
+    bool initialDomainValid =
+        isfinite(initialNormalizedHamiltonian) &&
+        initialNormalizedHamiltonian <= fractionalNullCap &&
+        (!horizonEnabled ||
+         initialRadius > horizonRadius + eventRadiusTolerance) &&
+        (!escapeEnabled ||
+         initialRadius < escapeRadius - eventRadiusTolerance);
+    if (!initialDomainValid) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 1;
+    value.initialInvariants = initialInvariants;
+    float initialKillingTensor = 0.0;
+    float killingTensorScale = 0.0;
+    if (!kerr_ks_cartesian_killing_tensor_k_v1(
+            state, a, mass, initialKillingTensor,
+            killingTensorScale)) {
+        outputs[gid] = value;
+        return;
+    }
+
+    uint attempted = 0u;
+    uint accepted = 0u;
+    uint rejected = 0u;
+    uint rootEvaluations = 0u;
+    bool integrationComplete = false;
+    bool eventEvaluationValid = true;
+    bool terminal = false;
+    uint eventKind = KerrKSTrajectoryEventNone;
+    uint candidateMask = 0u;
+    uint selectedRootIterations = 0u;
+    uint orderingSequence = 0u;
+    uint rootIntegratedSequence = 0u;
+    uint classificationSequence = 0u;
+    uint commitSequence = 0u;
+    uint fixedPriorityUsed = 0u;
+    float affine = 0.0;
+    float parentStartAffine = 0.0;
+    float parentAcceptedStep = 0.0;
+    float selectedFraction = -1.0;
+    float selectedResidual = 0.0;
+    float horizonCandidateFraction = -1.0;
+    float escapeCandidateFraction = -1.0;
+    float horizonCandidateResidual = 0.0;
+    float escapeCandidateResidual = 0.0;
+    float parentTrialError = 0.0;
+    float maxNormalizedTwoHDrift = 0.0;
+    float maxPTDrift = 0.0;
+    float maxPPhiDrift = 0.0;
+    float maxAcceptedError = 0.0;
+    float maxFractionalError = 0.0;
+    float maxFractionalNormalizedHamiltonian =
+        initialNormalizedHamiltonian;
+    float minAcceptedStep = 3.402823466e38;
+    float maxAcceptedStep = 0.0;
+    float lastAcceptedStep = 0.0;
+    KerrKSCartState parentStartState = state;
+    KerrKSCartState parentTrialState = state;
+    float4 eventInvariants = float4(0.0);
+
+    while (attempted < maxAttempts && accepted < maxAccepted) {
+        float remaining = maximumAffine - affine;
+        if (!(remaining > 0.0)) {
+            integrationComplete = true;
+            break;
+        }
+        float trialStep = min(h, remaining);
+        if (!(trialStep > 0.0) || !isfinite(trialStep)) break;
+
+        KerrKSCartDP5Trial trial;
+        bool trialValid = kerr_ks_cartesian_dp5_trial(
+            state, trialStep, a, mass, absoluteToleranceX,
+            absoluteToleranceP, relativeTolerance, trial
+        );
+        KerrKSCartAdaptiveDecision decision;
+        if (!kerr_ks_cartesian_adaptive_decision(
+                trialValid, trialValid ? trial.errorNorm : 0.0,
+                trialStep, hMin, hMax, decision)) break;
+        attempted += 1u;
+        if (decision.accepted == 0u) {
+            rejected += 1u;
+            h = decision.nextStep;
+            // Never force a failing h_min trial through the error gate.
+            if (abs(trialStep) <= hMin && abs(h) <= hMin) break;
+            continue;
+        }
+
+        accepted += 1u;
+        parentStartState = state;
+        parentTrialState = trial.state5;
+        parentStartAffine = affine;
+        parentAcceptedStep = trialStep;
+        parentTrialError = trial.errorNorm;
+        minAcceptedStep = min(minAcceptedStep, trialStep);
+        maxAcceptedStep = max(maxAcceptedStep, trialStep);
+        lastAcceptedStep = trialStep;
+        maxAcceptedError = max(maxAcceptedError, trial.errorNorm);
+
+        float4 parentTrialInvariants;
+        float parentTrialRadius = 0.0;
+        if (!kerr_ks_trajectory_probe_invariants(
+                parentTrialState, a, mass, parentTrialInvariants,
+                parentTrialRadius) ||
+            abs(parentTrialInvariants.x) / parentTrialInvariants.w >
+                fractionalNullCap) {
+            eventEvaluationValid = false;
+            break;
+        }
+
+        KerrKSCartEventCandidate horizonCandidate;
+        horizonCandidate.found = 0u;
+        horizonCandidate.evaluations = 0u;
+        horizonCandidate.maxTrialError = 0.0;
+        horizonCandidate.maxNormalizedHamiltonian = 0.0;
+        KerrKSCartEventCandidate escapeCandidate;
+        escapeCandidate.found = 0u;
+        escapeCandidate.evaluations = 0u;
+        escapeCandidate.maxTrialError = 0.0;
+        escapeCandidate.maxNormalizedHamiltonian = 0.0;
+        if (horizonEnabled) {
+            eventEvaluationValid = kerr_ks_cartesian_first_radial_event(
+                parentStartState, trialStep, a, mass, horizonRadius,
+                -1, eventRadiusTolerance, scanIntervals, rootIterationBudget,
+                absoluteToleranceX, absoluteToleranceP, relativeTolerance,
+                fractionalNullCap, initialInvariants.y,
+                initialInvariants.z, 1.0, 3.402823466e38,
+                initialKillingTensor, killingTensorScale,
+                3.402823466e38,
+                horizonCandidate
+            );
+            rootEvaluations += horizonCandidate.evaluations;
+            maxFractionalError = max(maxFractionalError,
+                                     horizonCandidate.maxTrialError);
+            maxFractionalNormalizedHamiltonian = max(
+                maxFractionalNormalizedHamiltonian,
+                horizonCandidate.maxNormalizedHamiltonian
+            );
+            maxPTDrift = max(
+                maxPTDrift, horizonCandidate.maxNormalizedPTDrift
+            );
+            maxPPhiDrift = max(
+                maxPPhiDrift, horizonCandidate.maxNormalizedPPhiDrift
+            );
+            if (!eventEvaluationValid) break;
+        }
+        if (escapeEnabled) {
+            eventEvaluationValid = kerr_ks_cartesian_first_radial_event(
+                parentStartState, trialStep, a, mass, escapeRadius,
+                1, eventRadiusTolerance, scanIntervals, rootIterationBudget,
+                absoluteToleranceX, absoluteToleranceP, relativeTolerance,
+                fractionalNullCap, initialInvariants.y,
+                initialInvariants.z, 1.0, 3.402823466e38,
+                initialKillingTensor, killingTensorScale,
+                3.402823466e38,
+                escapeCandidate
+            );
+            rootEvaluations += escapeCandidate.evaluations;
+            maxFractionalError = max(maxFractionalError,
+                                     escapeCandidate.maxTrialError);
+            maxFractionalNormalizedHamiltonian = max(
+                maxFractionalNormalizedHamiltonian,
+                escapeCandidate.maxNormalizedHamiltonian
+            );
+            maxPTDrift = max(
+                maxPTDrift, escapeCandidate.maxNormalizedPTDrift
+            );
+            maxPPhiDrift = max(
+                maxPPhiDrift, escapeCandidate.maxNormalizedPPhiDrift
+            );
+            if (!eventEvaluationValid) break;
+        }
+
+        if (horizonCandidate.found != 0u) {
+            candidateMask |= 1u;
+            horizonCandidateFraction = horizonCandidate.fraction;
+            horizonCandidateResidual = horizonCandidate.residual;
+        }
+        if (escapeCandidate.found != 0u) {
+            candidateMask |= 2u;
+            escapeCandidateFraction = escapeCandidate.fraction;
+            escapeCandidateResidual = escapeCandidate.residual;
+        }
+
+        bool hasCandidate = candidateMask != 0u;
+        if (hasCandidate) {
+            KerrKSCartEventCandidate selectedCandidate;
+            uint selectedKind = KerrKSTrajectoryEventNone;
+            if (candidateMask == 1u) {
+                selectedCandidate = horizonCandidate;
+                selectedKind = KerrKSTrajectoryEventHorizon;
+            } else if (candidateMask == 2u) {
+                selectedCandidate = escapeCandidate;
+                selectedKind = KerrKSTrajectoryEventEscape;
+            } else {
+#if defined(BH_KS_TRAJECTORY_PROBE_MUTATE_EVENT_PRIORITY) && \
+    (BH_KS_TRAJECTORY_PROBE_MUTATE_EVENT_PRIORITY)
+                selectedCandidate = horizonCandidate;
+                selectedKind = KerrKSTrajectoryEventHorizon;
+                fixedPriorityUsed = 1u;
+#else
+                // There is no horizon-first/escape-first branch.  Only the
+                // smaller affine fraction is admissible; an exact tie between
+                // distinct nested surfaces fails closed.
+                if (horizonCandidate.fraction < escapeCandidate.fraction) {
+                    selectedCandidate = horizonCandidate;
+                    selectedKind = KerrKSTrajectoryEventHorizon;
+                } else if (escapeCandidate.fraction <
+                           horizonCandidate.fraction) {
+                    selectedCandidate = escapeCandidate;
+                    selectedKind = KerrKSTrajectoryEventEscape;
+                } else {
+                    eventEvaluationValid = false;
+                    break;
+                }
+#endif
+            }
+
+            KerrKSCartState eventState = selectedCandidate.state;
+#if defined(BH_KS_TRAJECTORY_PROBE_MUTATE_EVENT_ROOT_SHORTCUT) && \
+    (BH_KS_TRAJECTORY_PROBE_MUTATE_EVENT_ROOT_SHORTCUT)
+            // Compiled negative control: replace the required direct
+            // fractional DP5 root state with endpoint interpolation.
+            eventState.X = mix(parentStartState.X, parentTrialState.X,
+                               selectedCandidate.fraction);
+            eventState.P = mix(parentStartState.P, parentTrialState.P,
+                               selectedCandidate.fraction);
+#endif
+            selectedFraction = selectedCandidate.fraction;
+            selectedRootIterations = selectedCandidate.rootIterations;
+            float selectedSurface =
+                selectedKind == KerrKSTrajectoryEventHorizon
+                    ? horizonRadius : escapeRadius;
+            float eventRadius = 0.0;
+            if (!kerr_ks_cartesian_radius_residual(
+                    eventState, a, selectedSurface, selectedResidual,
+                    eventRadius)) {
+                eventEvaluationValid = false;
+                break;
+            }
+
+            // Ordering contract: the terminal state and affine coordinate are
+            // committed to the root first.  Classification is impossible
+            // until that integration step has succeeded.
+            state = eventState;
+            affine = parentStartAffine + trialStep * selectedFraction;
+            rootIntegratedSequence = ++orderingSequence;
+            float eventInvariantRadius = 0.0;
+            if (!kerr_ks_trajectory_probe_invariants(
+                    state, a, mass, eventInvariants,
+                    eventInvariantRadius) ||
+                abs(eventInvariants.x) / eventInvariants.w >
+                    fractionalNullCap) {
+                eventEvaluationValid = false;
+                break;
+            }
+            eventKind = selectedKind;
+            classificationSequence = ++orderingSequence;
+            terminal = true;
+            commitSequence = ++orderingSequence;
+            integrationComplete = true;
+            kerr_ks_trajectory_probe_update_drifts(
+                initialInvariants, eventInvariants,
+                maxNormalizedTwoHDrift, maxPTDrift, maxPPhiDrift
+            );
+            h = decision.nextStep;
+            break;
+        }
+
+        state = trial.state5;
+        affine = (trialStep == remaining)
+            ? maximumAffine : affine + trialStep;
+        float4 acceptedInvariants;
+        float acceptedRadius = 0.0;
+        if (!kerr_ks_trajectory_probe_invariants(
+                state, a, mass, acceptedInvariants, acceptedRadius)) {
+            eventEvaluationValid = false;
+            break;
+        }
+        if (abs(acceptedInvariants.x) / acceptedInvariants.w >
+            fractionalNullCap) {
+            eventEvaluationValid = false;
+            break;
+        }
+        kerr_ks_trajectory_probe_update_drifts(
+            initialInvariants, acceptedInvariants,
+            maxNormalizedTwoHDrift, maxPTDrift, maxPPhiDrift
+        );
+        h = decision.nextStep;
+        if (affine >= maximumAffine) {
+            integrationComplete = true;
+            break;
+        }
+    }
+
+    value.finalX = state.X;
+    value.finalP = state.P;
+    value.parentStartX = parentStartState.X;
+    value.parentStartP = parentStartState.P;
+    value.parentTrialX = parentTrialState.X;
+    value.parentTrialP = parentTrialState.P;
+    value.counts = uint4(attempted, accepted, rejected, rootEvaluations);
+    value.eventInfo = uint4(eventKind, candidateMask,
+                            selectedRootIterations, terminal ? 1u : 0u);
+    value.ordering = uint4(rootIntegratedSequence, classificationSequence,
+                           commitSequence, fixedPriorityUsed);
+    value.affine = float4(affine, parentStartAffine, parentAcceptedStep,
+                          selectedFraction);
+    value.drifts = float4(maxNormalizedTwoHDrift, maxPTDrift,
+                          maxPPhiDrift, maxAcceptedError);
+    value.candidateFractions = float4(
+        horizonCandidateFraction, escapeCandidateFraction,
+        selectedFraction, parentTrialError
+    );
+    value.candidateResiduals = float4(
+        horizonCandidateResidual, escapeCandidateResidual,
+        selectedResidual, eventRadiusTolerance
+    );
+    value.eventInvariants = eventInvariants;
+    value.stepStats = float4(accepted > 0u ? minAcceptedStep : 0.0,
+                             maxAcceptedStep, lastAcceptedStep, h);
+    value.reserved = float4(fractionalNullCap, maxFractionalError,
+                            maxFractionalNormalizedHamiltonian,
+                            initialNormalizedHamiltonian);
+
+    float4 finalInvariants;
+    float finalRadius = 0.0;
+    bool finalInvariantValid = kerr_ks_trajectory_probe_invariants(
+        state, a, mass, finalInvariants, finalRadius
+    );
+    value.finalInvariants = finalInvariantValid
+        ? finalInvariants : float4(0.0);
+    value.surfaces = float4(horizonRadius, escapeRadius,
+                            finalRadius, selectedResidual);
+
+    if (integrationComplete) value.header.w |= 1u << 2;
+    bool ledgerValid = attempted == accepted + rejected &&
+                       attempted <= maxAttempts && accepted <= maxAccepted;
+    if (ledgerValid) value.header.w |= 1u << 3;
+    if (finalInvariantValid && all(isfinite(value.initialInvariants)) &&
+        all(isfinite(value.finalInvariants)) &&
+        all(isfinite(value.drifts))) value.header.w |= 1u << 4;
+    if (eventEvaluationValid) value.header.w |= 1u << 5;
+    bool orderingValid = !terminal ||
+        (rootIntegratedSequence == 1u && classificationSequence == 2u &&
+         commitSequence == 3u && selectedFraction >= 0.0 &&
+         selectedFraction <= 1.0);
+    if (orderingValid) value.header.w |= 1u << 6;
+    bool outputFinite = all(isfinite(value.finalX)) &&
+                        all(isfinite(value.finalP)) &&
+                        all(isfinite(value.parentStartX)) &&
+                        all(isfinite(value.parentStartP)) &&
+                        all(isfinite(value.parentTrialX)) &&
+                        all(isfinite(value.parentTrialP)) &&
+                        all(isfinite(value.affine)) &&
+                        all(isfinite(value.drifts)) &&
+                        all(isfinite(value.surfaces)) &&
+                        all(isfinite(value.candidateFractions)) &&
+                        all(isfinite(value.candidateResiduals)) &&
+                        all(isfinite(value.initialInvariants)) &&
+                        all(isfinite(value.finalInvariants)) &&
+                        all(isfinite(value.eventInvariants)) &&
+                        all(isfinite(value.stepStats)) &&
+                        all(isfinite(value.reserved));
+    if (outputFinite) value.header.w |= 1u << 7;
+    outputs[gid] = value;
+}
+#endif

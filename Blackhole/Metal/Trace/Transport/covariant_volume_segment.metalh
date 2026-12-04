@@ -1,0 +1,401 @@
+static inline bool volume_integrate_kerr_covariant_segment_v1(
+    thread const KerrState& state0,
+    thread const KerrState& state1,
+    float a,
+    KerrRayConstants rayConstants,
+    float carterQ,
+    float affineSegmentMeters,
+    float3 obsDir,
+    constant Params& P,
+    constant GRMHDPhysicalUnitsV1& U,
+    constant GRMHDNativeGridV1& N,
+    texture3d<float, access::sample> diskVol0Tex,
+    texture3d<float, access::sample> diskVol1Tex,
+    thread VolumeAccum& A,
+    thread uint& failureReason,
+    thread float4& failureDetails)
+{
+    failureReason = RTCovariantSegmentFailureNone;
+    // {fractional affine f, local BL null, local KS null, endpoint null}.
+    failureDetails = float4(0.0);
+    if (!rt_covariant_grmhd_config_valid_v1(P, U, N) ||
+        !trace_kerr_state_finite(state0) ||
+        !trace_kerr_state_finite(state1) ||
+        !kerr_ray_constants_finite(rayConstants) ||
+        !isfinite(carterQ) ||
+        !(rayConstants.qObs > 0.0) || !isfinite(affineSegmentMeters) ||
+        !(affineSegmentMeters > 0.0)) {
+        failureReason = RTCovariantSegmentFailureInput;
+        return false;
+    }
+
+    float rgMeters = 0.5 * P.rs;
+    // The caller supplies affineSegmentMeters=hUsed*r_g for this exact pair
+    // of accepted raw KerrState endpoints, so this recovers the integrator's
+    // affine hUsed rather than a Euclidean endpoint distance.
+    float hGeom = affineSegmentMeters / rgMeters;
+    KerrDeriv deriv0;
+    KerrDeriv deriv1;
+    float endpointNull0 = 0.0;
+    float endpointNull1 = 0.0;
+    kerr_rhs_hamiltonian(state0, a, rayConstants, deriv0, endpointNull0);
+    kerr_rhs_hamiltonian(state1, a, rayConstants, deriv1, endpointNull1);
+    if (!(hGeom > 0.0) || !isfinite(hGeom) ||
+        !isfinite(endpointNull0) || !isfinite(endpointNull1) ||
+        !all(isfinite(float4(deriv0.t, deriv0.r, deriv0.theta, deriv0.phi))) ||
+        !all(isfinite(float2(deriv0.pr, deriv0.ptheta))) ||
+        !all(isfinite(float4(deriv1.t, deriv1.r, deriv1.theta, deriv1.phi))) ||
+        !all(isfinite(float2(deriv1.pr, deriv1.ptheta)))) {
+        failureReason = RTCovariantSegmentFailureEndpointRHS;
+        return false;
+    }
+    float targetAffineMeters = max(0.005 * rgMeters, 1.0e-12);
+    int n = clamp((int)ceil(affineSegmentMeters / targetAffineMeters), 1, 24);
+    float dAffineMeters = affineSegmentMeters / float(n);
+    if (!(dAffineMeters > 0.0) || !isfinite(dAffineMeters)) {
+        failureReason = RTCovariantSegmentFailureInput;
+        return false;
+    }
+    float rNormMin = P.diskVolumeRNormMin;
+    float rNormMax = P.diskVolumeRNormMax;
+    float zNormMax = P.diskVolumeZNormMax;
+    float nullTolerance = rt_covariant_kerr_null_tolerance_v1(P);
+    float denseErrorTolerance = max(P.kerrTol, 1.0e-6);
+    if (!(nullTolerance > 0.0) || !isfinite(nullTolerance)) {
+        failureReason = RTCovariantSegmentFailureInput;
+        return false;
+    }
+    float3 obs = dot(obsDir, obsDir) > 1.0e-20
+        ? normalize(obsDir) : float3(0.0, 0.0, 1.0);
+
+    // Validate every dense canonical node before consulting texture support
+    // or mutating the radiative accumulator.  This keeps geodesic refinement
+    // independent of which HDF5 snapshot is mounted and makes a failed
+    // preflight transactionally retryable by the caller.  A zero-velocity
+    // normal observer is sufficient here: this pass owns geometry, the BL/KS
+    // null contractions, and the local frame only.  Source four-velocity and
+    // coefficients remain in the integration pass below.
+    uint directDenseMask = 0u;
+    uint invariantSeparatedDenseMask = 0u;
+    uint invariantSeparatedDenseCount = 0u;
+    float maxInvariantSeparatedCorrection = 0.0;
+    for (int i = 0; i < 24; ++i) {
+        if (i >= n) break;
+        float f = (float(i) + 0.5) / float(n);
+        KerrState sampleState;
+        uint selectedMethod = RTCovariantDenseMethodHermite;
+        uint selectionFailure = RTCovariantSegmentFailureNone;
+        float4 selectionDetails = float4(0.0);
+        RTCovariantDenseCandidateDiagnosticsV1 selectionDiagnostics;
+        uint selectorMarker = 0u;
+        if (!rt_covariant_kerr_select_dense_state_v1(
+                state0, state1, deriv0, deriv1, hGeom, f, a,
+                rayConstants, carterQ, denseErrorTolerance,
+                nullTolerance, P.diskNuObsHz, sampleState,
+                selectedMethod, selectionFailure, selectionDetails,
+                selectionDiagnostics, selectorMarker)) {
+            failureReason = selectionFailure;
+            failureDetails = selectionDetails;
+            return false;
+        }
+        if (selectorMarker != RTCovariantDenseSelectorExecutionMarkerV1) {
+            failureReason = RTCovariantSegmentFailureDenseState;
+            return false;
+        }
+        if (selectedMethod == RTCovariantDenseMethodCarterSeparated) {
+            invariantSeparatedDenseMask |= (1u << uint(i));
+            invariantSeparatedDenseCount += 1u;
+            maxInvariantSeparatedCorrection = max(
+                maxInvariantSeparatedCorrection,
+                selectionDiagnostics.separatedCorrection
+            );
+        } else if (selectedMethod ==
+                   RTCovariantDenseMethodFractionalDP5) {
+            directDenseMask |= (1u << uint(i));
+        }
+    }
+    A.invariantSeparatedDenseSamples += invariantSeparatedDenseCount;
+    A.maxInvariantSeparatedCorrection = max(
+        A.maxInvariantSeparatedCorrection,
+        maxInvariantSeparatedCorrection
+    );
+
+    for (int i = 0; i < 24; ++i) {
+        if (i >= n) break;
+        float f = (float(i) + 0.5) / float(n);
+        // Endpoint-RHS cubic Hermite dense output follows the accepted affine
+        // geodesic instead of the off-shell straight chord between canonical
+        // endpoint states.  Spherical BL r/theta drive the metric;
+        // cylindrical R/z below remain texture coordinates only.  Raw,
+        // unwrapped endpoint phi enters before post-step coordinate wrapping.
+        KerrState sampleState;
+        RTCovariantDenseCandidateDiagnosticsV1 candidateDiagnostics;
+        uint denseBit = 1u << uint(i);
+        uint denseMethod =
+            (invariantSeparatedDenseMask & denseBit) != 0u
+                ? RTCovariantDenseMethodCarterSeparated
+                : ((directDenseMask & denseBit) != 0u
+                    ? RTCovariantDenseMethodFractionalDP5
+                    : RTCovariantDenseMethodHermite);
+        if (!rt_covariant_kerr_dense_candidate_v1(
+                state0, state1, deriv0, deriv1, hGeom, f, a,
+                rayConstants, carterQ, denseMethod,
+                denseErrorTolerance, sampleState, candidateDiagnostics)) {
+            failureReason = RTCovariantSegmentFailureDenseState;
+            return false;
+        }
+        float rM = sampleState.r;
+        float theta = sampleState.theta;
+        float phi = sampleState.phi;
+        float pr = sampleState.pr;
+        float ptheta = sampleState.ptheta;
+        if (!isfinite(rM) || !isfinite(theta) || !isfinite(phi) ||
+            !isfinite(pr) || !isfinite(ptheta)) {
+            failureReason = RTCovariantSegmentFailureDenseState;
+            return false;
+        }
+        float horizon = 1.0 + sqrt(max(0.0, 1.0 - a * a));
+        if (!(rM > horizon) ||
+            !(theta > 1.0e-5 && theta < M_PI - 1.0e-5)) {
+            failureReason = RTCovariantSegmentFailureDenseGeometry;
+            return false;
+        }
+
+        float sinTheta = sin(theta);
+        float cosTheta = cos(theta);
+        float sphericalRadiusMeters = rM * rgMeters;
+        float cylindricalRadiusMeters = sphericalRadiusMeters * sinTheta;
+        float zMeters = sphericalRadiusMeters * cosTheta;
+        float rNorm = cylindricalRadiusMeters / P.rs;
+        float zNorm = zMeters / P.rs;
+        bool nativeRuntime = P.diskVolumeFormat == 2u;
+        if (!nativeRuntime && !(rNorm >= rNormMin && rNorm <= rNormMax &&
+              abs(zNorm) <= zNormMax)) {
+            continue;
+        }
+
+        float rhoCode = 0.0;
+        float thetae = 0.0;
+        float3 betaCyl = float3(0.0);
+        float3 bCyl = float3(0.0);
+        float nativeBSquared = 0.0;
+        GRMHDNativeClosedSampleV1 nativeSample;
+        nativeSample.status = GRMHDNativeSampleInvalid;
+        if (nativeRuntime) {
+            uint nativeStatus = rt_covariant_native_harm_sample_v1(
+                rM, theta, phi, N, diskVol0Tex, diskVol1Tex, nativeSample
+            );
+            if (nativeStatus == GRMHDNativeSampleOutsideSupport) continue;
+            if (nativeStatus != GRMHDNativeSampleValid) {
+                failureReason = RTCovariantSegmentFailurePrimitive;
+                failureDetails = float4(
+                    f, nativeSample.uNormResidual,
+                    nativeSample.uDotBResidual, nativeSample.bFrameResidual
+                );
+                return false;
+            }
+            rhoCode = nativeSample.rhoCode;
+            thetae = nativeSample.thetae;
+            betaCyl = nativeSample.betaCyl;
+            bCyl = nativeSample.bCyl;
+            nativeBSquared = nativeSample.bSquared;
+        } else {
+            float4 vol0 = disk_sample_vol0(rNorm, phi, zNorm, P, diskVol0Tex);
+            float4 vol1 = disk_sample_vol1(rNorm, phi, zNorm, P, diskVol1Tex);
+            if (!all(isfinite(vol0)) || !all(isfinite(vol1))) {
+                failureReason = RTCovariantSegmentFailureTexture;
+                return false;
+            }
+            rhoCode = precise::exp(vol0.x);
+            thetae = precise::exp(vol0.y);
+            betaCyl = float3(vol0.z, vol0.w, vol1.x);
+            bCyl = vol1.yzw;
+            if (!(rhoCode > 0.0) || !(thetae > 0.0) ||
+                !isfinite(rhoCode) || !isfinite(thetae)) {
+                failureReason = RTCovariantSegmentFailurePrimitive;
+                return false;
+            }
+        }
+        float4 qBL = float4(rayConstants.qT, pr, ptheta,
+                            rayConstants.qPhi);
+        RTCovariantLocalStateV1 local;
+        if (!rt_covariant_local_state_v1(
+                rM, theta, a, qBL, betaCyl, rayConstants.qObs,
+                P.diskNuObsHz, nullTolerance, local)) {
+            failureReason = 100u + local.status;
+            failureDetails = float4(
+                f, local.scaledQNullBL, local.scaledQNullKS,
+                trace_kerr_scaled_null_residual(state1, a, rayConstants)
+            );
+            return false;
+        }
+        if (nativeRuntime && !rt_covariant_bind_native_four_velocity_v1(
+                local, nativeSample, rayConstants.qObs,
+                P.diskNuObsHz)) {
+            failureReason = RTCovariantSegmentFailurePrimitive;
+            failureDetails = float4(
+                f, nativeSample.uNormResidual,
+                nativeSample.uDotBResidual, nativeSample.bFrameResidual
+            );
+            return false;
+        }
+
+        float sinPitch = 0.0;
+        float bCodeMagnitude = 0.0;
+        bool pitchValid = nativeRuntime
+            ? rt_covariant_native_invariant_pitch_v1(
+                local, nativeSample, sinPitch, bCodeMagnitude
+            )
+            : rt_covariant_comoving_pitch_v1(
+                local, theta, bCyl, sinPitch, bCodeMagnitude
+            );
+        if (!pitchValid) {
+            failureReason = RTCovariantSegmentFailurePitch;
+            return false;
+        }
+
+        // Classify every valid local sample before evaluating radiation.  The
+        // common evolved-snapshot comparator uses the standard magnetization
+        // source cut sigma=b_mu b^mu/rho<=1.  The stored magnetic vector is
+        // fluid-comoving, so its Euclidean orthonormal magnitude is b_mu b^mu
+        // in code units.  Magnetization exclusion takes precedence over the
+        // Dexter coefficient-domain exclusion, keeping the two ledgers
+        // disjoint.  Neither cut changes rho, B, or Theta_e.
+        float bCodeSquared = nativeRuntime
+            ? nativeBSquared : bCodeMagnitude * bCodeMagnitude;
+        float sigma = bCodeSquared / rhoCode;
+        float dLComMeters = local.qFluid * dAffineMeters;
+        float samplePathRs = dLComMeters / P.rs;
+        if (!(bCodeSquared >= 0.0) || !isfinite(bCodeSquared) ||
+            !(sigma >= 0.0) || !isfinite(sigma) ||
+            !(dLComMeters > 0.0) || !isfinite(dLComMeters) ||
+            !(samplePathRs > 0.0) || !isfinite(samplePathRs)) {
+            failureReason = RTCovariantSegmentFailurePath;
+            return false;
+        }
+        float accumulatedPathRs = A.pathRs + samplePathRs;
+        if (!(accumulatedPathRs >= A.pathRs) ||
+            !isfinite(accumulatedPathRs)) {
+            failureReason = RTCovariantSegmentFailurePath;
+            return false;
+        }
+        A.pathRs = accumulatedPathRs;
+        A.maxSigmaProxy = max(A.maxSigmaProxy, sigma);
+        if (sigma > RTCovariantGRMHDSigmaMaximumInclusiveV1) {
+            A.magnetizationExcludedSamples += 1u;
+            A.magnetizationExcludedPathRs += samplePathRs;
+            if (!isfinite(A.magnetizationExcludedPathRs)) {
+                failureReason = RTCovariantSegmentFailurePath;
+                return false;
+            }
+            continue;
+        }
+
+        float neCm3 = rhoCode * U.scales1.x;
+        float bGauss = bCodeMagnitude * U.scales0.w;
+        if (!(neCm3 > 0.0) || !(bGauss >= 0.0) ||
+            !isfinite(neCm3) || !isfinite(bGauss)) {
+            failureReason = RTCovariantSegmentFailureCoefficient;
+            return false;
+        }
+        float jCgsPerCm = 0.0;
+        float alphaCgsPerCm = 0.0;
+        uint coefficientFailureStage = 0u;
+        uint coefficientStatus =
+            disk_grmhd_thermal_synchrotron_dexter_i_cgs_v1(
+                neCm3, bGauss, thetae, sinPitch, local.nuEmit,
+                jCgsPerCm, alphaCgsPerCm, coefficientFailureStage);
+        if (coefficientStatus ==
+                RTCovariantThermalCoefficientDomainExcludedV1) {
+            A.coefficientDomainExcludedSamples += 1u;
+            A.coefficientDomainExcludedPathRs += samplePathRs;
+            if (!isfinite(A.coefficientDomainExcludedPathRs)) {
+                failureReason = RTCovariantSegmentFailurePath;
+                return false;
+            }
+            continue;
+        }
+        if (coefficientStatus != RTCovariantThermalCoefficientEvaluatedV1) {
+            failureReason = 200u + coefficientFailureStage;
+            return false;
+        }
+        if (coefficientFailureStage >= 100u &&
+            coefficientFailureStage <= 103u) {
+            A.coefficientUnderflowTailSamples += 1u;
+            A.coefficientUnderflowTailPathRs += samplePathRs;
+            if (!isfinite(A.coefficientUnderflowTailPathRs)) {
+                failureReason = RTCovariantSegmentFailurePath;
+                return false;
+            }
+        }
+
+        // The shared scalar step consumes meters.  Convert cgs per-centimeter
+        // coefficients once here; A.I remains cgs I_nu at the observer.
+        float jPerMeter = 100.0 * jCgsPerCm;
+        float alphaPerMeter = 100.0 * alphaCgsPerCm;
+        if (!isfinite(jPerMeter) || !isfinite(alphaPerMeter) ||
+            !(jPerMeter >= 0.0) || !(alphaPerMeter >= 0.0) ||
+            (jCgsPerCm > 0.0 && !(jPerMeter > 0.0)) ||
+            (alphaCgsPerCm > 0.0 && !(alphaPerMeter > 0.0))) {
+            failureReason = RTCovariantSegmentFailureCoefficientUnits;
+            return false;
+        }
+
+        RTCovariantScalarStepV1 step;
+        if (!rt_covariant_scalar_step_v1(
+                jPerMeter, alphaPerMeter, local.g, local.qFluid,
+                dAffineMeters, step)) {
+            failureReason = RTCovariantSegmentFailureScalarStep;
+            return false;
+        }
+        float intensityBefore = A.I;
+        float tauBefore = A.tau;
+        if (!rt_covariant_accumulate_foreground_v1(
+                step, A.I, A.strictForegroundTransmission)) {
+            failureReason = RTCovariantSegmentFailureForeground;
+            return false;
+        }
+        float tauAfter = tauBefore + step.dTau;
+        if (!isfinite(tauAfter) || tauAfter < tauBefore) {
+            failureReason = RTCovariantSegmentFailureOpticalDepth;
+            return false;
+        }
+        A.tau = tauAfter;
+
+        float g2 = local.g * local.g;
+        float jObsPerMeter = jPerMeter * g2;
+        float alphaObsPerMeter = alphaPerMeter / local.g;
+        float dLObsMeters = rayConstants.qObs * dAffineMeters;
+        if (!isfinite(jObsPerMeter) || !isfinite(alphaObsPerMeter) ||
+            !(jObsPerMeter >= 0.0) || !(alphaObsPerMeter >= 0.0) ||
+            !(dLObsMeters > 0.0) || !isfinite(dLObsMeters)) {
+            failureReason = RTCovariantSegmentFailureObserverTransfer;
+            return false;
+        }
+        volume_accum_note_transfer(A, jObsPerMeter, alphaObsPerMeter,
+                                   tauBefore, step.dTau,
+                                   sphericalRadiusMeters,
+                                   dLObsMeters, P);
+        A.maxJ = max(A.maxJ, jObsPerMeter);
+        A.maxAlpha = max(A.maxAlpha, alphaObsPerMeter);
+        A.maxI = max(A.maxI, A.I);
+        A.maxRho = max(A.maxRho, rhoCode);
+        A.maxB2 = max(A.maxB2, bCodeMagnitude * bCodeMagnitude);
+        A.maxThetae = max(A.maxThetae, thetae);
+        A.maxSpeed = max(A.maxSpeed, sqrt(local.beta2));
+        A.maxGamma = max(A.maxGamma, local.gammaFluid);
+        float dI = A.I - intensityBefore;
+        if (!isfinite(dI) || dI < 0.0) {
+            failureReason = RTCovariantSegmentFailureIntensityIncrement;
+            return false;
+        }
+        if (dI > 0.0) {
+            float3 pos = conv(sphericalRadiusMeters, theta, phi);
+            volume_accum_add_sample(
+                A, dI, disk_grmhd_thetae_kelvin(thetae), local.g,
+                sphericalRadiusMeters, betaCyl.x, 0.0, pos, obs
+            );
+        }
+    }
+    return true;
+}

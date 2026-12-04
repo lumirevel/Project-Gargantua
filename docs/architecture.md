@@ -74,7 +74,9 @@
 `Blackhole/integral.metal` remains the include aggregator that preserves stable kernel names. Logic is split across:
 - `Blackhole/Metal/gr_math.metal`: ABI structs, GR/math primitives, shared types
 - `Blackhole/Metal/disk_models.metal`: disk surface/model helpers
-- `Blackhole/Metal/volume_rt.metal`: kernel entry, trace dispatch, metric/mode loops, surface routing
+- `Blackhole/Metal/volume_rt.metal`: ordered trace include manifest
+- `Blackhole/Metal/Trace/`: dispatch, geodesics, Kerr–Schild, and transport implementations
+- `Blackhole/Metal/Validation/`: opt-in trace probes; see [Metal trace modules](metal_trace_modules.md)
 - `Blackhole/Metal/VolumeTransport/legacy.metal`: legacy/thick volume shaping and accumulation
 - `Blackhole/Metal/VolumeTransport/grmhd.metal`: GRMHD scalar/visible transport helpers
 - `Blackhole/Metal/VolumeTransport/commit.metal`: `VolumeAccum -> CollisionInfo` commit

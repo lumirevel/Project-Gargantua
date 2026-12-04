@@ -10,6 +10,8 @@ requires targeted source mutations to be rejected.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import datetime as dt
 import hashlib
 import json
@@ -482,7 +484,7 @@ def main() -> int:
     missing = [str(path) for path in PATHS.values() if not path.is_file()]
     if missing:
         raise SystemExit("missing source files: " + ", ".join(missing))
-    sources = {key: path.read_text(encoding="utf-8") for key, path in PATHS.items()}
+    sources = {key: read_source(path) for key, path in PATHS.items()}
     source_checks = source_audit(sources)
     semantic = semantic_boundary_gate()
     mutations = mutation_gate(sources)
@@ -539,6 +541,8 @@ def main() -> int:
             key: {
                 "path": str(path.relative_to(ROOT)),
                 "sha256": sha256_file(path),
+                **({"fragmentSha256": trace_fragment_hashes(path)}
+                   if path.name == "volume_rt.metal" else {}),
             }
             for key, path in PATHS.items()
         },

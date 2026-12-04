@@ -1,0 +1,594 @@
+// Thin Schwarzschild event solve. Every probe is integrated from statePrev;
+// no midpoint is ever promoted to a new integration origin. Five midpoint
+// contractions first leave at most 1/32 of the accepted parent step; the sixth
+// and final DP45 evaluation uses the secant proposal inside that enclosure and
+// becomes the only authoritative returned event (six evaluations maximum).
+static __attribute__((noinline)) SchwarzschildSurfaceHitState trace_refine_schwarzschild_thin_root(
+    float3 world0,
+    float3 worldPos,
+    float3 newX,
+    float3 newY,
+    thread const SchwarzschildState& statePrev,
+    thread const SchwarzschildState& state,
+    float hUsed,
+    float backwardQPhiOverE,
+    float affineScale,
+    float diskEmitMin,
+    constant Params& P) {
+    SchwarzschildSurfaceHitState result;
+    result.valid = false;
+    result.rootAttempted = false;
+    result.rootUnresolved = false;
+    result.pHit = float4(0.0);
+    result.vHit = float4(0.0);
+    result.hitPos = float3(0.0);
+    result.segStart = world0;
+    result.segEnd = worldPos;
+    result.dxy = 0.0;
+    result.phiHit = 0.0;
+
+    if (!(hUsed > 0.0) ||
+        !schwarzschild_hamiltonian_state_finite(statePrev) ||
+        !schwarzschild_hamiltonian_state_finite(state)) return result;
+    float fLeft = trace_schwarzschild_thin_root_value(statePrev, newX, newY);
+    float fRight = trace_schwarzschild_thin_root_value(state, newX, newY);
+    float dLeft = trace_schwarzschild_thin_root_derivative(
+        statePrev, backwardQPhiOverE, newX, newY
+    );
+    float dRight = trace_schwarzschild_thin_root_derivative(
+        state, backwardQPhiOverE, newX, newY
+    );
+    if (!(isfinite(fLeft) && isfinite(fRight))) return result;
+    bool leftEndpointSurface = trace_surface_owns_endpoint(fLeft);
+    bool rightEndpointSurface = trace_surface_owns_endpoint(fRight);
+    bool signedBracket = trace_surface_root_strict_sign_change(fLeft, fRight);
+    if (!(isfinite(dLeft) && isfinite(dRight))) {
+        if (signedBracket || leftEndpointSurface || rightEndpointSurface) {
+            result.rootAttempted = true;
+            result.rootUnresolved = true;
+        }
+        return result;
+    }
+    bool hermiteCritical = false;
+    bool hermiteMayReachRoot = trace_surface_hermite_root_possible(
+        fLeft, fRight, hUsed * dLeft, hUsed * dRight, hermiteCritical
+    );
+    if (!signedBracket && !leftEndpointSurface && !rightEndpointSurface &&
+        !hermiteMayReachRoot) return result;
+    result.rootAttempted = true;
+
+    // Event ownership is half-open in affine parameter: (0, hUsed].  A root
+    // at the left endpoint belongs to the preceding segment.  If that launch
+    // point lies on the emitting annulus, however, the zero-thickness source
+    // boundary is undefined and must remain fail-closed instead of becoming
+    // an epsilon self-hit after repeated h/2 retries.
+    if (leftEndpointSurface) {
+        float leftRadius = statePrev.r * (0.5 * P.rs);
+        bool leftOnEmittingAnnulus = isfinite(leftRadius) &&
+            leftRadius > diskEmitMin && leftRadius < P.re;
+        bool departsTowardRightSide =
+            (fRight > 0.0 && dLeft > 0.0) ||
+            (fRight < 0.0 && dLeft < 0.0);
+        if (leftOnEmittingAnnulus || rightEndpointSurface || hermiteCritical ||
+            !departsTowardRightSide) {
+            result.rootUnresolved = true;
+        }
+        return result;
+    }
+    bool ownsRightEndpoint = rightEndpointSurface;
+    bool initialBracket = signedBracket || ownsRightEndpoint;
+
+    float derivativeScale = max(max(abs(dLeft), abs(dRight)),
+                                max(abs(fLeft) + abs(fRight), 1.0e-8) / hUsed);
+    bool endpointDerivativeAmbiguous =
+        abs(dLeft) <= 1.0e-7 * derivativeScale ||
+        abs(dRight) <= 1.0e-7 * derivativeScale ||
+        signbit(dLeft) != signbit(dRight);
+    if (initialBracket && (hermiteCritical || endpointDerivativeAmbiguous)) {
+        result.rootUnresolved = true;
+        return result;
+    }
+
+    float sLeft = 0.0;
+    float sRight = hUsed;
+    SchwarzschildState leftState = statePrev;
+    SchwarzschildState rightState = state;
+    SchwarzschildState rootState = statePrev;
+    float rootResidual = 1.0e30;
+    float rootError = 1.0e30;
+    float rootNull = 1.0e30;
+    float rootS = -1.0;
+    bool rootEvaluated = false;
+    bool haveBracket = initialBracket;
+    float tolerance = max(P.kerrTol, 1.0e-6);
+    float nullTolerance = max(8.0 * tolerance, 5.0e-5);
+
+    #pragma clang loop unroll(disable)
+    for (int rootIteration = 0; rootIteration < 6; ++rootIteration) {
+        bool ownedEndpointProposal = ownsRightEndpoint && rootIteration == 0;
+        float sCandidate = ownedEndpointProposal
+            ? sRight
+            : ((rootIteration == 5 && haveBracket)
+                ? trace_surface_final_chord(sLeft, sRight, fLeft, fRight)
+                : sLeft + 0.5 * (sRight - sLeft));
+        bool candidateInOwnedInterval = isfinite(sCandidate) &&
+            sCandidate > sLeft &&
+            (ownedEndpointProposal ? sCandidate <= sRight : sCandidate < sRight);
+        if (!candidateInOwnedInterval) {
+            result.rootUnresolved = true;
+            break;
+        }
+        SchwarzschildState candidate = statePrev;
+        float candidateError = 0.0;
+        float candidateNull = 0.0;
+        bool candidateFinite = schwarzschild_dp45_trial(
+            statePrev, sCandidate, backwardQPhiOverE,
+            candidate, candidateError, candidateNull
+        );
+        if (!candidateFinite || !isfinite(candidateError) ||
+            !isfinite(candidateNull) || candidateError > tolerance ||
+            abs(candidateNull) > nullTolerance) {
+            result.rootUnresolved = true;
+            break;
+        }
+        float fCandidate = trace_schwarzschild_thin_root_value(
+            candidate, newX, newY
+        );
+        float dCandidate = trace_schwarzschild_thin_root_derivative(
+            candidate, backwardQPhiOverE, newX, newY
+        );
+        if (!(isfinite(fCandidate) && isfinite(dCandidate)) ||
+            abs(dCandidate) <= 1.0e-7 * derivativeScale) {
+            result.rootUnresolved = true;
+            break;
+        }
+        if (ownedEndpointProposal) {
+            rootState = candidate;
+            rootResidual = abs(fCandidate);
+            rootError = candidateError;
+            rootNull = abs(candidateNull);
+            rootS = sCandidate;
+            rootEvaluated = true;
+            if (rootResidual > 4.0e-6) {
+                result.rootUnresolved = true;
+                break;
+            }
+            sLeft = sCandidate;
+            sRight = sCandidate;
+            leftState = candidate;
+            rightState = candidate;
+            // This records event ownership, not a state projection: the raw
+            // DP state above retains its measured residual for certification.
+            fLeft = 0.0;
+            fRight = 0.0;
+            dLeft = dCandidate;
+            dRight = dCandidate;
+            break;
+        }
+        if (rootIteration == 5) {
+            rootState = candidate;
+            rootResidual = abs(fCandidate);
+            rootError = candidateError;
+            rootNull = abs(candidateNull);
+            rootS = sCandidate;
+            rootEvaluated = true;
+        }
+        if (!haveBracket) {
+            bool leftCross = trace_surface_root_strict_sign_change(
+                fLeft, fCandidate
+            );
+            bool rightCross = trace_surface_root_strict_sign_change(
+                fCandidate, fRight
+            );
+            // Same-signed endpoints with both half-steps crossing indicate two
+            // roots; an exact/tangent midpoint is likewise not orientable.
+            result.rootUnresolved = leftCross || rightCross ||
+                                    abs(fCandidate) <= 4.0e-6;
+            break;
+        }
+
+        if (fCandidate == 0.0) {
+            sLeft = sCandidate;
+            sRight = sCandidate;
+            leftState = candidate;
+            rightState = candidate;
+            fLeft = 0.0;
+            fRight = 0.0;
+            dLeft = dCandidate;
+            dRight = dCandidate;
+            rootState = candidate;
+            rootResidual = 0.0;
+            rootError = candidateError;
+            rootNull = abs(candidateNull);
+            rootS = sCandidate;
+            rootEvaluated = true;
+            break;
+        }
+        bool leftCross = trace_surface_root_sign_change(fLeft, fCandidate);
+        bool rightCross = trace_surface_root_sign_change(fCandidate, fRight);
+        if (leftCross == rightCross) {
+            result.rootUnresolved = true;
+            break;
+        }
+        if (leftCross) {
+            sRight = sCandidate;
+            rightState = candidate;
+            fRight = fCandidate;
+            dRight = dCandidate;
+        } else {
+            sLeft = sCandidate;
+            leftState = candidate;
+            fLeft = fCandidate;
+            dLeft = dCandidate;
+        }
+        if (signbit(dLeft) != signbit(dRight)) {
+            result.rootUnresolved = true;
+            break;
+        }
+    }
+
+    bool enclosureCertified = !result.rootUnresolved && haveBracket &&
+        trace_surface_root_sign_change(fLeft, fRight) &&
+        (sRight - sLeft) / hUsed <= (1.0 / 32.0);
+    if (!enclosureCertified) {
+        result.rootUnresolved = true;
+        return result;
+    }
+
+    bool rootInsideFinalBracket = rootEvaluated && isfinite(rootS) &&
+        rootS >= sLeft && rootS <= sRight;
+    bool certified = rootInsideFinalBracket &&
+        rootResidual <= 4.0e-6 && rootError <= tolerance &&
+        rootNull <= nullTolerance;
+    if (!certified) {
+        result.rootUnresolved = true;
+        return result;
+    }
+
+    float massLen = 0.5 * P.rs;
+    if (!trace_schwarzschild_radial_enclosure_monotone(
+            leftState, rootState, rightState, backwardQPhiOverE)) {
+        result.rootUnresolved = true;
+        return result;
+    }
+    float leftRadius = leftState.r * massLen;
+    float rightRadius = rightState.r * massLen;
+    float rootRadius = rootState.r * massLen;
+    int leftSupport = !isfinite(leftRadius) ? 2
+        : ((leftRadius <= diskEmitMin) ? -1 : ((leftRadius >= P.re) ? 1 : 0));
+    int rightSupport = !isfinite(rightRadius) ? 2
+        : ((rightRadius <= diskEmitMin) ? -1 : ((rightRadius >= P.re) ? 1 : 0));
+    int rootSupport = !isfinite(rootRadius) ? 2
+        : ((rootRadius <= diskEmitMin) ? -1 : ((rootRadius >= P.re) ? 1 : 0));
+    if (leftSupport == rightSupport && rightSupport == rootSupport &&
+        (rootSupport == -1 || rootSupport == 1)) {
+        // The complete certified enclosure lies on one side of the emitting
+        // annulus.  This is a resolved equatorial crossing, but not a disk hit.
+        return result;
+    }
+    if (leftSupport != 0 || rightSupport != 0 || rootSupport != 0) {
+        // The root enclosure straddles an emitting-support boundary.  Do not
+        // turn one interior probe into a false hit or false miss.
+        result.rootUnresolved = true;
+        return result;
+    }
+
+    result.pHit = schwarzschild_hamiltonian_position_si(rootState, P);
+    float convertedNull = 0.0;
+    if (!schwarzschild_hamiltonian_backward_q_si(
+            rootState, backwardQPhiOverE, affineScale, P,
+            result.vHit, convertedNull) || abs(convertedNull) > nullTolerance) {
+        result.rootUnresolved = true;
+        return result;
+    }
+    result.hitPos = schwarzschild_hamiltonian_world_pos(rootState, newX, newY, P);
+    result.dxy = rootRadius;
+    result.phiHit = atan2(result.hitPos.y, result.hitPos.x);
+    result.valid = true;
+    return result;
+}
+
+static __attribute__((noinline)) KerrSurfaceHitState trace_refine_kerr_thin_root(
+    float3 world0,
+    float3 worldPos,
+    thread const KerrState& statePrev,
+    thread const KerrState& state,
+    float hUsed,
+    float a,
+    KerrRayConstants rayConstants,
+    float massLen,
+    float diskEmitMin,
+    float parentTolerance,
+    constant Params& P) {
+    KerrSurfaceHitState result;
+    result.valid = false;
+    result.rootAttempted = false;
+    result.rootUnresolved = false;
+    result.hitState = state;
+    result.hitPos = float3(0.0);
+    result.segStart = world0;
+    result.segEnd = worldPos;
+    result.dxy = 0.0;
+    result.r_M = 0.0;
+    result.phiHit = 0.0;
+
+    bool endpointsFinite = isfinite(statePrev.t) && isfinite(statePrev.r) &&
+        isfinite(statePrev.theta) && isfinite(statePrev.phi) &&
+        isfinite(statePrev.pr) && isfinite(statePrev.ptheta) &&
+        isfinite(state.t) && isfinite(state.r) && isfinite(state.theta) &&
+        isfinite(state.phi) && isfinite(state.pr) && isfinite(state.ptheta);
+    if (!(hUsed > 0.0) || !endpointsFinite) return result;
+    float fLeft = trace_kerr_thin_root_value(statePrev);
+    float fRight = trace_kerr_thin_root_value(state);
+    float dLeft = trace_kerr_thin_root_derivative(statePrev, a);
+    float dRight = trace_kerr_thin_root_derivative(state, a);
+    if (!(isfinite(fLeft) && isfinite(fRight))) return result;
+    bool leftEndpointSurface = trace_surface_owns_endpoint(fLeft);
+    bool rightEndpointSurface = trace_surface_owns_endpoint(fRight);
+    bool signedBracket = trace_surface_root_strict_sign_change(fLeft, fRight);
+    if (!(isfinite(dLeft) && isfinite(dRight))) {
+        if (signedBracket || leftEndpointSurface || rightEndpointSurface) {
+            result.rootAttempted = true;
+            result.rootUnresolved = true;
+        }
+        return result;
+    }
+    bool hermiteCritical = false;
+    bool hermiteMayReachRoot = trace_surface_hermite_root_possible(
+        fLeft, fRight, hUsed * dLeft, hUsed * dRight, hermiteCritical
+    );
+    if (!signedBracket && !leftEndpointSurface && !rightEndpointSurface &&
+        !hermiteMayReachRoot) return result;
+    result.rootAttempted = true;
+
+    float tolerance = max(parentTolerance, 1.0e-6);
+    float endpointRMin = min(statePrev.r, state.r);
+    float endpointRMax = max(statePrev.r, state.r);
+    float endpointSpan = endpointRMax - endpointRMin;
+    float emitMinM = diskEmitMin / massLen;
+    float emitMaxM = P.re / massLen;
+    float supportScale = max(max(abs(emitMinM), abs(emitMaxM)), 1.0);
+    float endpointClearance = max(8.0 * endpointSpan,
+        128.0 * 1.1920928955078125e-7 * supportScale);
+    bool endpointsClearlyOutside =
+        endpointRMax + endpointClearance < emitMinM ||
+        endpointRMin - endpointClearance > emitMaxM;
+    if (endpointsClearlyOutside) {
+        KerrState supportMid = statePrev;
+        float supportMidError = 0.0;
+        float supportMidRawNull = 0.0;
+        kerr_dp45_trial(statePrev, 0.5 * hUsed, a, rayConstants,
+                        supportMid, supportMidError, supportMidRawNull);
+        float supportMidScaledNull = trace_kerr_scaled_null_residual(
+            supportMid, a, rayConstants
+        );
+        if (isfinite(supportMidError) && supportMidError <= tolerance &&
+            isfinite(supportMidRawNull) && isfinite(supportMidScaledNull) &&
+            trace_kerr_thin_crossing_outside_emission_support(
+                statePrev, supportMid, state, a, rayConstants, massLen,
+                diskEmitMin, P.re, hUsed, tolerance)) {
+            // A physical equatorial crossing occurred, but the certified
+            // radial enclosure never intersects the emitting annulus.  This
+            // includes an exact left endpoint outside support: event ownership
+            // is irrelevant when the complete parent segment is source-free.
+            return result;
+        }
+    }
+
+    // Half-open event ownership (0, hUsed] prevents an exact left endpoint
+    // from being rediscovered as an epsilon self-hit on the next segment.
+    // An observer/segment start exactly on the emitting annulus is an
+    // undefined zero-thickness boundary and therefore remains fail-closed.
+    if (leftEndpointSurface) {
+        float leftRadius = statePrev.r * massLen;
+        bool leftOnEmittingAnnulus = isfinite(leftRadius) &&
+            leftRadius > diskEmitMin && leftRadius < P.re;
+        bool departsTowardRightSide =
+            (fRight > 0.0 && dLeft > 0.0) ||
+            (fRight < 0.0 && dLeft < 0.0);
+        if (leftOnEmittingAnnulus || rightEndpointSurface || hermiteCritical ||
+            !departsTowardRightSide) {
+            result.rootUnresolved = true;
+        }
+        return result;
+    }
+    bool ownsRightEndpoint = rightEndpointSurface;
+    bool initialBracket = signedBracket || ownsRightEndpoint;
+
+    float derivativeScale = max(max(abs(dLeft), abs(dRight)),
+                                max(abs(fLeft) + abs(fRight), 1.0e-8) / hUsed);
+    bool endpointDerivativeAmbiguous =
+        abs(dLeft) <= 1.0e-7 * derivativeScale ||
+        abs(dRight) <= 1.0e-7 * derivativeScale ||
+        signbit(dLeft) != signbit(dRight);
+    if (initialBracket && (hermiteCritical || endpointDerivativeAmbiguous)) {
+        result.rootUnresolved = true;
+        return result;
+    }
+
+    float sLeft = 0.0;
+    float sRight = hUsed;
+    KerrState leftState = statePrev;
+    KerrState rightState = state;
+    KerrState rootState = statePrev;
+    float rootResidual = 1.0e30;
+    float rootError = 1.0e30;
+    float rootNull = 1.0e30;
+    float rootS = -1.0;
+    bool rootEvaluated = false;
+    bool haveBracket = initialBracket;
+    float nullTolerance = max(8.0 * tolerance, 5.0e-5);
+
+    #pragma clang loop unroll(disable)
+    for (int rootIteration = 0; rootIteration < 6; ++rootIteration) {
+        bool ownedEndpointProposal = ownsRightEndpoint && rootIteration == 0;
+        float sCandidate = ownedEndpointProposal
+            ? sRight
+            : ((rootIteration == 5 && haveBracket)
+                ? trace_surface_final_chord(sLeft, sRight, fLeft, fRight)
+                : sLeft + 0.5 * (sRight - sLeft));
+        bool candidateInOwnedInterval = isfinite(sCandidate) &&
+            sCandidate > sLeft &&
+            (ownedEndpointProposal ? sCandidate <= sRight : sCandidate < sRight);
+        if (!candidateInOwnedInterval) {
+            result.rootUnresolved = true;
+            break;
+        }
+        KerrState candidate = statePrev;
+        float candidateError = 0.0;
+        float candidateRawNull = 0.0;
+        kerr_dp45_trial(statePrev, sCandidate, a, rayConstants,
+                        candidate, candidateError, candidateRawNull);
+        float candidateNull = trace_kerr_scaled_null_residual(candidate, a, rayConstants);
+        bool candidateFinite = isfinite(candidate.t) && isfinite(candidate.r) &&
+            isfinite(candidate.theta) && isfinite(candidate.phi) &&
+            isfinite(candidate.pr) && isfinite(candidate.ptheta);
+        if (!candidateFinite || !isfinite(candidateError) ||
+            !isfinite(candidateNull) || candidateError > tolerance ||
+            candidateNull > nullTolerance) {
+            result.rootUnresolved = true;
+            break;
+        }
+        float fCandidate = trace_kerr_thin_root_value(candidate);
+        float dCandidate = trace_kerr_thin_root_derivative(candidate, a);
+        if (!(isfinite(fCandidate) && isfinite(dCandidate)) ||
+            abs(dCandidate) <= 1.0e-7 * derivativeScale) {
+            result.rootUnresolved = true;
+            break;
+        }
+        if (ownedEndpointProposal) {
+            rootState = candidate;
+            rootResidual = abs(fCandidate);
+            rootError = candidateError;
+            rootNull = candidateNull;
+            rootS = sCandidate;
+            rootEvaluated = true;
+            if (rootResidual > 4.0e-6) {
+                result.rootUnresolved = true;
+                break;
+            }
+            sLeft = sCandidate;
+            sRight = sCandidate;
+            leftState = candidate;
+            rightState = candidate;
+            fLeft = 0.0;
+            fRight = 0.0;
+            dLeft = dCandidate;
+            dRight = dCandidate;
+            break;
+        }
+        if (rootIteration == 5) {
+            rootState = candidate;
+            rootResidual = abs(fCandidate);
+            rootError = candidateError;
+            rootNull = candidateNull;
+            rootS = sCandidate;
+            rootEvaluated = true;
+        }
+        if (!haveBracket) {
+            bool leftCross = trace_surface_root_strict_sign_change(
+                fLeft, fCandidate
+            );
+            bool rightCross = trace_surface_root_strict_sign_change(
+                fCandidate, fRight
+            );
+            result.rootUnresolved = leftCross || rightCross ||
+                                    abs(fCandidate) <= 4.0e-6;
+            break;
+        }
+
+        if (fCandidate == 0.0) {
+            sLeft = sCandidate;
+            sRight = sCandidate;
+            leftState = candidate;
+            rightState = candidate;
+            fLeft = 0.0;
+            fRight = 0.0;
+            dLeft = dCandidate;
+            dRight = dCandidate;
+            rootState = candidate;
+            rootResidual = 0.0;
+            rootError = candidateError;
+            rootNull = candidateNull;
+            rootS = sCandidate;
+            rootEvaluated = true;
+            break;
+        }
+        bool leftCross = trace_surface_root_sign_change(fLeft, fCandidate);
+        bool rightCross = trace_surface_root_sign_change(fCandidate, fRight);
+        if (leftCross == rightCross) {
+            result.rootUnresolved = true;
+            break;
+        }
+        if (leftCross) {
+            sRight = sCandidate;
+            rightState = candidate;
+            fRight = fCandidate;
+            dRight = dCandidate;
+        } else {
+            sLeft = sCandidate;
+            leftState = candidate;
+            fLeft = fCandidate;
+            dLeft = dCandidate;
+        }
+        if (signbit(dLeft) != signbit(dRight)) {
+            result.rootUnresolved = true;
+            break;
+        }
+    }
+
+    bool enclosureCertified = !result.rootUnresolved && haveBracket &&
+        trace_surface_root_sign_change(fLeft, fRight) &&
+        (sRight - sLeft) / hUsed <= (1.0 / 32.0);
+    if (!enclosureCertified) {
+        result.rootUnresolved = true;
+        return result;
+    }
+
+    bool rootInsideFinalBracket = rootEvaluated && isfinite(rootS) &&
+        rootS >= sLeft && rootS <= sRight;
+    bool certified = rootInsideFinalBracket &&
+        rootResidual <= 4.0e-6 && rootError <= tolerance &&
+        rootNull <= nullTolerance;
+    if (!certified) {
+        result.rootUnresolved = true;
+        return result;
+    }
+
+    if (!trace_kerr_radial_enclosure_monotone(
+        leftState, rootState, rightState, a, rayConstants)) {
+        result.rootUnresolved = true;
+        return result;
+    }
+    float leftRadius = leftState.r * massLen;
+    float rightRadius = rightState.r * massLen;
+    float rootRadius = rootState.r * massLen;
+    int leftSupport = !isfinite(leftRadius) ? 2
+        : ((leftRadius <= diskEmitMin) ? -1 : ((leftRadius >= P.re) ? 1 : 0));
+    int rightSupport = !isfinite(rightRadius) ? 2
+        : ((rightRadius <= diskEmitMin) ? -1 : ((rightRadius >= P.re) ? 1 : 0));
+    int rootSupport = !isfinite(rootRadius) ? 2
+        : ((rootRadius <= diskEmitMin) ? -1 : ((rootRadius >= P.re) ? 1 : 0));
+    if (leftSupport == rightSupport && rightSupport == rootSupport &&
+        (rootSupport == -1 || rootSupport == 1)) {
+        return result;
+    }
+    if (leftSupport != 0 || rightSupport != 0 || rootSupport != 0) {
+        result.rootUnresolved = true;
+        return result;
+    }
+
+    result.hitState = rootState;
+    result.hitState.phi = fmod(result.hitState.phi, 2.0 * M_PI);
+    if (result.hitState.phi < 0.0) result.hitState.phi += 2.0 * M_PI;
+    result.r_M = rootState.r;
+    result.dxy = rootRadius;
+    result.hitPos = conv(result.dxy, rootState.theta, result.hitState.phi);
+    if (!isfinite(result.r_M)) {
+        result.rootUnresolved = true;
+        return result;
+    }
+    result.phiHit = atan2(result.hitPos.y, result.hitPos.x);
+    result.valid = true;
+    return result;
+}

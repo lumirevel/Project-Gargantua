@@ -9,6 +9,8 @@ dispatch through these primitives.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import hashlib
 import json
@@ -799,7 +801,7 @@ def main() -> None:
     out.mkdir(parents=True)
     source_before = source_aggregate()
     gr_source = GR_MATH.read_text(encoding="utf-8")
-    volume_source = VOLUME_RT.read_text(encoding="utf-8")
+    volume_source = read_source(VOLUME_RT)
     source_text = gr_source + volume_source
     kernel_position = volume_source.find(f"kernel void {KERNEL}(")
     guard_position = volume_source.rfind(f"#if defined({ENABLE})", 0, kernel_position)
@@ -815,7 +817,10 @@ def main() -> None:
         if path.suffix not in {".swift", ".metal", ".metalh"}:
             continue
         text_value = path.read_text(encoding="utf-8")
-        if any(token in text_value for token in dispatch_tokens) and relative != "Blackhole/Metal/volume_rt.metal":
+        if any(token in text_value for token in dispatch_tokens) and relative not in {
+            "Blackhole/Metal/volume_rt.metal",
+            "Blackhole/Metal/Validation/ks_coordinate_bridge.metalh",
+        }:
             unexpected_dispatch_references.append(relative)
     project_text = (ROOT / "Blackhole.xcodeproj" / "project.pbxproj").read_text(encoding="utf-8")
     production_dispatch_absent = (not unexpected_dispatch_references and

@@ -1,0 +1,54 @@
+static inline void disk_set_fast_light_procedural_source_at_event(
+    thread CollisionInfo& info,
+    float3 emissionEventPos,
+    constant Params& P,
+    texture2d<float, access::sample> diskAtlasTex)
+{
+    // Fast-light source contract: evaluate the local procedural field at the
+    // refined emission event and at the single snapshot P.diskFlowTime. The
+    // signed rec.ct lane remains available only to the separately admitted
+    // observer slow-light mapping; raw path length and world-segment geometry
+    // are not source inputs here.
+    float sampleR = length(float2(emissionEventPos.x, emissionEventPos.y));
+    float phiPos = atan2(emissionEventPos.y, emissionEventPos.x);
+    float sampleZ = emissionEventPos.z;
+    float baseNoise = 0.0;
+    if (P.diskNoiseModel == 1u) {
+        // Perlin mode: wide local smoothing and gentle contrast to keep a soft,
+        // cloud-like streak texture rather than hard ring banding.
+        float n0 = disk_perlin_texture_noise(sampleR, phiPos, sampleZ, P);
+        float dPhi = 0.030;
+        float dR = max(0.020 * P.rs, 1e-6);
+        float nPhiF = disk_perlin_texture_noise(sampleR, phiPos + dPhi, sampleZ, P);
+        float nPhiB = disk_perlin_texture_noise(sampleR, phiPos - dPhi, sampleZ, P);
+        float nRF = disk_perlin_texture_noise(sampleR + dR, phiPos, sampleZ, P);
+        float nRB = disk_perlin_texture_noise(max(sampleR - dR, 1.0001 * P.rs), phiPos, sampleZ, P);
+        float smooth = 0.36 * n0 + 0.22 * nPhiF + 0.22 * nPhiB + 0.10 * nRF + 0.10 * nRB;
+        float flowSoft = 2.0 * disk_cloud_noise(sampleR, phiPos, sampleZ, 0.0, P) - 1.0;
+        smooth = mix(smooth, flowSoft, 0.22);
+        float centered = smooth / (1.0 + 0.75 * abs(smooth));
+        float soft = 0.5 + 0.5 * centered;
+        baseNoise = clamp(0.5 + (soft - 0.5) * 0.64, 0.0, 1.0);
+    } else if (P.diskNoiseModel == 2u) {
+        baseNoise = clamp(disk_perlin_texture_noise(sampleR, phiPos, sampleZ, P), 0.0, 1.0);
+    } else if (P.diskNoiseModel == 3u) {
+        baseNoise = disk_classic_stripe_noise(sampleR, phiPos, sampleZ, P);
+    } else if (P.diskNoiseModel == 5u) {
+        baseNoise = clamp(disk_feb24_raw_perlin_texture_noise(sampleR, phiPos, sampleZ, P), -1.0, 1.0);
+    } else {
+        baseNoise = disk_cloud_noise(sampleR, phiPos, sampleZ, 0.0, P);
+    }
+    float atlasDensity = clamp(disk_sample_atlas(sampleR, phiPos, P, diskAtlasTex).y, 0.0, 1.0);
+    float densityBlend = (P.diskAtlasMode != 0u) ? clamp(P.diskAtlasDensityBlend, 0.0, 1.0) : 0.0;
+    if (FC_PHYSICS_MODE == 1u) {
+        float rH = disk_horizon_radius_m(P);
+        float rIn = disk_inner_radius_m(P);
+        float x = clamp((sampleR - rH) / max(rIn - rH, 1e-6), 0.0, 1.0);
+        float xSoft = smoothstep(0.0, 1.0, x);
+        float plungeKeep = smoothstep(0.20, 0.95, xSoft);
+        // Reduce high-contrast texture inside plunging region to avoid stitched center look.
+        baseNoise = mix(0.12, baseNoise, plungeKeep);
+        densityBlend *= plungeKeep;
+    }
+    info.noise = mix(baseNoise, atlasDensity, densityBlend);
+}

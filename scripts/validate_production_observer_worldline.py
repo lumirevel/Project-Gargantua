@@ -11,6 +11,8 @@ worldline/transport agreement.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import array
 import hashlib
@@ -495,7 +497,7 @@ def main() -> int:
     )
 
     disk_model_source = (ROOT / "Blackhole/Metal/disk_models.metal").read_text(encoding="utf-8")
-    volume_source = (ROOT / "Blackhole/Metal/volume_rt.metal").read_text(encoding="utf-8")
+    volume_source = read_source(ROOT / "Blackhole/Metal/volume_rt.metal")
     compose_source = (ROOT / "Blackhole/Metal/Compose/helpers.metalh").read_text(encoding="utf-8")
 
     checks = {

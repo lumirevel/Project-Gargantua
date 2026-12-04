@@ -1,0 +1,330 @@
+struct VolumeAccum {
+    float I;
+    // Observer-to-source strict scalar transport keeps the foreground
+    // transmission explicitly.  Legacy paths never read this member.
+    float strictForegroundTransmission;
+    float3 IVisNu; // observed-frame I_nu at CIE-fit anchors {650nm, 520nm, 425nm}
+    float3 QVisNu;
+    float3 UVisNu;
+    float3 VVisNu;
+    float w;
+    // Scale-free fourth-temperature moment.  temp4Scaled stores
+    // sum(weight * (T/tempScaleK)^4), with tempScaleK tracking the largest
+    // contributing temperature.  This is thread-local and avoids overflowing
+    // binary32 for physical electron temperatures near 1e10 K.
+    float temp4Scaled;
+    float tempScaleK;
+    float g;
+    float r;
+    float vr;
+    float noise;
+    float x;
+    float y;
+    float z;
+    float ox;
+    float oy;
+    float oz;
+    float tau;
+    float maxRho;
+    float maxB2;
+    float maxJ;
+    float maxI;
+    float maxAlpha;
+    float maxSource;
+    float maxEpsAbs;
+    float maxABase;
+    float maxACool;
+    float maxJThermal;
+    float maxJThermalBody;
+    float maxJThin;
+    float maxJThermalCloud;
+    float maxJThermalCorona;
+    float intJThermal;
+    float intJThermalBody;
+    float intJThin;
+    float intJThermalCloud;
+    float intJThermalCorona;
+    float intJThermalWeighted;
+    float intAlphaThermalPre;
+    float intAlphaThermalPost;
+    float intIThermal;
+    float intIThermalBody;
+    float intIThin;
+    float intIThermalCloud;
+    float intIThermalCorona;
+    float maxThinWeight;
+    float maxCoronaWeight;
+    float maxSourceThermal;
+    float maxSourceThin;
+    float tauOneSource;
+    float maxThetae;
+    float maxSigmaProxy;
+    float maxBetaInvProxy;
+    float maxSpeed;
+    float maxGamma;
+    float tauOneRNorm;
+    float tauOnePathRs;
+    float pathRs;
+    float maxFlowResidual;
+    float emissHeight;
+    float emissLayer;
+    float emissWeight;
+    float emissBodyLayerGate;
+    float maxBodyProxy;
+    // RT-COV-1b local-domain ledgers.  These are thread-local diagnostics,
+    // not part of PackedParams or CollisionInfo64.
+    float coefficientDomainExcludedPathRs;
+    float magnetizationExcludedPathRs;
+    float coefficientUnderflowTailPathRs;
+    // Number and largest relative correction of Kerr RT quadrature nodes
+    // reconstructed from the exact separated invariants after both ordinary
+    // dense candidates failed the unchanged null gate.  Thread-local only:
+    // no PackedParams, texture, or CollisionInfo ABI change.
+    float maxInvariantSeparatedCorrection;
+    float3 tauVis;
+    uint  tauSurfaceMask;
+    uint  samples;
+    uint  invalidSamples;
+    uint  coefficientDomainExcludedSamples;
+    uint  magnetizationExcludedSamples;
+    uint  coefficientUnderflowTailSamples;
+    uint  invariantSeparatedDenseSamples;
+    uint  surfaceHit;
+    uint  visibleSpectrumMode; // 0=three CIE-fit I_nu anchors, 1=9-band CIE quadrature packed to XYZ
+};
+
+static inline void volume_accum_init(thread VolumeAccum& A) {
+    A.I = 0.0;
+    A.strictForegroundTransmission = 1.0;
+    A.IVisNu = float3(0.0);
+    A.QVisNu = float3(0.0);
+    A.UVisNu = float3(0.0);
+    A.VVisNu = float3(0.0);
+    A.w = 0.0;
+    A.temp4Scaled = 0.0;
+    A.tempScaleK = 0.0;
+    A.g = 0.0;
+    A.r = 0.0;
+    A.vr = 0.0;
+    A.noise = 0.0;
+    A.x = 0.0;
+    A.y = 0.0;
+    A.z = 0.0;
+    A.ox = 0.0;
+    A.oy = 0.0;
+    A.oz = 0.0;
+    A.tau = 0.0;
+    A.maxRho = 0.0;
+    A.maxB2 = 0.0;
+    A.maxJ = 0.0;
+    A.maxI = 0.0;
+    A.maxAlpha = 0.0;
+    A.maxSource = 0.0;
+    A.maxEpsAbs = 0.0;
+    A.maxABase = 0.0;
+    A.maxACool = 0.0;
+    A.maxJThermal = 0.0;
+    A.maxJThermalBody = 0.0;
+    A.maxJThin = 0.0;
+    A.maxJThermalCloud = 0.0;
+    A.maxJThermalCorona = 0.0;
+    A.intJThermal = 0.0;
+    A.intJThermalBody = 0.0;
+    A.intJThin = 0.0;
+    A.intJThermalCloud = 0.0;
+    A.intJThermalCorona = 0.0;
+    A.intJThermalWeighted = 0.0;
+    A.intAlphaThermalPre = 0.0;
+    A.intAlphaThermalPost = 0.0;
+    A.intIThermal = 0.0;
+    A.intIThermalBody = 0.0;
+    A.intIThin = 0.0;
+    A.intIThermalCloud = 0.0;
+    A.intIThermalCorona = 0.0;
+    A.maxThinWeight = 0.0;
+    A.maxCoronaWeight = 0.0;
+    A.maxSourceThermal = 0.0;
+    A.maxSourceThin = 0.0;
+    A.tauOneSource = 0.0;
+    A.maxThetae = 0.0;
+    A.maxSigmaProxy = 0.0;
+    A.maxBetaInvProxy = 0.0;
+    A.maxSpeed = 0.0;
+    A.maxGamma = 1.0;
+    A.tauOneRNorm = 0.0;
+    A.tauOnePathRs = 0.0;
+    A.pathRs = 0.0;
+    A.maxFlowResidual = 0.0;
+    A.emissHeight = 0.0;
+    A.emissLayer = 0.0;
+    A.emissWeight = 0.0;
+    A.emissBodyLayerGate = 0.0;
+    A.maxBodyProxy = 0.0;
+    A.coefficientDomainExcludedPathRs = 0.0;
+    A.magnetizationExcludedPathRs = 0.0;
+    A.coefficientUnderflowTailPathRs = 0.0;
+    A.maxInvariantSeparatedCorrection = 0.0;
+    A.tauVis = float3(0.0);
+    A.tauSurfaceMask = 0u;
+    A.samples = 0u;
+    A.invalidSamples = 0u;
+    A.coefficientDomainExcludedSamples = 0u;
+    A.magnetizationExcludedSamples = 0u;
+    A.coefficientUnderflowTailSamples = 0u;
+    A.invariantSeparatedDenseSamples = 0u;
+    A.surfaceHit = 0u;
+    A.visibleSpectrumMode = 0u;
+}
+
+static inline void volume_accum_note_transfer(thread VolumeAccum& A,
+                                              float jObs,
+                                              float aObs,
+                                              float tauBefore,
+                                              float dTau,
+                                              float r,
+                                              float ds,
+                                              constant Params& P)
+{
+    float source = 0.0;
+    if (aObs > 1e-30 && isfinite(jObs) && isfinite(aObs)) {
+        source = max(jObs / max(aObs, 1e-30), 0.0);
+        A.maxSource = max(A.maxSource, source);
+    }
+    if (A.tauOneRNorm <= 0.0 && tauBefore < 1.0 && tauBefore + dTau >= 1.0) {
+        float f = clamp((1.0 - tauBefore) / max(dTau, 1e-12), 0.0, 1.0);
+        A.tauOneRNorm = r / max(P.rs, 1e-6);
+        A.tauOnePathRs = A.pathRs + f * ds / max(P.rs, 1e-6);
+        A.tauOneSource = source;
+    }
+}
+
+static inline void volume_cie_xyz_bar(float lam, thread float& x_bar, thread float& y_bar, thread float& z_bar) {
+    float3 bar = bh_cie1931_xyz_bar(lam);
+    x_bar = bar.x;
+    y_bar = bar.y;
+    z_bar = bar.z;
+}
+
+static inline float volume_visible_band_lambda_nm(uint k) {
+    return 380.0 + (float(k) + 0.5) * (400.0 / 9.0);
+}
+
+static inline float volume_visible_band_get(thread const VolumeAccum& A, uint k) {
+    if (k < 3u) return A.IVisNu[k];
+    if (k < 6u) return A.QVisNu[k - 3u];
+    return A.UVisNu[k - 6u];
+}
+
+static inline void volume_visible_band_set(thread VolumeAccum& A, uint k, float value) {
+    if (k < 3u) {
+        A.IVisNu[k] = value;
+    } else if (k < 6u) {
+        A.QVisNu[k - 3u] = value;
+    } else {
+        A.UVisNu[k - 6u] = value;
+    }
+}
+
+static inline float3 volume_visible_bands_to_xyz(thread const VolumeAccum& A,
+                                                 constant Params& P)
+{
+    float3 xyz = float3(0.0);
+    const float dLamM = (400.0 / 9.0) * 1e-9;
+    for (uint k = 0u; k < 9u; ++k) {
+        float lamNm = volume_visible_band_lambda_nm(k);
+        float lamM = lamNm * 1e-9;
+        float iNu = max(volume_visible_band_get(A, k), 0.0);
+        float iLam = iNu * P.c / max(lamM * lamM, 1e-30);
+        float xBar, yBar, zBar;
+        volume_cie_xyz_bar(lamNm, xBar, yBar, zBar);
+        xyz += iLam * float3(xBar, yBar, zBar) * dLamM;
+    }
+    return max(xyz, float3(0.0));
+}
+
+static inline float volume_planck_nu(float nuHz, float tempK, constant Params& P) {
+    const float H = 6.62607015e-34;
+    float x = (H * nuHz) / max(P.k * tempK, 1e-30);
+    x = clamp(x, 1e-8, 700.0);
+    if (x > 80.0) return 0.0;
+    float denom = max(precise::exp(x) - 1.0, 1e-20);
+    return (2.0 * H * nuHz * nuHz * nuHz / max(P.c * P.c, 1e-30)) / denom;
+}
+
+static inline float3 volume_blackbody_observed_xyz(float tempK,
+                                                   float g,
+                                                   constant Params& P)
+{
+    // Current precision-volume bridge uses grey opacity. Under that assumption
+    // the wavelength-dependent source function can be integrated directly in XYZ:
+    // I_nu,obs = g^3 B_nu(nu_obs / g, T). This avoids storing a full per-band
+    // volume state while preserving spectral color better than three RGB anchors.
+    float3 xyz = float3(0.0);
+    const uint bandCount = 12u;
+    const float lamMinNm = 380.0;
+    const float lamMaxNm = 750.0;
+    const float dLamNm = (lamMaxNm - lamMinNm) / float(bandCount);
+    const float dLamM = dLamNm * 1e-9;
+    float gSafe = clamp(g, 1e-6, 1e6);
+    float g3 = gSafe * gSafe * gSafe;
+    for (uint k = 0u; k < bandCount; ++k) {
+        float lamNm = lamMinNm + (float(k) + 0.5) * dLamNm;
+        float lamM = lamNm * 1e-9;
+        float nuObs = P.c / max(lamM, 1e-30);
+        float nuEm = max(nuObs / gSafe, 1e3);
+        float iNuObs = g3 * volume_planck_nu(nuEm, max(tempK, 1.0), P);
+        float iLamObs = iNuObs * P.c / max(lamM * lamM, 1e-30);
+        float xBar, yBar, zBar;
+        volume_cie_xyz_bar(lamNm, xBar, yBar, zBar);
+        xyz += iLamObs * float3(xBar, yBar, zBar) * dLamM;
+    }
+    return max(xyz, float3(0.0));
+}
+
+static inline void volume_accum_add_sample(thread VolumeAccum& A,
+                                           float weight,
+                                           float tempKelvin,
+                                           float g,
+                                           float r,
+                                           float vr,
+                                           float noise,
+                                           float3 pos,
+                                           float3 obs)
+{
+    if (!(weight > 0.0)) return;
+    A.w += weight;
+    // The strict single-frequency scalar lane derives an observer brightness
+    // temperature from its final I_nu in the commit step and never consumes
+    // this electron-temperature moment.  Legacy paths retain their historical
+    // intensity-weighted fourth-power mean, but accumulate it relative to a
+    // running temperature scale so a finite ~1e10 K sample cannot overflow.
+    if (FC_COVARIANT_GRMHD_RT == 0u) {
+        float temperatureK = max(tempKelvin, 1.0);
+        if (A.tempScaleK > 0.0) {
+            if (temperatureK > A.tempScaleK) {
+                float oldToNew = A.tempScaleK / temperatureK;
+                float oldToNew2 = oldToNew * oldToNew;
+                A.temp4Scaled = A.temp4Scaled * oldToNew2 * oldToNew2 + weight;
+                A.tempScaleK = temperatureK;
+            } else {
+                float relativeT = temperatureK / A.tempScaleK;
+                float relativeT2 = relativeT * relativeT;
+                A.temp4Scaled += weight * relativeT2 * relativeT2;
+            }
+        } else {
+            A.tempScaleK = temperatureK;
+            A.temp4Scaled = weight;
+        }
+    }
+    A.g += weight * g;
+    A.r += weight * r;
+    A.vr += weight * vr;
+    A.noise += weight * noise;
+    A.x += weight * pos.x;
+    A.y += weight * pos.y;
+    A.z += weight * pos.z;
+    A.ox += weight * obs.x;
+    A.oy += weight * obs.y;
+    A.oz += weight * obs.z;
+    A.samples += 1u;
+}

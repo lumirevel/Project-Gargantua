@@ -1,0 +1,360 @@
+static inline void trace_store_schwarzschild_invariant_diagnostic(thread CollisionInfo& info,
+                                                                  bool enabled,
+                                                                  float maxNormalizedNullResidual,
+                                                                  float backwardQPhiOverE) {
+    if (!enabled) return;
+    // Focused ABI-safe debug payload: RGB={max |2H|/term-scale, E, L/E} and
+    // alpha=terminal status. E is exactly one by the documented canonical
+    // normalization; physical photon L/E=-q_phi/E because q=-k.
+    info.emit_r_norm = max(maxNormalizedNullResidual, 0.0);
+    info.emit_phi = 1.0;
+    info.emit_z_norm = -backwardQPhiOverE;
+}
+
+static inline bool trace_schwarzschild_surface_ray(constant Params& P,
+                                                   float3 dir,
+                                                   float3 newX,
+                                                   float3 newY,
+                                                   float3 newZ,
+                                                   float r0,
+                                                   float observerEnergyScale,
+                                                   bool invariantDiagnostic,
+                                                   texture2d<float, access::sample> diskAtlasTex,
+                                                   thread CollisionInfo& info)
+{
+    float3 local = float3(dot(newX, dir), dot(newY, dir), dot(newZ, dir));
+    SchwarzschildState state;
+    float backwardQPhiOverE = 0.0;
+    float affineScale = 0.0;
+    float initialNull = 0.0;
+    if (!schwarzschild_init_backward_hamiltonian(
+            r0, local, P, state, backwardQPhiOverE, affineScale, initialNull)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        trace_store_schwarzschild_invariant_diagnostic(info, invariantDiagnostic,
+                                                       abs(initialNull), backwardQPhiOverE);
+        return false;
+    }
+    // The first accepted step is a physical parent segment too.  Start at the
+    // actual launch event so a near-camera disk crossing cannot be skipped.
+    bool hasPrev = true;
+    float3 world0 = schwarzschild_hamiltonian_world_pos(state, newX, newY, P);
+    float massLen = 0.5 * P.rs;
+    float horizonRadiusM = 2.0 * (1.0 + P.eps);
+    float escapeRadius = trace_outer_escape_radius_for_observer_m(P, r0);
+    float diskInner = disk_inner_radius_m(P);
+    float diskEmitMin = disk_emit_min_radius_m(P);
+    float rObs = max(r0, 1.0001 * P.rs);
+    info.terminalStatus = RayTerminalStatusStepLimit;
+
+    float hStep = max(P.h, 1.0e-6);
+    float hMin = max(min(P.h * 0.00125, 6.25e-6), 1.0e-8);
+    float hMax = max(P.h * 2.0, hMin);
+    float tolerance = max(P.kerrTol, 1.0e-6);
+    int accepted = 0;
+    int guard = 0;
+    float affineSpanM = 0.0;
+    float maxNullResidual = abs(initialNull);
+
+    while (accepted < P.maxSteps && guard < P.maxSteps * 12) {
+        guard += 1;
+        float distH = max(state.r - horizonRadiusM, 0.0);
+        float nearH = clamp(distH / 0.8, 0.0, 1.0);
+        float certifiedHMax = trace_schwarzschild_certified_source_free_hmax(
+            state, backwardQPhiOverE, massLen, P.re, escapeRadius,
+            hMax, tolerance
+        );
+        float hMaxLocal = max(
+            hMin, certifiedHMax * mix(0.08, 1.0, nearH * nearH)
+        );
+        SchwarzschildState trial = state;
+        float hUsed = hStep;
+        float errNorm = 0.0;
+        float nullResidual = 0.0;
+        uint stepResult = trace_schwarzschild_adaptive_step(
+            state, backwardQPhiOverE,
+            hMin, hMaxLocal, tolerance,
+            hStep, trial, hUsed, errNorm, nullResidual
+        );
+        if (stepResult == RayTerminalStatusUnset) continue;
+        if (stepResult != RayTerminalStatusDiskHit) {
+            info.terminalStatus = stepResult;
+            break;
+        }
+
+        SchwarzschildState statePrev = state;
+        float parentHUsed = hUsed;
+        bool crossedHorizon = trial.r <= horizonRadiusM;
+        if (crossedHorizon) {
+            SchwarzschildState eventState = trial;
+            float eventH = hUsed;
+            float eventNull = nullResidual;
+            if (!trace_schwarzschild_refine_horizon_event(
+                    statePrev, trial, hUsed, backwardQPhiOverE,
+                    horizonRadiusM, eventState, eventH, eventNull)) {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+                break;
+            }
+            trial = eventState;
+            hUsed = eventH;
+            nullResidual = eventNull;
+        }
+        float acceptedMaxNull = max(maxNullResidual, abs(nullResidual));
+        float3 worldPos = schwarzschild_hamiltonian_world_pos(trial, newX, newY, P);
+        if (hasPrev) {
+            bool surfaceRootUnresolved = false;
+            if (trace_commit_schwarzschild_surface_hit(
+                    P, world0, worldPos, dir, newX, newY,
+                    statePrev, trial, hUsed, backwardQPhiOverE, affineScale,
+                    diskInner, diskEmitMin, rObs, observerEnergyScale,
+                    diskAtlasTex, surfaceRootUnresolved, info)) {
+                accepted += 1;
+                affineSpanM += hUsed;
+                trace_store_schwarzschild_invariant_diagnostic(
+                    info, invariantDiagnostic, acceptedMaxNull, backwardQPhiOverE
+                );
+                return true;
+            }
+            if (surfaceRootUnresolved) {
+                if (parentHUsed > hMin * 1.01) {
+                    hStep = max(hMin, 0.5 * parentHUsed);
+                    info.terminalStatus = RayTerminalStatusStepLimit;
+                    continue;
+                }
+                info.terminalStatus = RayTerminalStatusInvalidState;
+            }
+            if (info.terminalStatus == RayTerminalStatusInvalidState) {
+                trace_store_schwarzschild_invariant_diagnostic(
+                    info, invariantDiagnostic, maxNullResidual, backwardQPhiOverE
+                );
+                return false;
+            }
+        }
+        state = trial;
+        accepted += 1;
+        affineSpanM += hUsed;
+        maxNullResidual = acceptedMaxNull;
+        hasPrev = true;
+        world0 = worldPos;
+
+        if (crossedHorizon) {
+            info.terminalStatus = RayTerminalStatusHorizonCapture;
+            break;
+        }
+        if (!schwarzschild_hamiltonian_state_finite(state)) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            break;
+        }
+        if (trace_schwarzschild_outer_escape(
+                state, backwardQPhiOverE, massLen, escapeRadius)) {
+            info.terminalStatus = RayTerminalStatusOuterEscape;
+            break;
+        }
+    }
+    if (info.terminalStatus == RayTerminalStatusStepLimit &&
+        accepted < P.maxSteps && guard >= P.maxSteps * 12) {
+        info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
+    }
+    if (info.terminalStatus == RayTerminalStatusOuterEscape && info.hit == 0u) {
+        info.direct_world.xyz = trace_schwarzschild_escape_sky_dir_v1(
+            state, backwardQPhiOverE, newX, newY);
+    }
+    trace_record_terminal_diagnostics(info, state.r * massLen,
+                                      escapeRadius, accepted, affineSpanM);
+    trace_store_schwarzschild_invariant_diagnostic(
+        info, invariantDiagnostic, maxNullResidual, backwardQPhiOverE
+    );
+    return false;
+}
+
+static inline void trace_update_volume_obs_dir(float3 world0,
+                                               float3 worldPos,
+                                               thread float3& volumeObsDir,
+                                               thread CollisionInfo& info)
+{
+    float3 segDir = worldPos - world0;
+    float segLen2 = dot(segDir, segDir);
+    if (segLen2 > 1e-20) {
+        volumeObsDir = -normalize(segDir);
+        info.direct_world = float4(volumeObsDir, 0.0);
+    }
+}
+
+static inline bool trace_schwarzschild_volume_ray(constant Params& P,
+                                                  constant GRMHDPhysicalUnitsV1& U,
+                                                  float3 dir,
+                                                  float3 newX,
+                                                  float3 newY,
+                                                  float3 newZ,
+                                                  float r0,
+                                                  float observerEnergyScale,
+                                                  bool invariantDiagnostic,
+                                                  texture3d<float, access::sample> diskVol0Tex,
+                                                  texture3d<float, access::sample> diskVol1Tex,
+                                                  thread CollisionInfo& info)
+{
+    float3 local = float3(dot(newX, dir), dot(newY, dir), dot(newZ, dir));
+    SchwarzschildState state;
+    float backwardQPhiOverE = 0.0;
+    float affineScale = 0.0;
+    float initialNull = 0.0;
+    if (!schwarzschild_init_backward_hamiltonian(
+            r0, local, P, state, backwardQPhiOverE, affineScale, initialNull)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        trace_store_schwarzschild_invariant_diagnostic(info, invariantDiagnostic,
+                                                       abs(initialNull), backwardQPhiOverE);
+        return false;
+    }
+    bool hasPrev = false;
+    float3 world0 = float3(0.0);
+    float massLen = 0.5 * P.rs;
+    float horizonRadiusM = 2.0 * (1.0 + P.eps);
+    float escapeRadius = trace_outer_escape_radius_for_observer_m(P, r0);
+    float diskInner = disk_inner_radius_m(P);
+    VolumeAccum volumeA;
+    volume_accum_init(volumeA);
+    float3 volumeObsDir = -normalize(dir);
+    info.terminalStatus = RayTerminalStatusStepLimit;
+
+    float hStep = max(P.h, 1.0e-6);
+    float hMin = max(min(P.h * 0.00125, 6.25e-6), 1.0e-8);
+    float hMax = max(P.h * 2.0, hMin);
+    float tolerance = max(P.kerrTol, 1.0e-6);
+    int accepted = 0;
+    int guard = 0;
+    float affineSpanM = 0.0;
+    float maxNullResidual = abs(initialNull);
+
+    while (accepted < P.maxSteps && guard < P.maxSteps * 12) {
+        guard += 1;
+        float distH = max(state.r - horizonRadiusM, 0.0);
+        float nearH = clamp(distH / 0.8, 0.0, 1.0);
+        float hMaxLocal = max(hMin, hMax * mix(0.08, 1.0, nearH * nearH));
+        SchwarzschildState trial = state;
+        float hUsed = hStep;
+        float errNorm = 0.0;
+        float nullResidual = 0.0;
+        uint stepResult = trace_schwarzschild_adaptive_step(
+            state, backwardQPhiOverE,
+            hMin, hMaxLocal, tolerance,
+            hStep, trial, hUsed, errNorm, nullResidual
+        );
+        if (stepResult == RayTerminalStatusUnset) continue;
+        if (stepResult != RayTerminalStatusDiskHit) {
+            info.terminalStatus = stepResult;
+            break;
+        }
+
+        SchwarzschildState statePrev = state;
+        bool crossedHorizon = trial.r <= horizonRadiusM;
+        if (crossedHorizon) {
+            SchwarzschildState eventState = trial;
+            float eventH = hUsed;
+            float eventNull = nullResidual;
+            if (!trace_schwarzschild_refine_horizon_event(
+                    statePrev, trial, hUsed, backwardQPhiOverE,
+                    horizonRadiusM, eventState, eventH, eventNull)) {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+                break;
+            }
+            trial = eventState;
+            hUsed = eventH;
+            nullResidual = eventNull;
+        }
+        state = trial;
+        accepted += 1;
+        affineSpanM += hUsed;
+        maxNullResidual = max(maxNullResidual, abs(nullResidual));
+        float3 worldPos = schwarzschild_hamiltonian_world_pos(state, newX, newY, P);
+
+        if (hasPrev) {
+            float4 qPrev;
+            float4 qNow;
+            float qPrevNull = 0.0;
+            float qNowNull = 0.0;
+            if (!schwarzschild_hamiltonian_backward_q_si(
+                    statePrev, backwardQPhiOverE, affineScale, P, qPrev, qPrevNull) ||
+                !schwarzschild_hamiltonian_backward_q_si(
+                    state, backwardQPhiOverE, affineScale, P, qNow, qNowNull)) {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+                break;
+            }
+            trace_update_volume_obs_dir(world0, worldPos, volumeObsDir, info);
+            KerrRayConstants transferConstants = kerr_ray_constants_phase1_adapter(
+                0.0, observerEnergyScale, observerEnergyScale
+            );
+            volume_integrate_segment(world0, worldPos, volumeObsDir, diskInner, P, U, diskVol0Tex, diskVol1Tex, volumeA,
+                                     qPrev, qNow, transferConstants, 0.0, 0.0,
+                                     schwarzschild_hamiltonian_bl_time_m(statePrev) * massLen,
+                                     schwarzschild_hamiltonian_bl_time_m(state) * massLen);
+        }
+
+        hasPrev = true;
+        world0 = worldPos;
+
+        if (crossedHorizon) {
+            info.terminalStatus = RayTerminalStatusHorizonCapture;
+            break;
+        }
+        if (!schwarzschild_hamiltonian_state_finite(state)) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            break;
+        }
+        if (trace_schwarzschild_outer_escape(
+                state, backwardQPhiOverE, massLen, escapeRadius)) {
+            info.terminalStatus = RayTerminalStatusOuterEscape;
+            break;
+        }
+    }
+
+    if (info.terminalStatus == RayTerminalStatusStepLimit &&
+        accepted < P.maxSteps && guard >= P.maxSteps * 12) {
+        info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
+    }
+    trace_record_terminal_diagnostics(info, state.r * massLen,
+                                      escapeRadius, accepted, affineSpanM);
+    float impactRs = length(cross(P.camPos, dir)) / max(P.rs, 1e-6);
+    // Partial invariant transfer is not a valid image sample when geodesic
+    // integration itself failed. Commit accumulated volume radiance only
+    // after a physical capture/escape terminal; unresolved/invalid/budget
+    // terminals retain their failure status for the host ledger.
+    bool physicalTerminal =
+        info.terminalStatus == RayTerminalStatusHorizonCapture ||
+        info.terminalStatus == RayTerminalStatusOuterEscape;
+    bool hit = physicalTerminal && trace_commit_volume_hit(
+        volumeA, true, diskInner, volumeObsDir,
+        schwarzschild_hamiltonian_bl_time_m(state) * massLen,
+        impactRs, P, info
+    );
+    if (!hit && info.terminalStatus == RayTerminalStatusOuterEscape) {
+        info.direct_world.xyz = trace_schwarzschild_escape_sky_dir_v1(
+            state, backwardQPhiOverE, newX, newY);
+    }
+    trace_store_schwarzschild_invariant_diagnostic(
+        info, invariantDiagnostic, maxNullResidual, backwardQPhiOverE
+    );
+    return hit;
+}
+
+static inline bool trace_schwarzschild_ray(constant Params& P,
+                                           constant GRMHDPhysicalUnitsV1& U,
+                                           float3 dir,
+                                           float3 newX,
+                                           float3 newY,
+                                           float3 newZ,
+                                           float r0,
+                                           float observerEnergyScale,
+                                           bool invariantDiagnostic,
+                                           texture2d<float, access::sample> diskAtlasTex,
+                                           texture3d<float, access::sample> diskVol0Tex,
+                                           texture3d<float, access::sample> diskVol1Tex,
+                                           thread CollisionInfo& info)
+{
+    if (disk_volume_mode_enabled_fc(P)) {
+        return trace_schwarzschild_volume_ray(P, U, dir, newX, newY, newZ, r0,
+                                              observerEnergyScale, invariantDiagnostic,
+                                              diskVol0Tex, diskVol1Tex, info);
+    }
+    return trace_schwarzschild_surface_ray(P, dir, newX, newY, newZ, r0,
+                                           observerEnergyScale, invariantDiagnostic,
+                                           diskAtlasTex, info);
+}

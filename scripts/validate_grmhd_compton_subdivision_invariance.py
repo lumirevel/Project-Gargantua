@@ -12,6 +12,8 @@ uncalibrated/code-unit surrogate path.
 """
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import hashlib
 import json
 import math
@@ -397,7 +399,7 @@ def static_negative_controls(texts: dict[str, str]) -> list[dict[str, Any]]:
 
 
 def main() -> int:
-    texts = {name: path.read_text(encoding="utf-8") for name, path in SOURCES.items()}
+    texts = {name: read_source(path) for name, path in SOURCES.items()}
     static_failures, static_checks, surrogate_path_m = evaluate_static(texts)
     numeric_failures, numeric = evaluate_numeric(surrogate_path_m)
     negative_controls = static_negative_controls(texts)
@@ -428,6 +430,8 @@ def main() -> int:
             name: {
                 "path": str(path),
                 "sha256": sha256(path),
+                **({"fragmentSha256": trace_fragment_hashes(path)}
+                   if path.name == "volume_rt.metal" else {}),
             }
             for name, path in SOURCES.items()
         },

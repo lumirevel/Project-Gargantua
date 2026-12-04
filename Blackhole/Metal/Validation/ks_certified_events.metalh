@@ -1,0 +1,1212 @@
+#if defined(BH_ENABLE_KS_CERTIFIED_EVENT_PROBE) && \
+    (BH_ENABLE_KS_CERTIFIED_EVENT_PROBE)
+// KS-GEO-4A0 validation-only binary32 interval/event readback.  This ABI is
+// deliberately isolated from PackedParams, ObserverStateV1, CollisionInfo,
+// and every renderer dispatch function.
+constant uint KerrKSCertifiedEventProbeMarkerV1 = 0x4b534345u; // "KSCE"
+constant uint KerrKSCertifiedEventProbeVersionV1 = 1u;
+constant uint KerrKSCertifiedEventProbeInputBytesV1 = 192u;
+constant uint KerrKSCertifiedEventProbeOutputBytesV1 = 368u;
+constant uint KerrKSCertifiedEventInputFlagValidV1 = 1u << 0;
+constant uint KerrKSCertifiedEventInputFlagExplicitHermiteV1 = 1u << 1;
+constant uint KerrKSCertifiedEventInputFlagHorizonV1 = 1u << 2;
+constant uint KerrKSCertifiedEventInputFlagEscapeV1 = 1u << 3;
+constant uint KerrKSCertifiedEventInputFlagDiskV1 = 1u << 4;
+constant uint KerrKSCertifiedEventInputFlagDirectCommitV1 = 1u << 5;
+constant uint KerrKSCertifiedEventInputFlagFractionErrorProbeV1 = 1u << 6;
+constant uint KerrKSCertifiedEventInputFlagFractionHProbeV1 = 1u << 7;
+constant uint KerrKSCertifiedEventInputFlagKillingProbeV1 = 1u << 8;
+// Validation-only selector for the exact fast-proof/constant-storage radial
+// certificate pair used by the default-off production candidate. It does not
+// change the 192/368-byte probe ABI and is valid only for horizon+escape.
+constant uint KerrKSCertifiedEventInputFlagProductionRadialV1 = 1u << 9;
+constant uint KerrKSCertifiedEventInputGateProbeMaskV1 =
+    KerrKSCertifiedEventInputFlagFractionErrorProbeV1 |
+    KerrKSCertifiedEventInputFlagFractionHProbeV1 |
+    KerrKSCertifiedEventInputFlagKillingProbeV1;
+constant uint KerrKSCertifiedEventInputKnownFlagsV1 = 0x3ffu;
+constant uint KerrKSIntervalPropertyMarkerV1 = 0x4b534950u; // "KSIP"
+constant uint KerrKSIntervalPropertyVersionV1 = 1u;
+constant uint KerrKSIntervalPropertyInputBytesV1 = 128u;
+constant uint KerrKSIntervalPropertyOutputBytesV1 = 64u;
+
+struct KerrKSCertifiedEventInputV1 {
+    uint4 header;       // version, 192, row id (=gid), flags
+    float4 X0;          // explicit: T,x,y,z; physical: canonical X0
+    float4 P0;          // explicit: exact zero; physical: canonical P0
+    float4 X1;          // explicit Hermite endpoint; ignored by physical row
+    float4 dX0;         // explicit dX/ds; ignored by physical row
+    float4 dX1;         // explicit dX/ds; ignored by physical row
+    float4 spacetime;   // a, M, horizon radius, escape radius
+    float4 disk;        // inner radius, outer radius, reserved, reserved
+    float4 adaptive;    // parent h, absolute X/P tolerance, relative tolerance
+    float4 tolerances;  // homogeneous H cap, Killing tol, event residual, zero
+    uint4 budgets;      // target/max depth, nodes, stack+direct iterations
+    float4 reserved;    // exact zero
+}; // 192 bytes
+
+struct KerrKSCertifiedEventOutputV1 {
+    uint4 header;       // marker, version, row id, validation mask
+    uint4 resultInfo;   // status, event kind, candidate mask, reason mask
+    uint4 proofCounts;  // visited, max depth, uncertain nodes, disk root count
+    uint4 depths;       // horizon, escape, selected, float-collapse flag
+    uint4 horizonNumerators;
+    uint4 escapeNumerators;
+    uint4 selectedNumerators;
+    uint4 disk0Numerators;
+    uint4 disk1Numerators;
+    uint4 disk2Numerators;
+    float4 horizonBracket; // dyadic float lo, hi, width, depth (-1 invalid)
+    float4 escapeBracket;
+    float4 selectedBracket;
+    float4 disk0Bracket;
+    float4 disk1Bracket;
+    float4 disk2Bracket;
+    float4 floatEnclosure; // outward lo, hi, ULP span, selected fraction
+    float4 eventX;
+    float4 eventP;
+    float4 errors;      // parent, max fractional, max H, event residual
+    float4 killing;     // max pT drift, max pPhi drift, dyadic width, eval count
+    float4 initial;     // initial H, pT, pPhi, parent h
+    float4 reserved;
+}; // 368 bytes
+
+struct KerrKSIntervalPropertyInputV1 {
+    uint4 header;       // version, 128, row id (=gid), operation
+    float4 xHermite;    // value0, value1, derivative0, derivative1
+    float4 yHermite;
+    float4 zHermite;
+    float4 parameters;  // spin, radius, point operand a, point operand b
+    uint4 selectors;    // coefficient, depth, numerator low, numerator high
+    uint4 ratio;        // numerator, denominator, reserved, reserved
+    float4 reserved;    // exact zero
+}; // 128 bytes
+
+struct KerrKSIntervalPropertyOutputV1 {
+    uint4 header;       // marker, version, row id, status/evidence mask
+    float4 bounds;      // lo.hi, lo.lo, hi.hi, hi.lo
+    float4 diagnostics; // raw hi, raw lo, lo total, hi total
+    uint4 metadata;     // operation, coefficient, depth, reserved
+}; // 64 bytes
+
+static inline KerrKSCertHermiteScalarV1
+kerr_ks_interval_property_hermite_v1(float4 values) {
+    KerrKSCertHermiteScalarV1 result;
+    result.value0 = values.x;
+    result.value1 = values.y;
+    result.derivative0 = values.z;
+    result.derivative1 = values.w;
+    result.valid = 1u;
+    return result;
+}
+
+kernel void kerrKSIntervalPropertyProbeV1(
+    device const KerrKSIntervalPropertyInputV1* inputs [[buffer(0)]],
+    device KerrKSIntervalPropertyOutputV1* outputs [[buffer(1)]],
+    constant uint& rowCount [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= rowCount) return;
+    KerrKSIntervalPropertyInputV1 input = inputs[gid];
+    KerrKSIntervalPropertyOutputV1 value;
+    value.header = uint4(
+        KerrKSIntervalPropertyMarkerV1,
+        KerrKSIntervalPropertyVersionV1, gid, 0u
+    );
+    value.bounds = float4(0.0);
+    value.diagnostics = float4(0.0);
+    value.metadata = uint4(
+        input.header.w, input.selectors.x, input.selectors.y, 0u
+    );
+    bool inputValid =
+        input.header.x == KerrKSIntervalPropertyVersionV1 &&
+        input.header.y == KerrKSIntervalPropertyInputBytesV1 &&
+        input.header.z == gid && input.header.w <= 9u &&
+        all(input.ratio.zw == uint2(0u)) &&
+        all(input.reserved == float4(0.0));
+    if (!inputValid) {
+        outputs[gid] = value;
+        return;
+    }
+
+    uint operation = input.header.w;
+    uint coefficient = input.selectors.x;
+    uint depth = input.selectors.y;
+    ulong numerator = ulong(input.selectors.z) |
+                      (ulong(input.selectors.w) << 32u);
+    KerrKSCertIntervalV1 result =
+        kerr_ks_cert_exact_interval_v1(0.0);
+    float2 raw = float2(0.0);
+    bool rawAvailable = false;
+    bool provenExactZero = false;
+    bool provenLinear = false;
+    bool success = false;
+    if (operation == 0u) {
+        success = kerr_ks_cert_interval_add_v1(
+            kerr_ks_cert_exact_interval_v1(input.parameters.z),
+            kerr_ks_cert_exact_interval_v1(input.parameters.w), result
+        );
+    } else if (operation == 1u) {
+        success = kerr_ks_cert_interval_mul_v1(
+            kerr_ks_cert_exact_interval_v1(input.parameters.z),
+            kerr_ks_cert_exact_interval_v1(input.parameters.w), result
+        );
+    } else if (operation == 2u) {
+        success = kerr_ks_cert_interval_ratio_v1(
+            input.ratio.x, input.ratio.y, result
+        );
+    } else if (operation == 3u) {
+        KerrKSCertPolynomialV1 power;
+        success = coefficient <= 3u &&
+            kerr_ks_cert_hermite_power_v1(
+                input.xHermite.x, input.xHermite.y,
+                input.xHermite.z, input.xHermite.w, power);
+        if (success) result = power.coefficient[coefficient];
+    } else if (operation == 4u || operation == 5u) {
+        KerrKSCertPolynomialV1 power;
+        KerrKSCertNodeV1 root;
+        success = coefficient <= 3u &&
+            kerr_ks_cert_hermite_power_v1(
+                input.xHermite.x, input.xHermite.y,
+                input.xHermite.z, input.xHermite.w, power) &&
+            kerr_ks_cert_power_to_bernstein_v1(power, 3u, root);
+        if (success && operation == 5u) {
+            KerrKSCertNodeV1 cell;
+            success = depth <= KerrKSCertMaximumDepthV1 &&
+                numerator < (1ul << depth) &&
+                kerr_ks_cert_restrict_cell_v1(
+                    root, numerator, depth, cell);
+            if (success) root = cell;
+        }
+        if (success) result = root.coefficient[coefficient];
+    } else if (operation == 6u || operation == 7u) {
+        KerrKSCertPolynomialV1 position[3];
+        success = coefficient <= (operation == 6u ? 6u : 5u);
+        const float4 hermite[3] = {
+            input.xHermite, input.yHermite, input.zHermite
+        };
+        for (uint axis = 0u; axis < 3u && success; ++axis) {
+            success = kerr_ks_cert_hermite_power_v1(
+                hermite[axis].x, hermite[axis].y,
+                hermite[axis].z, hermite[axis].w,
+                position[axis]);
+        }
+        KerrKSCertPolynomialV1 fixedPower;
+        if (success) {
+            success = kerr_ks_cert_fixed_radius_power_v1(
+                position, input.parameters.x, input.parameters.y,
+                false, fixedPower);
+        }
+        if (success && operation == 7u) {
+            KerrKSCertPolynomialV1 derivativePower;
+            success = kerr_ks_cert_power_derivative_v1(
+                fixedPower, derivativePower);
+            if (success) fixedPower = derivativePower;
+        }
+        if (success) result = fixedPower.coefficient[coefficient];
+    } else if (operation == 8u) {
+        KerrKSCertHermiteScalarV1 hermite =
+            kerr_ks_interval_property_hermite_v1(input.xHermite);
+        rawAvailable = kerr_ks_cert_hermite_dyadic_value_v1(
+            hermite, numerator, depth, raw
+        );
+        success = kerr_ks_cert_hermite_dyadic_interval_evidence_v1(
+            hermite, numerator, depth, provenLinear, result
+        );
+        if (success) {
+            success = kerr_ks_cert_hermite_exact_dyadic_zero_v1(
+                hermite, numerator, depth, provenExactZero
+            );
+        }
+    } else if (operation == 9u) {
+        KerrKSCertFixedSurfaceV1 surface;
+        surface.position0 = float3(
+            input.xHermite.x, input.yHermite.x, input.zHermite.x
+        );
+        surface.position1 = float3(
+            input.xHermite.y, input.yHermite.y, input.zHermite.y
+        );
+        surface.derivative0 = float3(
+            input.xHermite.z, input.yHermite.z, input.zHermite.z
+        );
+        surface.derivative1 = float3(
+            input.xHermite.w, input.yHermite.w, input.zHermite.w
+        );
+        surface.spin = input.parameters.x;
+        surface.radius = input.parameters.y;
+        surface.valid = 1u;
+        rawAvailable = kerr_ks_cert_fixed_surface_dyadic_value_v1(
+            surface, numerator, depth, raw
+        );
+        success = kerr_ks_cert_fixed_surface_dyadic_interval_v1(
+            surface, numerator, depth, result
+        );
+        if (success) {
+            success = kerr_ks_cert_fixed_surface_exact_dyadic_zero_v1(
+                surface, numerator, depth, provenExactZero
+            );
+        }
+    }
+    if (success && kerr_ks_cert_interval_finite_v1(result)) {
+        value.header.w |= 1u;
+        if (rawAvailable && provenExactZero) {
+            value.header.w |= 1u << 1;
+        }
+        if (kerr_ks_cert_interval_exact_zero_v1(result)) {
+            value.header.w |= 1u << 2;
+        }
+        value.header.w |= 1u << 3;
+        if (provenLinear) {
+            value.header.w |= 1u << 4;
+        }
+        value.bounds = float4(
+            result.lo.x, result.lo.y, result.hi.x, result.hi.y
+        );
+        value.diagnostics = float4(
+            raw.x, raw.y,
+            result.lo.x + result.lo.y,
+            result.hi.x + result.hi.y
+        );
+    }
+    outputs[gid] = value;
+}
+
+static inline uint4 kerr_ks_certified_event_pack_bracket_v1(
+    KerrKSCertBracketV1 bracket) {
+    return uint4(
+        uint(bracket.loNumerator & 0xfffffffful),
+        uint(bracket.loNumerator >> 32u),
+        uint(bracket.hiNumerator & 0xfffffffful),
+        uint(bracket.hiNumerator >> 32u)
+    );
+}
+
+static inline float4 kerr_ks_certified_event_float_bracket_v1(
+    KerrKSCertBracketV1 bracket) {
+    if (bracket.valid == 0u ||
+        bracket.depth > KerrKSCertMaximumDepthV1) {
+        return float4(-1.0, -1.0, 0.0, -1.0);
+    }
+    float scale = exp2(-float(bracket.depth));
+    float lo = float(bracket.loNumerator) * scale;
+    float hi = float(bracket.hiNumerator) * scale;
+    return float4(lo, hi, float(bracket.hiNumerator -
+                                bracket.loNumerator) * scale,
+                  float(bracket.depth));
+}
+
+static inline KerrKSCertifiedEventOutputV1
+kerr_ks_certified_event_output_zero_v1(uint rowID) {
+    KerrKSCertifiedEventOutputV1 value;
+    value.header = uint4(KerrKSCertifiedEventProbeMarkerV1,
+                         KerrKSCertifiedEventProbeVersionV1,
+                         rowID, 0u);
+    value.resultInfo = uint4(KerrKSCertStatusInvalidV1, 0u, 0u, 0u);
+    value.proofCounts = uint4(0u);
+    value.depths = uint4(0u);
+    value.horizonNumerators = uint4(0u);
+    value.escapeNumerators = uint4(0u);
+    value.selectedNumerators = uint4(0u);
+    value.disk0Numerators = uint4(0u);
+    value.disk1Numerators = uint4(0u);
+    value.disk2Numerators = uint4(0u);
+    value.horizonBracket = float4(-1.0, -1.0, 0.0, -1.0);
+    value.escapeBracket = float4(-1.0, -1.0, 0.0, -1.0);
+    value.selectedBracket = float4(-1.0, -1.0, 0.0, -1.0);
+    value.disk0Bracket = float4(-1.0, -1.0, 0.0, -1.0);
+    value.disk1Bracket = float4(-1.0, -1.0, 0.0, -1.0);
+    value.disk2Bracket = float4(-1.0, -1.0, 0.0, -1.0);
+    value.floatEnclosure = float4(-1.0, -1.0, 0.0, -1.0);
+    value.eventX = float4(0.0);
+    value.eventP = float4(0.0);
+    value.errors = float4(0.0);
+    value.killing = float4(0.0);
+    value.initial = float4(0.0);
+    value.reserved = float4(0.0);
+    return value;
+}
+
+static inline bool kerr_ks_certified_event_residual_v1(
+    KerrKSCartState state,
+    uint eventKind,
+    float spin,
+    float surfaceRadius,
+    thread float& residual) {
+    if (eventKind == KerrKSCertEventDiskV1) {
+        residual = state.X.w;
+        return isfinite(residual);
+    }
+    float radius = 0.0;
+    float radiusSquared = 0.0;
+    float discriminant = 0.0;
+    if (!kerr_ks_cartesian_radius(
+            state.X.yzw, spin, radius,
+            radiusSquared, discriminant)) return false;
+    residual = radius - surfaceRadius;
+    return isfinite(residual);
+}
+
+static inline bool kerr_ks_certified_event_direct_orientation_v1(
+    uint eventKind,
+    float left,
+    float right) {
+    if (eventKind == KerrKSCertEventHorizonV1) {
+        return left > 0.0 && right < 0.0;
+    }
+    if (eventKind == KerrKSCertEventEscapeV1) {
+        return left < 0.0 && right > 0.0;
+    }
+    return eventKind == KerrKSCertEventDiskV1 &&
+           ((left < 0.0 && right > 0.0) ||
+            (left > 0.0 && right < 0.0));
+}
+
+static inline KerrKSCertBracketV1
+ks_primary_probe_general_bracket_v1(
+    KSPrimaryEventCertificateV1 certificate) {
+    KerrKSCertBracketV1 bracket =
+        kerr_ks_cert_empty_bracket_v1();
+    if (certificate.valid != 0u &&
+        certificate.loNumerator < certificate.hiNumerator &&
+        certificate.depth <= 23u) {
+        bracket.loNumerator = certificate.loNumerator;
+        bracket.hiNumerator = certificate.hiNumerator;
+        bracket.depth = certificate.depth;
+        bracket.valid = 1u;
+    }
+    return bracket;
+}
+
+// Preserve the established 368-byte research-probe ABI while executing the
+// exact lightweight certificate used by the default-off renderer candidate.
+// The general depth-42/48 certificate remains available to non-production
+// probe rows only; it is not pulled into the normal render translation unit.
+static inline bool ks_primary_probe_certify_radial_events_v1(
+    float3 position0,
+    float3 position1,
+    float3 derivative0,
+    float3 derivative1,
+    float spin,
+    float horizonRadius,
+    float escapeRadius,
+    thread KerrKSCertThinResultV1& out,
+    thread KSPrimaryEventCertificateV1& productionCertificate,
+    thread uint& certificatePath) {
+    kerr_ks_cert_thin_result_init_v1(out);
+    constexpr uint productionTargetDepth = 20u;
+    if (!ks_primary_certify_events_v1(
+            position0, position1, derivative0, derivative1,
+            spin, horizonRadius, escapeRadius,
+            productionTargetDepth, productionCertificate,
+            certificatePath)) {
+        return false;
+    }
+
+    out.status = productionCertificate.status;
+    out.eventKind = productionCertificate.eventKind;
+    out.visited = 1u;
+    out.maximumDepth =
+        certificatePath == KSPrimaryEventCertificatePathMonotoneV1
+        ? productionTargetDepth : 0u;
+    out.uncertainNodes =
+        productionCertificate.status == KSPrimaryEventCertAmbiguousV1
+        ? 1u : 0u;
+    out.reasonMask =
+        certificatePath == KSPrimaryEventCertificatePathFastRootFreeV1
+        ? (1u << 28)
+        : certificatePath == KSPrimaryEventCertificatePathMonotoneV1
+            ? (1u << 29) : 0u;
+    if (productionCertificate.status == KSPrimaryEventCertAmbiguousV1) {
+        // Existing probe contract: bit 7 denotes an unresolved monotonicity
+        // or interval-sign proof. It does not turn ambiguity into a miss.
+        out.reasonMask |= 1u << 7;
+    }
+    if (productionCertificate.status == KSPrimaryEventCertEventV1 &&
+        productionCertificate.valid != 0u) {
+        KerrKSCertBracketV1 bracket =
+            ks_primary_probe_general_bracket_v1(
+                productionCertificate
+            );
+        if (bracket.valid == 0u) return false;
+        out.selected = bracket;
+        if (productionCertificate.eventKind ==
+            KSPrimaryEventKindHorizonV1) {
+            out.horizon = bracket;
+            out.candidateMask = 1u;
+        } else if (productionCertificate.eventKind ==
+                   KSPrimaryEventKindEscapeV1) {
+            out.escape = bracket;
+            out.candidateMask = 2u;
+        } else {
+            return false;
+        }
+    }
+
+    uint horizonStatus = 0u;
+    uint escapeStatus = 0u;
+    uint horizonReason = 0u;
+    uint escapeReason = 0u;
+    KSPrimaryHermiteComponentV1 x;
+    KSPrimaryHermiteComponentV1 y;
+    KSPrimaryHermiteComponentV1 z;
+    if (ks_primary_hermite_component_v1(
+            position0.x, position1.x,
+            derivative0.x, derivative1.x, x) &&
+        ks_primary_hermite_component_v1(
+            position0.y, position1.y,
+            derivative0.y, derivative1.y, y) &&
+        ks_primary_hermite_component_v1(
+            position0.z, position1.z,
+            derivative0.z, derivative1.z, z)) {
+        KSPrimarySurfaceCertificateV1 horizon;
+        KSPrimarySurfaceCertificateV1 escape;
+        if (ks_primary_certify_one_surface_v1(
+                x, y, z, spin, horizonRadius,
+                KSPrimaryEventKindHorizonV1,
+                productionTargetDepth, horizon)) {
+            horizonStatus = horizon.status;
+            horizonReason = horizon.depth;
+        }
+        if (ks_primary_certify_one_surface_v1(
+                x, y, z, spin, escapeRadius,
+                KSPrimaryEventKindEscapeV1,
+                productionTargetDepth, escape)) {
+            escapeStatus = escape.status;
+            escapeReason = escape.depth;
+        }
+    }
+    out.terminalDebug = float4(
+        float(certificatePath),
+        float(productionCertificate.status),
+        float(100u * horizonStatus + horizonReason),
+        float(100u * escapeStatus + escapeReason)
+    );
+    return true;
+}
+
+kernel void kerrKSCertifiedThinEventProbeV1(
+    device const KerrKSCertifiedEventInputV1* inputs [[buffer(0)]],
+    device KerrKSCertifiedEventOutputV1* outputs [[buffer(1)]],
+    constant uint& rowCount [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= rowCount) return;
+    KerrKSCertifiedEventInputV1 input = inputs[gid];
+    KerrKSCertifiedEventOutputV1 value =
+        kerr_ks_certified_event_output_zero_v1(gid);
+    uint flags = input.header.w;
+    bool explicitHermite =
+        (flags & KerrKSCertifiedEventInputFlagExplicitHermiteV1) != 0u;
+    bool directCommit =
+        (flags & KerrKSCertifiedEventInputFlagDirectCommitV1) != 0u;
+    bool productionRadial =
+        (flags &
+         KerrKSCertifiedEventInputFlagProductionRadialV1) != 0u;
+    uint gateProbeMask =
+        flags & KerrKSCertifiedEventInputGateProbeMaskV1;
+    bool gateProbe =
+        gateProbeMask ==
+            KerrKSCertifiedEventInputFlagFractionErrorProbeV1 ||
+        gateProbeMask ==
+            KerrKSCertifiedEventInputFlagFractionHProbeV1 ||
+        gateProbeMask ==
+            KerrKSCertifiedEventInputFlagKillingProbeV1;
+    uint enabledMask =
+        ((flags & KerrKSCertifiedEventInputFlagHorizonV1) != 0u ? 1u : 0u) |
+        ((flags & KerrKSCertifiedEventInputFlagEscapeV1) != 0u ? 2u : 0u) |
+        ((flags & KerrKSCertifiedEventInputFlagDiskV1) != 0u ? 4u : 0u);
+    float spin = input.spacetime.x;
+    float mass = input.spacetime.y;
+    float parentStep = input.adaptive.x;
+    float absoluteToleranceX = input.adaptive.y;
+    float absoluteToleranceP = input.adaptive.z;
+    float relativeTolerance = input.adaptive.w;
+    float normalizedHamiltonianCap = input.tolerances.x;
+    float killingTolerance = input.tolerances.y;
+    float eventResidualTolerance = input.tolerances.z;
+    uint targetDepth = input.budgets.x;
+    uint maximumDepth = input.budgets.y;
+    uint nodeBudget = input.budgets.z;
+    uint directIterations = input.budgets.w;
+
+    bool productionRadialConfigurationValid =
+        !productionRadial ||
+        (enabledMask == 3u &&
+         (!directCommit ||
+          (!explicitHermite &&
+           absoluteToleranceX == absoluteToleranceP &&
+           directIterations == 32u)));
+    bool probeModeValid =
+        (gateProbe && enabledMask == 0u && !productionRadial &&
+         !explicitHermite && !directCommit) ||
+        (gateProbeMask == 0u && enabledMask != 0u &&
+         productionRadialConfigurationValid);
+    bool inputValid =
+        input.header.x == KerrKSCertifiedEventProbeVersionV1 &&
+        input.header.y == KerrKSCertifiedEventProbeInputBytesV1 &&
+        input.header.z == gid &&
+        (flags & KerrKSCertifiedEventInputFlagValidV1) != 0u &&
+        (flags & ~KerrKSCertifiedEventInputKnownFlagsV1) == 0u &&
+        probeModeValid &&
+        !(explicitHermite && directCommit) &&
+        all(isfinite(input.X0)) && all(isfinite(input.P0)) &&
+        all(isfinite(input.X1)) && all(isfinite(input.dX0)) &&
+        all(isfinite(input.dX1)) && all(isfinite(input.spacetime)) &&
+        all(isfinite(input.disk)) && all(isfinite(input.adaptive)) &&
+        all(isfinite(input.tolerances)) &&
+        all(isfinite(input.reserved)) &&
+        all(input.reserved == float4(0.0)) &&
+        mass > 0.0 && abs(spin) <= mass &&
+        parentStep > 0.0 && absoluteToleranceX > 0.0 &&
+        absoluteToleranceP > 0.0 && relativeTolerance > 0.0 &&
+        normalizedHamiltonianCap > 0.0 && killingTolerance > 0.0 &&
+        eventResidualTolerance > 0.0 &&
+        targetDepth > 0u && targetDepth <= maximumDepth &&
+        maximumDepth <= KerrKSCertMaximumDepthV1 &&
+        nodeBudget > 0u && nodeBudget <= 65536u &&
+        directIterations > 0u && directIterations <= 48u;
+    if (!inputValid) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 0;
+
+    KerrKSCartState parentStart =
+        kerr_ks_cart_state(input.X0, input.P0);
+    if (gateProbe) {
+        float probeInitialH = 0.0;
+        float probeInitialPT = 0.0;
+        float probeInitialPPhi = 0.0;
+        bool invariantValid = kerr_ks_cartesian_invariants_v2(
+            parentStart, spin, mass, probeInitialH,
+            probeInitialPT, probeInitialPPhi
+        );
+        KerrKSCartState probeState;
+        float probeError = 0.0;
+        float probeH = 0.0;
+        float probePTDrift = 0.0;
+        float probePPhiDrift = 0.0;
+        bool targetAccepted = false;
+        bool shadowAccepted = false;
+        uint intendedReason = 0u;
+        if (invariantValid &&
+            gateProbeMask ==
+                KerrKSCertifiedEventInputFlagFractionErrorProbeV1) {
+            intendedReason = 1u << 16;
+            targetAccepted =
+                kerr_ks_cartesian_direct_fractional_dp5_v2(
+                    parentStart, parentStep, 1.0, spin, mass,
+                    absoluteToleranceX, absoluteToleranceP,
+                    relativeTolerance, normalizedHamiltonianCap,
+                    killingTolerance, probeInitialPT, probeInitialPPhi,
+                    probeState, probeError, probeH,
+                    probePTDrift, probePPhiDrift
+                );
+            shadowAccepted =
+                kerr_ks_cartesian_direct_fractional_dp5_v2(
+                    parentStart, parentStep, 1.0, spin, mass,
+                    max(absoluteToleranceX, 2.0e-6),
+                    max(absoluteToleranceP, 2.0e-6),
+                    max(relativeTolerance, 2.0e-5),
+                    normalizedHamiltonianCap, killingTolerance,
+                    probeInitialPT, probeInitialPPhi,
+                    probeState, probeError, probeH,
+                    probePTDrift, probePPhiDrift
+                );
+        } else if (invariantValid &&
+                   gateProbeMask ==
+                       KerrKSCertifiedEventInputFlagFractionHProbeV1) {
+            intendedReason = 1u << 17;
+            targetAccepted =
+                kerr_ks_cartesian_direct_fractional_dp5_v2(
+                    parentStart, parentStep, 0.0, spin, mass,
+                    absoluteToleranceX, absoluteToleranceP,
+                    relativeTolerance, normalizedHamiltonianCap,
+                    killingTolerance, probeInitialPT, probeInitialPPhi,
+                    probeState, probeError, probeH,
+                    probePTDrift, probePPhiDrift
+                );
+            shadowAccepted =
+                kerr_ks_cartesian_direct_fractional_dp5_v2(
+                    parentStart, parentStep, 0.0, spin, mass,
+                    absoluteToleranceX, absoluteToleranceP,
+                    relativeTolerance,
+                    max(normalizedHamiltonianCap, 1.0),
+                    killingTolerance, probeInitialPT, probeInitialPPhi,
+                    probeState, probeError, probeH,
+                    probePTDrift, probePPhiDrift
+                );
+        } else if (invariantValid &&
+                   gateProbeMask ==
+                       KerrKSCertifiedEventInputFlagKillingProbeV1) {
+            intendedReason = 1u << 18;
+            targetAccepted =
+                kerr_ks_cartesian_direct_fractional_dp5_v2(
+                    parentStart, parentStep, 0.0, spin, mass,
+                    absoluteToleranceX, absoluteToleranceP,
+                    relativeTolerance, normalizedHamiltonianCap,
+                    killingTolerance,
+                    probeInitialPT + input.X1.x, probeInitialPPhi,
+                    probeState, probeError, probeH,
+                    probePTDrift, probePPhiDrift
+                );
+            shadowAccepted =
+                kerr_ks_cartesian_direct_fractional_dp5_v2(
+                    parentStart, parentStep, 0.0, spin, mass,
+                    absoluteToleranceX, absoluteToleranceP,
+                    relativeTolerance, normalizedHamiltonianCap,
+                    killingTolerance, probeInitialPT, probeInitialPPhi,
+                    probeState, probeError, probeH,
+                    probePTDrift, probePPhiDrift
+                );
+        }
+        bool intendedRejected =
+            invariantValid && !targetAccepted && shadowAccepted;
+        value.resultInfo.x = intendedRejected
+            ? KerrKSCertStatusInvalidV1
+            : (targetAccepted && shadowAccepted
+                ? KerrKSCertStatusNoneV1
+                : KerrKSCertStatusAmbiguousV1);
+        value.resultInfo.w = intendedRejected
+            ? intendedReason
+            : (shadowAccepted ? (1u << 24) : (1u << 25));
+        value.initial = float4(
+            probeInitialH, probeInitialPT, probeInitialPPhi, parentStep
+        );
+        if (all(isfinite(value.initial))) value.header.w |= 1u << 6;
+        value.header.w |= 1u << 7;
+        outputs[gid] = value;
+        return;
+    }
+    KerrKSCartState parentEnd = parentStart;
+    float3 position0 = input.X0.yzw;
+    float3 position1 = input.X1.yzw;
+    float3 derivative0 = input.dX0.yzw;
+    float3 derivative1 = input.dX1.yzw;
+    float parentError = 0.0;
+    float initialH = 0.0;
+    float initialPT = 0.0;
+    float initialPPhi = 0.0;
+    float parentH = 0.0;
+    float parentPT = 0.0;
+    float parentPPhi = 0.0;
+    float parentPTDrift = 0.0;
+    float parentPPhiDrift = 0.0;
+    bool directEndpointEvidence = false;
+    bool freshDirectCommitEvidence = false;
+
+    if (explicitHermite) {
+        if (!all(input.P0 == float4(0.0))) {
+            outputs[gid] = value;
+            return;
+        }
+        value.header.w |= 1u << 1;
+    } else {
+        KerrKSCartDP5Trial trial;
+        if (!kerr_ks_cartesian_dp5_trial(
+                parentStart, parentStep, spin, mass,
+                absoluteToleranceX, absoluteToleranceP,
+                relativeTolerance, trial)) {
+            outputs[gid] = value;
+            return;
+        }
+#if !defined(BH_KS_CERT_EVENT_MUTATE_PARENT_ERROR_BYPASS) || \
+    !(BH_KS_CERT_EVENT_MUTATE_PARENT_ERROR_BYPASS)
+        if (trial.errorNorm > 1.0) {
+            value.resultInfo.w |= 1u << 20;
+            outputs[gid] = value;
+            return;
+        }
+#endif
+        parentError = trial.errorNorm;
+        parentEnd = trial.state5;
+        if (!kerr_ks_cartesian_invariants_v2(
+                parentStart, spin, mass,
+                initialH, initialPT, initialPPhi) ||
+            !kerr_ks_cartesian_invariants_v2(
+                parentEnd, spin, mass,
+                parentH, parentPT, parentPPhi)) {
+            outputs[gid] = value;
+            return;
+        }
+#if !defined(BH_KS_CERT_EVENT_MUTATE_PARENT_H_BYPASS) || \
+    !(BH_KS_CERT_EVENT_MUTATE_PARENT_H_BYPASS)
+        if (initialH > normalizedHamiltonianCap ||
+            parentH > normalizedHamiltonianCap) {
+            value.resultInfo.w |= 1u << 21;
+            outputs[gid] = value;
+            return;
+        }
+#endif
+        float momentumScale = max(max(abs(initialPT), abs(initialPPhi)),
+                                  length(parentStart.P));
+        float driftCap =
+            killingTolerance * max(momentumScale, FLT_MIN);
+        parentPTDrift = abs(parentPT - initialPT);
+        parentPPhiDrift = abs(parentPPhi - initialPPhi);
+        if (parentPTDrift > driftCap || parentPPhiDrift > driftCap) {
+            outputs[gid] = value;
+            return;
+        }
+        if (directCommit) {
+            KerrKSCartState endpoint0State;
+            KerrKSCartState endpoint1State;
+            float endpoint0Error = 0.0;
+            float endpoint1Error = 0.0;
+            float endpoint0H = 0.0;
+            float endpoint1H = 0.0;
+            float endpoint0PTDrift = 0.0;
+            float endpoint1PTDrift = 0.0;
+            float endpoint0PPhiDrift = 0.0;
+            float endpoint1PPhiDrift = 0.0;
+            if (!kerr_ks_cartesian_direct_fractional_dp5_v2(
+                    parentStart, parentStep, 0.0, spin, mass,
+                    absoluteToleranceX, absoluteToleranceP,
+                    relativeTolerance, normalizedHamiltonianCap,
+                    killingTolerance, initialPT, initialPPhi,
+                    endpoint0State, endpoint0Error, endpoint0H,
+                    endpoint0PTDrift, endpoint0PPhiDrift) ||
+                !kerr_ks_cartesian_direct_fractional_dp5_v2(
+                    parentStart, parentStep, 1.0, spin, mass,
+                    absoluteToleranceX, absoluteToleranceP,
+                    relativeTolerance, normalizedHamiltonianCap,
+                    killingTolerance, initialPT, initialPPhi,
+                    endpoint1State, endpoint1Error, endpoint1H,
+                    endpoint1PTDrift, endpoint1PPhiDrift)) {
+                outputs[gid] = value;
+                return;
+            }
+            bool endpoint0Bitwise =
+                all(as_type<uint4>(endpoint0State.X) ==
+                    as_type<uint4>(parentStart.X)) &&
+                all(as_type<uint4>(endpoint0State.P) ==
+                    as_type<uint4>(parentStart.P)) &&
+                as_type<uint>(endpoint0Error) == as_type<uint>(0.0);
+            bool endpoint1Bitwise =
+                all(as_type<uint4>(endpoint1State.X) ==
+                    as_type<uint4>(trial.state5.X)) &&
+                all(as_type<uint4>(endpoint1State.P) ==
+                    as_type<uint4>(trial.state5.P)) &&
+                as_type<uint>(endpoint1Error) ==
+                    as_type<uint>(trial.errorNorm);
+            bool endpointInvariantCaps =
+                endpoint0H <= normalizedHamiltonianCap &&
+                endpoint1H <= normalizedHamiltonianCap &&
+                endpoint0PTDrift <= driftCap &&
+                endpoint1PTDrift <= driftCap &&
+                endpoint0PPhiDrift <= driftCap &&
+                endpoint1PPhiDrift <= driftCap;
+            if (!endpoint0Bitwise || !endpoint1Bitwise ||
+                !endpointInvariantCaps) {
+                outputs[gid] = value;
+                return;
+            }
+            directEndpointEvidence = true;
+        }
+        KerrKSCartRHS rhs0;
+        KerrKSCartRHS rhs1;
+        if (!kerr_ks_cartesian_dp5_stage_rhs(
+                parentStart, spin, mass, rhs0) ||
+            !kerr_ks_cartesian_dp5_stage_rhs(
+                parentEnd, spin, mass, rhs1)) {
+            outputs[gid] = value;
+            return;
+        }
+        position0 = parentStart.X.yzw;
+        position1 = parentEnd.X.yzw;
+        derivative0 = parentStep * rhs0.dX.yzw;
+        derivative1 = parentStep * rhs1.dX.yzw;
+        value.header.w |= 1u << 1;
+    }
+
+    KerrKSCertThinResultV1 certificate;
+    KSPrimaryEventCertificateV1 productionCertificate;
+    bool certificateCallValid = false;
+    if (productionRadial) {
+        uint productionCertificatePath =
+            KSPrimaryEventCertificatePathNoneV1;
+        certificateCallValid =
+            ks_primary_probe_certify_radial_events_v1(
+                position0, position1, derivative0, derivative1,
+                spin, input.spacetime.z, input.spacetime.w,
+                certificate, productionCertificate,
+                productionCertificatePath
+            );
+    } else {
+        certificateCallValid =
+            kerr_ks_cartesian_certify_thin_events_v1(
+                position0, position1, derivative0, derivative1,
+                spin, input.spacetime.z, input.spacetime.w,
+                input.disk.x, input.disk.y, enabledMask,
+                targetDepth, maximumDepth, nodeBudget,
+                directIterations, certificate
+            );
+    }
+    if (!certificateCallValid) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 2;
+    value.resultInfo = uint4(
+        certificate.status, certificate.eventKind,
+        certificate.candidateMask, certificate.reasonMask
+    );
+    value.proofCounts = uint4(
+        certificate.visited, certificate.maximumDepth,
+        certificate.uncertainNodes, certificate.diskRootCount
+    );
+    value.depths = uint4(
+        certificate.horizon.depth, certificate.escape.depth,
+        certificate.selected.depth, 0u
+    );
+    value.horizonNumerators =
+        kerr_ks_certified_event_pack_bracket_v1(certificate.horizon);
+    value.escapeNumerators =
+        kerr_ks_certified_event_pack_bracket_v1(certificate.escape);
+    value.selectedNumerators =
+        kerr_ks_certified_event_pack_bracket_v1(certificate.selected);
+    value.disk0Numerators =
+        kerr_ks_certified_event_pack_bracket_v1(certificate.disk[0]);
+    value.disk1Numerators =
+        kerr_ks_certified_event_pack_bracket_v1(certificate.disk[1]);
+    value.disk2Numerators =
+        kerr_ks_certified_event_pack_bracket_v1(certificate.disk[2]);
+    value.horizonBracket =
+        kerr_ks_certified_event_float_bracket_v1(certificate.horizon);
+    value.escapeBracket =
+        kerr_ks_certified_event_float_bracket_v1(certificate.escape);
+    value.selectedBracket =
+        kerr_ks_certified_event_float_bracket_v1(certificate.selected);
+    value.disk0Bracket =
+        kerr_ks_certified_event_float_bracket_v1(certificate.disk[0]);
+    value.disk1Bracket =
+        kerr_ks_certified_event_float_bracket_v1(certificate.disk[1]);
+    value.disk2Bracket =
+        kerr_ks_certified_event_float_bracket_v1(certificate.disk[2]);
+    value.errors.x = parentError;
+    value.errors.z = max(initialH, parentH);
+    value.killing.x = parentPTDrift;
+    value.killing.y = parentPPhiDrift;
+    value.killing.z = certificate.selected.valid != 0u
+        ? exp2(-float(certificate.selected.depth)) : 0.0;
+    value.initial = float4(initialH, initialPT, initialPPhi, parentStep);
+    value.reserved = certificate.terminalDebug;
+    if (certificate.status == KerrKSCertStatusNoneV1 ||
+        certificate.status == KerrKSCertStatusEventV1) {
+        value.header.w |= 1u << 3;
+    }
+    if (certificate.status == KerrKSCertStatusEventV1) {
+        value.header.w |= 1u << 4;
+    }
+
+    if (certificate.status == KerrKSCertStatusEventV1 && directCommit) {
+        if (productionRadial) {
+            float initialKillingTensor = 0.0;
+            float killingTensorScale = 0.0;
+            float momentumScale = max(
+                max(length(parentStart.P), abs(initialPPhi)), FLT_MIN
+            );
+            KerrKSCartEventCandidate candidate;
+            bool productionCommitValid =
+                kerr_ks_cartesian_killing_tensor_k_v1(
+                    parentStart, spin, mass,
+                    initialKillingTensor, killingTensorScale
+                ) &&
+                ks_primary_candidate_direct_certified_event_v1(
+                    parentStart, parentStep, spin, mass,
+                    productionCertificate,
+                    input.spacetime.z, input.spacetime.w,
+                    eventResidualTolerance, absoluteToleranceX,
+                    relativeTolerance, normalizedHamiltonianCap,
+                    initialPT, initialPPhi, momentumScale,
+                    normalizedHamiltonianCap,
+                    initialKillingTensor, killingTensorScale,
+                    normalizedHamiltonianCap, candidate
+                );
+            if (!productionCommitValid || candidate.found == 0u) {
+                value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+                value.resultInfo.w |= 1u << 26;
+                outputs[gid] = value;
+                return;
+            }
+            float fractionLo = 0.0;
+            float fractionHi = 0.0;
+            uint collapsed = 0u;
+            if (!kerr_ks_cert_dyadic_float_enclosure_v1(
+                    certificate.selected, fractionLo, fractionHi,
+                    collapsed)) {
+                value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+                value.resultInfo.w |= 1u << 7;
+                outputs[gid] = value;
+                return;
+            }
+            value.depths.w = collapsed;
+            value.floatEnclosure = float4(
+                fractionLo, fractionHi,
+                candidate.bracketRight - candidate.bracketLeft,
+                candidate.fraction
+            );
+            value.eventX = candidate.state.X;
+            value.eventP = candidate.state.P;
+            value.errors = float4(
+                parentError, candidate.maxTrialError,
+                max(max(initialH, parentH),
+                    candidate.maxNormalizedHamiltonian),
+                candidate.residual
+            );
+            value.killing = float4(
+                max(parentPTDrift / momentumScale,
+                    candidate.maxNormalizedPTDrift),
+                max(parentPPhiDrift / momentumScale,
+                    candidate.maxNormalizedPPhiDrift),
+                exp2(-float(certificate.selected.depth)),
+                float(candidate.evaluations)
+            );
+            // Probe-only production-helper evidence. The production
+            // CollisionInfo64 ABI remains unchanged.
+            value.reserved.x =
+                candidate.maxNormalizedKillingTensorDrift;
+            directEndpointEvidence = true;
+            freshDirectCommitEvidence = true;
+            value.header.w |= 1u << 5;
+        } else {
+        float fractionLo = 0.0;
+        float fractionHi = 0.0;
+        uint collapsed = 0u;
+        if (!kerr_ks_cert_dyadic_float_enclosure_v1(
+                certificate.selected, fractionLo, fractionHi,
+                collapsed)) {
+            value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+            value.resultInfo.w |= 1u << 7;
+            outputs[gid] = value;
+            return;
+        }
+        value.depths.w = collapsed;
+        float lower = fractionLo;
+        float upper = fractionHi;
+        KerrKSCartState lowerState;
+        KerrKSCartState upperState;
+        float lowerError = 0.0;
+        float upperError = 0.0;
+        float lowerH = 0.0;
+        float upperH = 0.0;
+        float lowerPTDrift = 0.0;
+        float upperPTDrift = 0.0;
+        float lowerPPhiDrift = 0.0;
+        float upperPPhiDrift = 0.0;
+        if (!kerr_ks_cartesian_direct_fractional_dp5_v2(
+                parentStart, parentStep, lower, spin, mass,
+                absoluteToleranceX, absoluteToleranceP, relativeTolerance,
+                normalizedHamiltonianCap, killingTolerance,
+                initialPT, initialPPhi, lowerState, lowerError, lowerH,
+                lowerPTDrift, lowerPPhiDrift) ||
+            !kerr_ks_cartesian_direct_fractional_dp5_v2(
+                parentStart, parentStep, upper, spin, mass,
+                absoluteToleranceX, absoluteToleranceP, relativeTolerance,
+                normalizedHamiltonianCap, killingTolerance,
+                initialPT, initialPPhi, upperState, upperError, upperH,
+                upperPTDrift, upperPPhiDrift)) {
+            value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+            value.resultInfo.w |= 1u << 8;
+            outputs[gid] = value;
+            return;
+        }
+        uint eventKind = certificate.eventKind;
+        float surfaceRadius = eventKind == KerrKSCertEventHorizonV1
+            ? input.spacetime.z : input.spacetime.w;
+        float lowerResidual = 0.0;
+        float upperResidual = 0.0;
+        if (!kerr_ks_certified_event_residual_v1(
+                lowerState, eventKind, spin,
+                surfaceRadius, lowerResidual) ||
+            !kerr_ks_certified_event_residual_v1(
+                upperState, eventKind, spin,
+                surfaceRadius, upperResidual) ||
+            !kerr_ks_certified_event_direct_orientation_v1(
+                eventKind, lowerResidual, upperResidual)) {
+            value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+            value.resultInfo.w |= 1u << 9;
+            outputs[gid] = value;
+            return;
+        }
+        uint evaluations = 2u;
+        float maxFractionalError = max(lowerError, upperError);
+        float maxFractionalH = max(lowerH, upperH);
+        float maxPTDrift = max(lowerPTDrift, upperPTDrift);
+        float maxPPhiDrift = max(lowerPPhiDrift, upperPPhiDrift);
+        for (uint iteration = 0u; iteration < directIterations; ++iteration) {
+            float middle = 0.5 * (lower + upper);
+            if (!(middle > lower && middle < upper)) break;
+            KerrKSCartState middleState;
+            float middleError = 0.0;
+            float middleH = 0.0;
+            float middlePTDrift = 0.0;
+            float middlePPhiDrift = 0.0;
+            if (!kerr_ks_cartesian_direct_fractional_dp5_v2(
+                    parentStart, parentStep, middle, spin, mass,
+                    absoluteToleranceX, absoluteToleranceP,
+                    relativeTolerance, normalizedHamiltonianCap,
+                    killingTolerance, initialPT, initialPPhi,
+                    middleState, middleError, middleH,
+                    middlePTDrift, middlePPhiDrift)) {
+                value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+                value.resultInfo.w |= 1u << 10;
+                outputs[gid] = value;
+                return;
+            }
+            evaluations += 1u;
+            maxFractionalError = max(maxFractionalError, middleError);
+            maxFractionalH = max(maxFractionalH, middleH);
+            maxPTDrift = max(maxPTDrift, middlePTDrift);
+            maxPPhiDrift = max(maxPPhiDrift, middlePPhiDrift);
+            float middleResidual = 0.0;
+            if (!kerr_ks_certified_event_residual_v1(
+                    middleState, eventKind, spin,
+                    surfaceRadius, middleResidual)) {
+                value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+                value.resultInfo.w |= 1u << 11;
+                outputs[gid] = value;
+                return;
+            }
+            bool leftOwns = eventKind == KerrKSCertEventHorizonV1
+                ? (lowerResidual > 0.0 && middleResidual < 0.0)
+                : eventKind == KerrKSCertEventEscapeV1
+                    ? (lowerResidual < 0.0 && middleResidual > 0.0)
+                    : ((lowerResidual < 0.0 && middleResidual > 0.0) ||
+                       (lowerResidual > 0.0 && middleResidual < 0.0));
+            if (leftOwns) {
+                upper = middle;
+                upperState = middleState;
+                upperResidual = middleResidual;
+                upperError = middleError;
+                upperH = middleH;
+                upperPTDrift = middlePTDrift;
+                upperPPhiDrift = middlePPhiDrift;
+            } else {
+                lower = middle;
+                lowerState = middleState;
+                lowerResidual = middleResidual;
+                lowerError = middleError;
+                lowerH = middleH;
+                lowerPTDrift = middlePTDrift;
+                lowerPPhiDrift = middlePPhiDrift;
+            }
+        }
+        bool selectedLower =
+            abs(lowerResidual) <= abs(upperResidual);
+        KerrKSCartState selectedState =
+            selectedLower ? lowerState : upperState;
+        float selectedFraction = selectedLower ? lower : upper;
+        float selectedResidual =
+            selectedLower ? lowerResidual : upperResidual;
+        float selectedDirectError =
+            selectedLower ? lowerError : upperError;
+#if defined(BH_KS_CERT_EVENT_MUTATE_INTERPOLATED_COMMIT) && \
+    (BH_KS_CERT_EVENT_MUTATE_INTERPOLATED_COMMIT)
+        selectedState.X = mix(parentStart.X, parentEnd.X, selectedFraction);
+        selectedState.P = mix(parentStart.P, parentEnd.P, selectedFraction);
+        if (!kerr_ks_certified_event_residual_v1(
+                selectedState, eventKind, spin,
+                surfaceRadius, selectedResidual)) {
+            value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+            outputs[gid] = value;
+            return;
+        }
+#endif
+        KerrKSCartState recomputedDirectState;
+        float recomputedDirectError = 0.0;
+        float recomputedDirectH = 0.0;
+        float recomputedDirectPTDrift = 0.0;
+        float recomputedDirectPPhiDrift = 0.0;
+        if (!kerr_ks_cartesian_direct_fractional_dp5_v2(
+                parentStart, parentStep, selectedFraction, spin, mass,
+                absoluteToleranceX, absoluteToleranceP,
+                relativeTolerance, normalizedHamiltonianCap,
+                killingTolerance, initialPT, initialPPhi,
+                recomputedDirectState, recomputedDirectError,
+                recomputedDirectH, recomputedDirectPTDrift,
+                recomputedDirectPPhiDrift)) {
+            value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+            value.resultInfo.w |= 1u << 14;
+            outputs[gid] = value;
+            return;
+        }
+        evaluations += 1u;
+        maxFractionalError = max(
+            maxFractionalError, recomputedDirectError
+        );
+        maxFractionalH = max(maxFractionalH, recomputedDirectH);
+        maxPTDrift = max(maxPTDrift, recomputedDirectPTDrift);
+        maxPPhiDrift = max(
+            maxPPhiDrift, recomputedDirectPPhiDrift
+        );
+        freshDirectCommitEvidence =
+            all(as_type<uint4>(selectedState.X) ==
+                as_type<uint4>(recomputedDirectState.X)) &&
+            all(as_type<uint4>(selectedState.P) ==
+                as_type<uint4>(recomputedDirectState.P)) &&
+            as_type<uint>(selectedDirectError) ==
+                as_type<uint>(recomputedDirectError);
+#if !defined(BH_KS_CERT_EVENT_MUTATE_RESIDUAL_BYPASS) || \
+    !(BH_KS_CERT_EVENT_MUTATE_RESIDUAL_BYPASS)
+        if (abs(selectedResidual) > eventResidualTolerance) {
+            value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+            value.resultInfo.w |= 1u << 12;
+            outputs[gid] = value;
+            return;
+        }
+#endif
+        if (eventKind == KerrKSCertEventDiskV1) {
+            float eventRadius = 0.0;
+            float radiusSquared = 0.0;
+            float discriminant = 0.0;
+            if (!kerr_ks_cartesian_radius(
+                    selectedState.X.yzw, spin, eventRadius,
+                    radiusSquared, discriminant) ||
+                !(eventRadius > input.disk.x &&
+                  eventRadius < input.disk.y)) {
+                value.resultInfo.x = KerrKSCertStatusAmbiguousV1;
+                value.resultInfo.w |= 1u << 13;
+                outputs[gid] = value;
+                return;
+            }
+        }
+        float floatUlpSpan = upper - lower;
+        value.floatEnclosure =
+            float4(fractionLo, fractionHi, floatUlpSpan, selectedFraction);
+        value.eventX = selectedState.X;
+        value.eventP = selectedState.P;
+        value.errors = float4(
+            parentError, maxFractionalError,
+            max(max(initialH, parentH), maxFractionalH),
+            selectedResidual
+        );
+        value.killing = float4(
+            max(parentPTDrift, maxPTDrift),
+            max(parentPPhiDrift, maxPPhiDrift),
+            exp2(-float(certificate.selected.depth)),
+            float(evaluations)
+        );
+        value.header.w |= 1u << 5;
+        }
+    } else if (!directCommit) {
+        value.header.w |= 1u << 5;
+    }
+
+    bool outputFinite =
+        all(isfinite(value.horizonBracket)) &&
+        all(isfinite(value.escapeBracket)) &&
+        all(isfinite(value.selectedBracket)) &&
+        all(isfinite(value.disk0Bracket)) &&
+        all(isfinite(value.disk1Bracket)) &&
+        all(isfinite(value.disk2Bracket)) &&
+        all(isfinite(value.floatEnclosure)) &&
+        all(isfinite(value.eventX)) && all(isfinite(value.eventP)) &&
+        all(isfinite(value.errors)) && all(isfinite(value.killing)) &&
+        all(isfinite(value.initial)) && all(isfinite(value.reserved));
+    if (outputFinite) value.header.w |= 1u << 6;
+    // This bit is evidence that the validation-only ABI remained isolated.
+    value.header.w |= 1u << 7;
+    if (directEndpointEvidence) value.header.w |= 1u << 8;
+    if (freshDirectCommitEvidence) value.header.w |= 1u << 9;
+    outputs[gid] = value;
+}
+#endif

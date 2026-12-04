@@ -10,6 +10,8 @@ uses this chart and is not a production-cutover attestation.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import hashlib
 import json
@@ -646,7 +648,7 @@ def main() -> None:
 
     source_before = source_aggregate()
     gr_source = GR_MATH.read_text(encoding="utf-8")
-    volume_source = VOLUME_RT.read_text(encoding="utf-8")
+    volume_source = read_source(VOLUME_RT)
     probe_sources = gr_source + "\n" + volume_source
     source_contract = {
         "primitiveLocatedInGRMath": all(

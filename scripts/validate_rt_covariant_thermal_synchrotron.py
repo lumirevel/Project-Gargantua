@@ -28,6 +28,8 @@ No production-render or absolute-flux claim is made here.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import datetime as dt
 import hashlib
@@ -3040,7 +3042,7 @@ def audit_production_nu_emit_binding(volume_source: str) -> dict[str, Any]:
 def inspect_metal_surface(requested_kernel: str) -> dict[str, Any]:
     if not INTEGRAL_METAL.is_file() or not VOLUME_RT_METAL.is_file():
         raise ValidationError("Metal translation unit or volume_rt.metal is absent")
-    volume_source = VOLUME_RT_METAL.read_text(encoding="utf-8")
+    volume_source = read_source(VOLUME_RT_METAL)
     grmhd_path = ROOT / "Blackhole/Metal/VolumeTransport/grmhd.metal"
     if not grmhd_path.is_file():
         raise ValidationError("GRMHD volume transport source is absent")
@@ -3202,6 +3204,7 @@ def inspect_metal_surface(requested_kernel: str) -> dict[str, Any]:
         "integralMetalSha256": sha256_file(INTEGRAL_METAL),
         "volumeRTMetalPath": str(VOLUME_RT_METAL.relative_to(ROOT)),
         "volumeRTMetalSha256": sha256_file(VOLUME_RT_METAL),
+        "volumeRTFragmentSha256": trace_fragment_hashes(VOLUME_RT_METAL),
         "grmhdTransportPath": str(grmhd_path.relative_to(ROOT)),
         "grmhdTransportSha256": sha256_file(grmhd_path),
         "kernelBlockSha256": sha256_bytes(kernel_block.encode("utf-8")),

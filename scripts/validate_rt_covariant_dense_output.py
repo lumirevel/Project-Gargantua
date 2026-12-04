@@ -17,6 +17,8 @@ absolute-flux, or image-level validation.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import datetime as dt
 import hashlib
@@ -997,7 +999,7 @@ def main() -> int:
 
     snapshot, snapshot_manifest = snapshot_sources(out_dir)
     snapshot_volume = snapshot / "Metal/volume_rt.metal"
-    source_text = snapshot_volume.read_text(encoding="utf-8")
+    source_text = read_source(snapshot_volume)
     physical = build_physical_fixtures()
     invalid = build_invalid_fixtures(physical[0])
     physical_input, invalid_input, physical_json, invalid_json = (

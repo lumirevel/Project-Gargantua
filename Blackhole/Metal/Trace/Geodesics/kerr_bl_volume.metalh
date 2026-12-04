@@ -1,0 +1,364 @@
+static inline bool trace_kerr_volume_ray(constant Params& P,
+                                         ObserverStateV1 O,
+                                         constant GRMHDPhysicalUnitsV1& U,
+                                         constant GRMHDNativeGridV1& N,
+                                         float3 dir,
+                                         texture3d<float, access::sample> diskVol0Tex,
+                                         texture3d<float, access::sample> diskVol1Tex,
+                                         thread CollisionInfo& info)
+{
+    bool strictCovariant = FC_COVARIANT_GRMHD_RT != 0u;
+    if (strictCovariant && !rt_covariant_grmhd_config_valid_v1(P, U, N)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    float massLen = 0.5 * P.rs;
+    float a = clamp(P.spin, -0.999, 0.999);
+    float escapeRadius = trace_outer_escape_radius_for_observer_m(
+        P, O.eventBL.y * (0.5 * P.rs));
+    float diskInner = disk_inner_radius_m(P);
+    VolumeAccum volumeA;
+    volume_accum_init(volumeA);
+    float3 volumeObsDir = -normalize(dir);
+    KerrState state;
+    KerrRayConstants rayConstants;
+    float horizonGeom = 0.0;
+    if (!kerr_init_backward_hamiltonian(P.camPos, dir, a, P, O, state,
+                                        rayConstants, horizonGeom)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    info.terminalStatus = RayTerminalStatusStepLimit;
+    float carterQ = trace_kerr_carter_q(state, a, rayConstants);
+    if (!isfinite(carterQ)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+
+    float hStep = max(P.h, 1e-6);
+    float hMin = max(min(P.h * 0.00125, 6.25e-6), 1e-8);
+    float hMax = max(P.h * 2.0, hMin);
+    float tol = max(P.kerrTol, 1e-6);
+    int stepMul = max(P.kerrSubsteps, 1);
+    int targetSteps = min(P.maxSteps * stepMul, 40000);
+    int accepted = 0;
+    int rejected = 0;
+    int guard = 0;
+    float affineSpanM = 0.0;
+    float lastAttemptedH = hStep;
+    float lastEmbeddedError = 0.0;
+    float maxScaledNullResidual = trace_kerr_scaled_null_residual(state, a, rayConstants);
+    // RT-COV-1b includes the launch-to-first-accepted-state interval.  The
+    // macro-off legacy path intentionally keeps its historical omission.
+    bool hasPrev = strictCovariant;
+    float3 world0 = strictCovariant
+        ? conv(max(state.r, 0.0) * massLen, state.theta, state.phi)
+        : float3(0.0);
+    float sourceEnclosureRadius = P.rs * length(float2(
+        P.diskVolumeRNormMax, P.diskVolumeZNormMax
+    ));
+    uint firstVolumeFailureReason = RTCovariantSegmentFailureNone;
+    float4 firstVolumeFailureDetails = float4(0.0);
+#if defined(BH_ENABLE_RT_COVARIANT_FAILURE_WITNESS_V1) && (BH_ENABLE_RT_COVARIANT_FAILURE_WITNESS_V1)
+    // Validation-only witness page.  It is compiled out of ordinary products
+    // and never alters stepping, admission, or the radiative accumulator.
+    KerrState firstVolumeFailureState0 = state;
+    KerrState firstVolumeFailureState1 = state;
+    float firstVolumeFailureHGeom = 0.0;
+    bool firstVolumeFailureWitnessValid = false;
+#endif
+
+    int axisRescues = 0;
+    while (accepted < targetSteps && guard < targetSteps * 12) {
+        if (trace_kerr_certified_capture_excision(
+                state, a, rayConstants, carterQ, horizonGeom,
+                BH_KERR_CAPTURE_EXCISION_EPS_MULTIPLE, P)) {
+            info.terminalStatus = RayTerminalStatusHorizonCapture;
+            break;
+        }
+        guard += 1;
+        float distH = max(state.r - horizonGeom, 0.0);
+        float nearH = clamp(distH / 0.8, 0.0, 1.0);
+#if defined(BH_KERR_SOURCE_FREE_HMAX_MUTATE_BASE_ONLY) && (BH_KERR_SOURCE_FREE_HMAX_MUTATE_BASE_ONLY)
+        float certifiedHMax = hMax;
+#else
+        float certifiedHMax = trace_kerr_certified_source_free_hmax(
+            state, a, rayConstants, carterQ, massLen,
+            sourceEnclosureRadius, escapeRadius, hMax, tol
+        );
+#endif
+        float hMaxLocal = max(
+            hMin, certifiedHMax * mix(0.08, 1.0, nearH * nearH)
+        );
+        KerrState trial = state;
+        float hUsed = hStep;
+        float errNorm = 0.0;
+        float nullResidual = 0.0;
+        uint stepResult = trace_kerr_adaptive_step(
+            state, a, rayConstants, hMin, hMaxLocal, tol,
+            hStep, trial, hUsed, errNorm, nullResidual
+        );
+        lastAttemptedH = hUsed;
+        lastEmbeddedError = errNorm;
+        if (trace_kerr_state_finite(trial)) {
+            maxScaledNullResidual = max(
+                maxScaledNullResidual,
+                trace_kerr_scaled_null_residual(trial, a, rayConstants)
+            );
+        }
+        if (stepResult == RayTerminalStatusUnset) {
+            rejected += 1;
+            continue;
+        }
+        if (stepResult == RayTerminalStatusAdaptiveRejectLimit &&
+            trace_kerr_axis_flyby_rescue(state, a, rayConstants, axisRescues)) {
+            rejected += 1;
+            hStep = 16.0 * hMin;
+            continue;
+        }
+        if (stepResult != RayTerminalStatusDiskHit) {
+            if (stepResult == RayTerminalStatusAdaptiveRejectLimit) rejected += 1;
+            if (strictCovariant &&
+                stepResult == RayTerminalStatusInvalidState &&
+                trace_kerr_state_finite(trial)) {
+                float rejectedEndpointNull = trace_kerr_scaled_null_residual(
+                    trial, a, rayConstants
+                );
+                float geodesicNullCap =
+                    trace_kerr_geodesic_scaled_null_cap_v1();
+                if (isfinite(rejectedEndpointNull) &&
+                    rejectedEndpointNull > geodesicNullCap) {
+                    firstVolumeFailureReason =
+                        RTCovariantSegmentFailureEndpointCanonical;
+                    firstVolumeFailureDetails = float4(
+                        1.0, trace_kerr_scaled_null_residual(
+                            state, a, rayConstants),
+                        rejectedEndpointNull, geodesicNullCap
+                    );
+                }
+            }
+            info.terminalStatus = stepResult;
+            break;
+        }
+
+        uint trialHorizonStatus = trace_kerr_horizon_boundary_status(
+            trial, a, rayConstants, carterQ, horizonGeom, P
+        );
+        if (trialHorizonStatus == RayTerminalStatusInvalidState) {
+            if (hUsed > hMin * 1.01) {
+                rejected += 1;
+                hStep = max(hMin, 0.5 * hUsed);
+                info.terminalStatus = RayTerminalStatusStepLimit;
+                continue;
+            }
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            break;
+        }
+
+        // A strict radiative segment may only refine an interpolation defect
+        // when both endpoints satisfy the shared L0 geodesic safety envelope.
+        // The actual RT nodes retain their separate, tighter BL+KS tolerance
+        // inside volume_integrate_kerr_covariant_segment_v1.
+        float endpointNull0 = trace_kerr_scaled_null_residual(
+            state, a, rayConstants
+        );
+        float endpointNull1 = trace_kerr_scaled_null_residual(
+            trial, a, rayConstants
+        );
+        float geodesicEndpointNullCap =
+            trace_kerr_geodesic_scaled_null_cap_v1();
+        if (strictCovariant &&
+            (!isfinite(endpointNull0) || !isfinite(endpointNull1) ||
+             endpointNull0 > geodesicEndpointNullCap ||
+             endpointNull1 > geodesicEndpointNullCap)) {
+            if (hUsed > hMin * 1.01) {
+                rejected += 1;
+                hStep = max(hMin, 0.5 * hUsed);
+                info.terminalStatus = RayTerminalStatusStepLimit;
+                continue;
+            }
+            firstVolumeFailureReason =
+                RTCovariantSegmentFailureEndpointCanonical;
+            firstVolumeFailureDetails = float4(
+                endpointNull1 >= endpointNull0 ? 1.0 : 0.0,
+                endpointNull0, endpointNull1, geodesicEndpointNullCap
+            );
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            break;
+        }
+
+        {
+            KerrState prevState = state;
+            float rawRadiusMeters = max(trial.r, 0.0) * massLen;
+            float3 rawWorldPos = conv(rawRadiusMeters, trial.theta, trial.phi);
+            if (strictCovariant) {
+                // Stage direction/CollisionInfo changes until the complete
+                // source-independent dense preflight and radiative segment
+                // succeed.  DenseCanonical is emitted before VolumeAccum is
+                // touched, so this one failure class is transactionally safe
+                // to retry without copying the large accumulator.
+                float3 candidateObsDir = volumeObsDir;
+                CollisionInfo candidateInfo = info;
+                trace_update_volume_obs_dir(
+                    world0, rawWorldPos, candidateObsDir, candidateInfo
+                );
+                uint volumeFailureReason = RTCovariantSegmentFailureNone;
+                float4 volumeFailureDetails = float4(0.0);
+                if (!volume_integrate_kerr_covariant_segment_v1(
+                        prevState, trial, a, rayConstants, carterQ,
+                        hUsed * massLen, candidateObsDir, P, U, N,
+                        diskVol0Tex, diskVol1Tex, volumeA,
+                        volumeFailureReason, volumeFailureDetails)) {
+                    if (volumeFailureReason ==
+                            RTCovariantSegmentFailureDenseCanonical &&
+                        hUsed > hMin * 1.01) {
+                        rejected += 1;
+                        hStep = max(hMin, 0.5 * hUsed);
+                        info.terminalStatus = RayTerminalStatusStepLimit;
+                        continue;
+                    }
+                    firstVolumeFailureReason = volumeFailureReason;
+                    firstVolumeFailureDetails = volumeFailureDetails;
+#if defined(BH_ENABLE_RT_COVARIANT_FAILURE_WITNESS_V1) && (BH_ENABLE_RT_COVARIANT_FAILURE_WITNESS_V1)
+                    if (volumeFailureReason ==
+                            RTCovariantSegmentFailureDenseCanonical) {
+                        firstVolumeFailureState0 = prevState;
+                        firstVolumeFailureState1 = trial;
+                        firstVolumeFailureHGeom = hUsed;
+                        firstVolumeFailureWitnessValid = true;
+                    }
+#endif
+                    info.terminalStatus = RayTerminalStatusInvalidState;
+                    break;
+                }
+                volumeObsDir = candidateObsDir;
+                info = candidateInfo;
+            }
+
+            state = trial;
+            accepted += 1;
+            affineSpanM += hUsed;
+            maxScaledNullResidual = max(
+                maxScaledNullResidual,
+                trace_kerr_scaled_null_residual(state, a, rayConstants)
+            );
+
+            float thetaMin = 1e-4;
+            // A ray that reaches the axis clamp passes over the pole: its
+            // remaining azimuthal swing (dphi/dlambda ~ L_z / sin^2 theta) is
+            // ~pi inside the clamp cap, so continue on the opposite meridian
+            // instead of mirror-reflecting back along the incoming one.
+            if (state.theta < thetaMin) {
+                state.theta = thetaMin;
+                state.ptheta = abs(state.ptheta);
+                state.phi += M_PI;
+            } else if (state.theta > M_PI - thetaMin) {
+                state.theta = M_PI - thetaMin;
+                state.ptheta = -abs(state.ptheta);
+                state.phi += M_PI;
+            }
+            trace_kerr_project_null_if_drifting(state, a, rayConstants);
+
+            state.phi = fmod(state.phi, 2.0 * M_PI);
+            if (state.phi < 0.0) state.phi += 2.0 * M_PI;
+
+            float radiusMeters = max(state.r, 0.0) * massLen;
+            float3 worldPos = conv(radiusMeters, state.theta, state.phi);
+
+            if (!strictCovariant && hasPrev) {
+                trace_update_volume_obs_dir(world0, worldPos, volumeObsDir, info);
+                volume_integrate_segment(world0, worldPos, volumeObsDir, diskInner, P, U, diskVol0Tex, diskVol1Tex, volumeA,
+                                         float4(0.0), float4(0.0), rayConstants, prevState.pr, state.pr,
+                                         prevState.t * massLen, state.t * massLen);
+            }
+
+            hasPrev = true;
+            world0 = strictCovariant ? rawWorldPos : worldPos;
+
+            uint horizonStatus = trace_kerr_horizon_boundary_status(
+                state, a, rayConstants, carterQ, horizonGeom, P
+            );
+            if (horizonStatus != RayTerminalStatusUnset) {
+                info.terminalStatus = horizonStatus;
+                break;
+            }
+            if (!trace_kerr_state_finite(state)) {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+                break;
+            }
+            uint outerStatus = trace_kerr_outer_boundary_status(
+                state, a, rayConstants, massLen, escapeRadius
+            );
+            if (outerStatus != RayTerminalStatusUnset) {
+                info.terminalStatus = outerStatus;
+                break;
+            }
+        }
+    }
+
+    if (info.terminalStatus == RayTerminalStatusStepLimit &&
+        accepted < targetSteps && guard >= targetSteps * 12) {
+        info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
+    }
+    trace_record_kerr_terminal_diagnostics(
+        info, state, state.r * massLen, escapeRadius,
+        accepted, rejected, affineSpanM, lastAttemptedH,
+        lastEmbeddedError, maxScaledNullResidual, rayConstants, carterQ
+    );
+    trace_store_kerr_escape_sky_dir_v1(info, state, a, rayConstants);
+    if (info.terminalStatus == RayTerminalStatusInvalidState &&
+        firstVolumeFailureReason != RTCovariantSegmentFailureNone) {
+        // Invalid rays are never composed as physical background samples.
+        // Keep CollisionInfo64 stable while preserving the first failing
+        // dense-state witness: direct.xyz={reason+f/2, BL null, KS null}; the
+        // otherwise redundant normalized final radius carries endpoint null
+        // because ct already records final BL r/M.
+        info.direct_world.x = float(firstVolumeFailureReason) +
+                              0.5 * clamp(firstVolumeFailureDetails.x, 0.0, 1.0);
+#if defined(BH_ENABLE_RT_COVARIANT_FAILURE_WITNESS_V1) && (BH_ENABLE_RT_COVARIANT_FAILURE_WITNESS_V1)
+        if (firstVolumeFailureReason ==
+                RTCovariantSegmentFailureDenseCanonical &&
+            firstVolumeFailureWitnessValid) {
+            // CollisionInfo64 validation encoding, reason-7 only:
+            //   ct,T,v_disk.xy       = state0 {r,theta,pr,ptheta}
+            //   v_disk.zw,direct.yz  = state1 {r,theta,pr,ptheta}
+            //   direct.w,noise       = conserved {q_t,q_phi}
+            //   emit_r,emit_phi,z    = {hGeom,f,Carter Q}
+            // direct.x retains reason+f/2, so the invalid terminal remains
+            // self-identifying.  t/phi are cyclic and are not needed to
+            // replay the local canonical contraction.
+            info.ct = firstVolumeFailureState0.r;
+            info.T = firstVolumeFailureState0.theta;
+            info.v_disk = float4(
+                firstVolumeFailureState0.pr,
+                firstVolumeFailureState0.ptheta,
+                firstVolumeFailureState1.r,
+                firstVolumeFailureState1.theta
+            );
+            info.direct_world.y = firstVolumeFailureState1.pr;
+            info.direct_world.z = firstVolumeFailureState1.ptheta;
+            info.direct_world.w = rayConstants.qT;
+            info.noise = rayConstants.qPhi;
+            info.emit_r_norm = firstVolumeFailureHGeom;
+            info.emit_phi = clamp(firstVolumeFailureDetails.x, 0.0, 1.0);
+            info.emit_z_norm = carterQ;
+        } else {
+            info.direct_world.y = firstVolumeFailureDetails.y;
+            info.direct_world.z = firstVolumeFailureDetails.z;
+            info.emit_r_norm = firstVolumeFailureDetails.w;
+        }
+#else
+        info.direct_world.y = firstVolumeFailureDetails.y;
+        info.direct_world.z = firstVolumeFailureDetails.z;
+        info.emit_r_norm = firstVolumeFailureDetails.w;
+#endif
+    }
+    float impactRs = length(cross(P.camPos, dir)) / max(P.rs, 1e-6);
+    bool physicalTerminal =
+        info.terminalStatus == RayTerminalStatusHorizonCapture ||
+        info.terminalStatus == RayTerminalStatusOuterEscape;
+    return physicalTerminal && trace_commit_volume_hit(
+        volumeA, true, diskInner, volumeObsDir,
+        state.t * massLen, impactRs, P, info
+    );
+}

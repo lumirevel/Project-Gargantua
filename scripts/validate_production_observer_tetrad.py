@@ -21,6 +21,8 @@ terminal regression; it is not a long-trajectory or external-code promotion.
 
 from __future__ import annotations
 
+from metal_trace_source import trace_source_files
+
 import argparse
 import hashlib
 import json
@@ -998,7 +1000,7 @@ def main() -> None:
         ROOT / "Blackhole/Sources/Render/Core/RenderSetup.swift",
         ROOT / "Blackhole/Metal/gr_math.metal",
         ROOT / "Blackhole/Metal/disk_models.metal",
-        ROOT / "Blackhole/Metal/volume_rt.metal",
+        *trace_source_files(ROOT / "Blackhole/Metal/volume_rt.metal"),
         Path(__file__).resolve(),
         Path(scalar.__file__).resolve(),
     ]

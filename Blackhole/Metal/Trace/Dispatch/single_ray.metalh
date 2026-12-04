@@ -1,0 +1,81 @@
+// noinline: kernels call this up to 5x (renderBHLinearGlobal's 4-subray
+// thin-reference bundle plus the single-ray branch, kept when
+// FC_TRACE_DEBUG_OFF=1). Inlining every copy made that specialization take
+// ~335 s in the Metal backend compile; a call compiles it once (~49 s).
+static __attribute__((noinline)) bool trace_single_ray(constant Params& P,
+                                    ObserverStateV1 O,
+                                    constant GRMHDPhysicalUnitsV1& U,
+                                    constant GRMHDNativeGridV1& N,
+                                    float x,
+                                    float y,
+                                    texture2d<float, access::sample> diskAtlasTex,
+                                    texture3d<float, access::sample> diskVol0Tex,
+                                    texture3d<float, access::sample> diskVol1Tex,
+                                    thread CollisionInfo& info)
+{
+    // Sub-pixel-jitter TAA: motionBlurParams.zw carry a per-pass camera jitter
+    // in pixel units. They default to (0,0) (set in ParamsBuilderPacking), so an
+    // unjittered render is byte-for-byte identical and every pixel-invariance /
+    // raw-purity gate stays green. When temporal AA is active the host varies the
+    // jitter across passes (Halton 2,3) and averages linear radiance, which is an
+    // observation-pipeline sampling choice only -- the per-ray geodesic physics,
+    // hit logic, and transfer are untouched.
+    float jx = P.motionBlurParams.z;
+    float jy = P.motionBlurParams.w;
+    // n_LOS points from the observer into the scene. Metric initializers turn
+    // this screen direction into the past-directed integration tangent q=-k.
+    float3 dir = normalize((x + jx) * P.planeX + (y + jy) * P.planeY - P.d * P.z);
+
+    init_collision_info(info);
+    if (!observer_state_v1_valid(O)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    if (FC_COVARIANT_GRMHD_RT != 0u &&
+        !rt_covariant_grmhd_config_valid_v1(P, U, N)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    if (trace_razor_thin_launch_is_exactly_coplanar(P, O, dir)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    info.direct_world = float4(-normalize(dir), 0.0);
+
+    // Kerr with exactly a=0 is Schwarzschild.  Use the regular spherical ray
+    // chart for this exact limit instead of forcing Boyer-Lindquist evolution
+    // through its polar coordinate singularity.  Non-zero spins, however
+    // small, remain on the Kerr Hamiltonian path and are covered separately by
+    // the a->0 convergence gate.
+    if (metric_uses_schwarzschild_chart(P)) {
+        float3 physicalBackwardDir = dir;
+        float observerEnergyScale = 0.0;
+        if (!observer_init_schwarzschild_backward(dir, P, O, physicalBackwardDir, observerEnergyScale)) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            return false;
+        }
+        info.direct_world = float4(-physicalBackwardDir, 0.0);
+        if ((O.header.w & ObserverFlagRayDiagnostic) != 0u) {
+            trace_store_observer_ray_diagnostic(info, physicalBackwardDir,
+                                                observerEnergyScale, observerEnergyScale,
+                                                0.0, 0.0, 0.0,
+                                                0.0, 1.0, P, O);
+            return false;
+        }
+        float3 newX = normalize(P.camPos);
+        float3 planeNormal = cross(newX, physicalBackwardDir);
+        if (dot(planeNormal, planeNormal) < 1.0e-12) {
+            planeNormal = cross(newX, P.planeX);
+        }
+        float3 newZ = normalize(planeNormal);
+        float3 newY = cross(newZ, newX);
+        float r0 = length(P.camPos);
+        bool invariantDiagnostic =
+            (O.header.w & ObserverFlagSchwarzschildInvariantDiagnostic) != 0u;
+        return trace_schwarzschild_ray(P, U, physicalBackwardDir, newX, newY, newZ, r0,
+                                       observerEnergyScale, invariantDiagnostic,
+                                       diskAtlasTex, diskVol0Tex, diskVol1Tex, info);
+    }
+
+    return trace_kerr_ray(P, O, U, N, dir, diskAtlasTex, diskVol0Tex, diskVol1Tex, info);
+}

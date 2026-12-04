@@ -1,0 +1,399 @@
+#if defined(BH_ENABLE_KS_COORDINATE_BRIDGE_PROBE) && \
+    (BH_ENABLE_KS_COORDINATE_BRIDGE_PROBE)
+// Validation-only fixed ABI for KS-GEO-3.  This kernel is absent unless the
+// opt-in macro is supplied and is not referenced by production dispatch.
+constant uint KerrKSCoordinateBridgeMarkerV1 = 0x4b534342u; // "KSCB"
+constant uint KerrKSCoordinateBridgeVersionV1 = 1u;
+constant uint KerrKSCoordinateBridgeSourceBLV1 = 1u << 0;
+
+enum KerrKSCoordinateBridgeStatusV1 : uint {
+    KerrKSCoordinateBridgeValidV1 = 0u,
+    KerrKSCoordinateBridgeInvalidHeaderV1 = 1u,
+    KerrKSCoordinateBridgeInvalidInputV1 = 2u,
+    KerrKSCoordinateBridgeInvalidBLToSphericalV1 = 3u,
+    KerrKSCoordinateBridgeInvalidSphericalToCartesianV1 = 4u,
+    KerrKSCoordinateBridgeInvalidCartesianToSphericalV1 = 5u,
+    KerrKSCoordinateBridgeInvalidSphericalToBLV1 = 6u,
+    KerrKSCoordinateBridgeInvalidInvariantV1 = 7u,
+    KerrKSCoordinateBridgeInvalidBLConditioningV1 = 8u,
+};
+
+struct KerrKSCoordinateBridgeInputV1 {
+    uint4 header;       // marker, version, row index, flags
+    float4 sourceX;     // BL or spherical ingoing KS according to flags
+    float4 sourceP;     // canonical covector in that source chart
+    float4 sourceDX;    // contravariant coordinate differential
+    float4 parameters;  // a, M, validation tolerance, reserved
+    float4 reserved0;
+    float4 reserved1;
+    float4 reserved2;
+};
+
+// Exactly 320 bytes: two uint4 records followed by eighteen float4 records.
+struct KerrKSCoordinateBridgeOutputV1 {
+    uint4 header;       // marker, version, row index, input flags
+    uint4 status;       // status, completed-stage mask, source chart, finite
+    float4 sourceX;
+    float4 sourceP;
+    float4 sourceDX;
+    float4 sphericalX;
+    float4 sphericalP;
+    float4 sphericalDX;
+    float4 cartesianX;
+    float4 cartesianP;
+    float4 cartesianDX;
+    float4 roundtripX;
+    float4 roundtripP;
+    float4 roundtripDX;
+    float4 shifts;       // F, G, F', G'
+    float4 hamiltonians; // source 2H, spherical 2H, Cartesian 2H, source term scale
+    float4 contractions; // source p.dx, spherical p.dx, Cartesian p.dx, spread
+    float4 identities;   // source pT, Cartesian pT, source pPhi, x py-y px
+    float4 geometry;     // recovered r, f=2Mr/Sigma, theta, rho^2
+    float4 residuals;    // X roundtrip, P roundtrip, dX roundtrip, 2H spread
+};
+
+static inline KerrKSCoordinateBridgeOutputV1
+kerr_ks_coordinate_bridge_empty_v1(uint gid) {
+    KerrKSCoordinateBridgeOutputV1 out;
+    out.header = uint4(KerrKSCoordinateBridgeMarkerV1,
+                       KerrKSCoordinateBridgeVersionV1, gid, 0u);
+    out.status = uint4(KerrKSCoordinateBridgeInvalidHeaderV1, 0u, 0u, 0u);
+    out.sourceX = float4(0.0);
+    out.sourceP = float4(0.0);
+    out.sourceDX = float4(0.0);
+    out.sphericalX = float4(0.0);
+    out.sphericalP = float4(0.0);
+    out.sphericalDX = float4(0.0);
+    out.cartesianX = float4(0.0);
+    out.cartesianP = float4(0.0);
+    out.cartesianDX = float4(0.0);
+    out.roundtripX = float4(0.0);
+    out.roundtripP = float4(0.0);
+    out.roundtripDX = float4(0.0);
+    out.shifts = float4(0.0);
+    out.hamiltonians = float4(0.0);
+    out.contractions = float4(0.0);
+    out.identities = float4(0.0);
+    out.geometry = float4(0.0);
+    out.residuals = float4(0.0);
+    return out;
+}
+
+static inline float kerr_ks_coordinate_bridge_angle_delta_v1(float x,
+                                                               float y) {
+    return atan2(sin(x - y), cos(x - y));
+}
+
+static inline float kerr_ks_coordinate_bridge_scaled_max_v1(float4 x,
+                                                             float4 y,
+                                                             bool angleW) {
+    float4 difference = abs(x - y);
+    if (angleW) difference.w = abs(
+        kerr_ks_coordinate_bridge_angle_delta_v1(x.w, y.w)
+    );
+    float4 scale = max(max(abs(x), abs(y)), float4(1.0));
+    return max(max(difference.x / scale.x, difference.y / scale.y),
+               max(difference.z / scale.z, difference.w / scale.w));
+}
+
+static inline bool kerr_ks_coordinate_bridge_spherical_two_h_v1(
+    KerrKSSphericalState state,
+    float a,
+    float mass,
+    thread float& twoH,
+    thread float& termScale) {
+    float r = state.X.y;
+    float theta = state.X.z;
+    float s = sin(theta);
+    float c = cos(theta);
+    float sigma = fma(a * a, c * c, r * r);
+    float delta = fma(r, r - 2.0 * mass, a * a);
+    if (!(r > 0.0) || !(sigma > 0.0) || !(s != 0.0) ||
+        !isfinite(delta) || !kerr_ks_finite_state(state)) return false;
+    float f = 2.0 * mass * r / sigma;
+    float pT = state.P.x, pR = state.P.y;
+    float pTheta = state.P.z, pPhi = state.P.w;
+    float terms[6] = {
+        -(1.0 + f) * pT * pT,
+        2.0 * f * pT * pR,
+        (delta / sigma) * pR * pR,
+        2.0 * (a / sigma) * pR * pPhi,
+        (1.0 / sigma) * pTheta * pTheta,
+        (1.0 / (sigma * s * s)) * pPhi * pPhi,
+    };
+    twoH = 0.0;
+    termScale = 0.0;
+    for (uint i = 0u; i < 6u; ++i) {
+        if (!isfinite(terms[i])) return false;
+        twoH += terms[i];
+        termScale += abs(terms[i]);
+    }
+    termScale = max(termScale, 1.0);
+    return isfinite(twoH) && isfinite(termScale);
+}
+
+static inline bool kerr_ks_coordinate_bridge_bl_two_h_v1(
+    KerrKSSphericalState state,
+    float a,
+    float mass,
+    thread float& twoH,
+    thread float& termScale) {
+    KerrKSBLShift shift;
+    if (!kerr_ks_bl_shift(state.X.y, a, mass, shift) ||
+        !kerr_ks_finite_state(state)) return false;
+    float r = state.X.y;
+    float theta = state.X.z;
+    float s = sin(theta), c = cos(theta);
+    if (!(s != 0.0) || !isfinite(s) || !isfinite(c)) return false;
+    float sigma = fma(a * a, c * c, r * r);
+    float root = sqrt(kerr_compensated_product_sum(mass, mass, -a, a));
+    float delta = (r - (mass + root)) * (r - (mass - root));
+    float radialAzimuthScale = r * r + a * a;
+    float A = radialAzimuthScale * radialAzimuthScale -
+              a * a * delta * s * s;
+    if (!(sigma > 0.0) || !(delta > 0.0) || !isfinite(A)) return false;
+    float denominator = sigma * delta;
+    float pT = state.P.x, pR = state.P.y;
+    float pTheta = state.P.z, pPhi = state.P.w;
+    float terms[5] = {
+        (-A / denominator) * pT * pT,
+        2.0 * (-2.0 * mass * a * r / denominator) * pT * pPhi,
+        (delta / sigma) * pR * pR,
+        (1.0 / sigma) * pTheta * pTheta,
+        ((delta - a * a * s * s) /
+         (denominator * s * s)) * pPhi * pPhi,
+    };
+    twoH = 0.0;
+    termScale = 0.0;
+    for (uint i = 0u; i < 5u; ++i) {
+        if (!isfinite(terms[i])) return false;
+        twoH += terms[i];
+        termScale += abs(terms[i]);
+    }
+    termScale = max(termScale, 1.0);
+    return isfinite(twoH) && isfinite(termScale);
+}
+
+kernel void kerrKSCoordinateBridgeProbeV1(
+    device const KerrKSCoordinateBridgeInputV1* inputs [[buffer(0)]],
+    device KerrKSCoordinateBridgeOutputV1* outputs [[buffer(1)]],
+    constant uint& count [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= count) return;
+    KerrKSCoordinateBridgeOutputV1 out =
+        kerr_ks_coordinate_bridge_empty_v1(gid);
+    KerrKSCoordinateBridgeInputV1 input = inputs[gid];
+    out.header.w = input.header.w;
+    if (input.header.x != KerrKSCoordinateBridgeMarkerV1 ||
+        input.header.y != KerrKSCoordinateBridgeVersionV1 ||
+        input.header.z != gid ||
+        (input.header.w & ~KerrKSCoordinateBridgeSourceBLV1) != 0u) {
+        outputs[gid] = out;
+        return;
+    }
+
+    float a = input.parameters.x;
+    float mass = input.parameters.y;
+    float tolerance = input.parameters.z;
+    bool sourceBL =
+        (input.header.w & KerrKSCoordinateBridgeSourceBLV1) != 0u;
+    out.status = uint4(KerrKSCoordinateBridgeInvalidInputV1, 0u,
+                       sourceBL ? 1u : 0u, 0u);
+    if (!(mass > 0.0) || !isfinite(mass) || !isfinite(a) ||
+        abs(a) > mass || !(tolerance > 0.0 && tolerance <= 0.125) ||
+        !isfinite(tolerance) || !all(isfinite(input.sourceX)) ||
+        !all(isfinite(input.sourceP)) || !all(isfinite(input.sourceDX)) ||
+        input.parameters.w != 0.0 || !all(isfinite(input.parameters)) ||
+        any(input.reserved0 != float4(0.0)) ||
+        any(input.reserved1 != float4(0.0)) ||
+        any(input.reserved2 != float4(0.0)) ||
+        !all(isfinite(input.reserved0)) || !all(isfinite(input.reserved1)) ||
+        !all(isfinite(input.reserved2))) {
+        outputs[gid] = out;
+        return;
+    }
+
+    KerrKSSphericalState source;
+    source.X = input.sourceX;
+    source.P = input.sourceP;
+    KerrKSChartDifferential sourceDifferential;
+    sourceDifferential.dX = input.sourceDX;
+    out.sourceX = source.X;
+    out.sourceP = source.P;
+    out.sourceDX = sourceDifferential.dX;
+
+    KerrKSSphericalState spherical = source;
+    KerrKSChartDifferential sphericalDifferential = sourceDifferential;
+    KerrKSBLShift shift;
+    shift.timeShift = 0.0;
+    shift.phiShift = 0.0;
+    shift.timeRadialDerivative = 0.0;
+    shift.phiRadialDerivative = 0.0;
+    if (sourceBL) {
+        if (!kerr_ks_bl_shift(source.X.y, a, mass, shift)) {
+            out.status.x = KerrKSCoordinateBridgeInvalidBLToSphericalV1;
+            outputs[gid] = out;
+            return;
+        }
+        float blConditionNumber = 0.0;
+        float blEstimatedRoundoff = 0.0;
+        if (!kerr_ks_bl_bridge_conditioning(
+                source, sourceDifferential, shift, a, mass, blConditionNumber,
+                blEstimatedRoundoff)) {
+            out.status.x = KerrKSCoordinateBridgeInvalidBLConditioningV1;
+            outputs[gid] = out;
+            return;
+        }
+        if (!kerr_ks_bl_to_spherical(
+                source, sourceDifferential, a, mass, spherical,
+                sphericalDifferential, shift)) {
+            out.status.x = KerrKSCoordinateBridgeInvalidBLToSphericalV1;
+            outputs[gid] = out;
+            return;
+        }
+    }
+    out.status.y |= 1u << 0;
+    out.sphericalX = spherical.X;
+    out.sphericalP = spherical.P;
+    out.sphericalDX = sphericalDifferential.dX;
+    out.shifts = float4(shift.timeShift, shift.phiShift,
+                        shift.timeRadialDerivative,
+                        shift.phiRadialDerivative);
+
+    KerrKSCartState cartesian;
+    KerrKSChartDifferential cartesianDifferential;
+    KerrKSSpatialChart forwardChart;
+    if (!kerr_ks_spherical_to_cartesian(
+            spherical, sphericalDifferential, a, mass, cartesian,
+            cartesianDifferential, forwardChart)) {
+        out.status.x = KerrKSCoordinateBridgeInvalidSphericalToCartesianV1;
+        outputs[gid] = out;
+        return;
+    }
+    out.status.y |= 1u << 1;
+    out.cartesianX = cartesian.X;
+    out.cartesianP = cartesian.P;
+    out.cartesianDX = cartesianDifferential.dX;
+
+    KerrKSSphericalState roundSpherical;
+    KerrKSChartDifferential roundSphericalDifferential;
+    KerrKSSpatialChart reverseChart;
+    if (!kerr_ks_cartesian_to_spherical(
+            cartesian, cartesianDifferential, a, mass, roundSpherical,
+            roundSphericalDifferential, reverseChart)) {
+        out.status.x = KerrKSCoordinateBridgeInvalidCartesianToSphericalV1;
+        outputs[gid] = out;
+        return;
+    }
+    out.status.y |= 1u << 2;
+
+    KerrKSSphericalState roundtrip = roundSpherical;
+    KerrKSChartDifferential roundtripDifferential =
+        roundSphericalDifferential;
+    if (sourceBL) {
+        KerrKSBLShift inverseShift;
+        if (!kerr_ks_spherical_to_bl(
+                roundSpherical, roundSphericalDifferential, a, mass,
+                roundtrip, roundtripDifferential, inverseShift)) {
+            out.status.x = KerrKSCoordinateBridgeInvalidSphericalToBLV1;
+            outputs[gid] = out;
+            return;
+        }
+    }
+    out.status.y |= 1u << 3;
+    out.roundtripX = roundtrip.X;
+    out.roundtripP = roundtrip.P;
+    out.roundtripDX = roundtripDifferential.dX;
+
+    KerrKSCartGeometry cartGeometry;
+    if (!kerr_ks_cartesian_geometry(cartesian.X.yzw, a, mass,
+                                    cartGeometry)) {
+        out.status.x = KerrKSCoordinateBridgeInvalidInvariantV1;
+        outputs[gid] = out;
+        return;
+    }
+    float sourceTwoH = 0.0, sourceScale = 0.0;
+    bool sourceHValid = sourceBL
+        ? kerr_ks_coordinate_bridge_bl_two_h_v1(
+            source, a, mass, sourceTwoH, sourceScale)
+        : kerr_ks_coordinate_bridge_spherical_two_h_v1(
+            source, a, mass, sourceTwoH, sourceScale);
+    float sphericalTwoH = 0.0, sphericalScale = 0.0;
+    bool sphericalHValid = kerr_ks_coordinate_bridge_spherical_two_h_v1(
+        spherical, a, mass, sphericalTwoH, sphericalScale
+    );
+    float cartesianTwoH = kerr_ks_cartesian_two_hamiltonian(
+        cartesian, cartGeometry
+    );
+    if (!sourceHValid || !sphericalHValid || !isfinite(cartesianTwoH)) {
+        out.status.x = KerrKSCoordinateBridgeInvalidInvariantV1;
+        outputs[gid] = out;
+        return;
+    }
+
+    float sourceContraction = dot(source.P, sourceDifferential.dX);
+    float sphericalContraction = dot(spherical.P,
+                                     sphericalDifferential.dX);
+    float cartesianContraction = dot(cartesian.P,
+                                     cartesianDifferential.dX);
+    float contractionScale = max(
+        max(abs(sourceContraction), abs(sphericalContraction)),
+        max(abs(cartesianContraction), 1.0)
+    );
+    float contractionSpread = max(
+        abs(sourceContraction - sphericalContraction),
+        abs(sourceContraction - cartesianContraction)
+    ) / contractionScale;
+    float pPhiCartesian = fma(cartesian.X.y, cartesian.P.z,
+                              -cartesian.X.z * cartesian.P.y);
+    float pIdentityScale = max(max(abs(source.P.x), abs(source.P.w)), 1.0);
+    float identityResidual = max(abs(source.P.x - cartesian.P.x),
+                                 abs(source.P.w - pPhiCartesian)) /
+                             pIdentityScale;
+    float xResidual = kerr_ks_coordinate_bridge_scaled_max_v1(
+        source.X, roundtrip.X, true
+    );
+    float pResidual = kerr_ks_coordinate_bridge_scaled_max_v1(
+        source.P, roundtrip.P, false
+    );
+    float dxResidual = kerr_ks_coordinate_bridge_scaled_max_v1(
+        sourceDifferential.dX, roundtripDifferential.dX, false
+    );
+    float hamiltonianScale = max(
+        max(sourceScale, sphericalScale),
+        max(abs(cartesianTwoH), 1.0)
+    );
+    float hamiltonianSpread = max(
+        abs(sourceTwoH - sphericalTwoH),
+        abs(sphericalTwoH - cartesianTwoH)
+    ) / hamiltonianScale;
+    out.hamiltonians = float4(sourceTwoH, sphericalTwoH,
+                              cartesianTwoH, sourceScale);
+    out.contractions = float4(sourceContraction, sphericalContraction,
+                              cartesianContraction, contractionSpread);
+    out.identities = float4(source.P.x, cartesian.P.x,
+                            source.P.w, pPhiCartesian);
+    out.geometry = float4(cartGeometry.r, cartGeometry.f,
+                          roundSpherical.X.z, forwardChart.rhoSquared);
+    out.residuals = float4(xResidual, pResidual, dxResidual,
+                           hamiltonianSpread);
+    bool finite = all(isfinite(out.hamiltonians)) &&
+                  all(isfinite(out.contractions)) &&
+                  all(isfinite(out.identities)) &&
+                  all(isfinite(out.geometry)) &&
+                  all(isfinite(out.residuals));
+    out.status.w = finite ? 1u : 0u;
+    if (!finite || contractionSpread > tolerance ||
+        identityResidual > tolerance || xResidual > tolerance ||
+        pResidual > tolerance || dxResidual > tolerance ||
+        hamiltonianSpread > tolerance) {
+        out.status.x = KerrKSCoordinateBridgeInvalidInvariantV1;
+        outputs[gid] = out;
+        return;
+    }
+    out.status = uint4(KerrKSCoordinateBridgeValidV1, out.status.y,
+                       sourceBL ? 1u : 0u, 1u);
+    outputs[gid] = out;
+}
+#endif

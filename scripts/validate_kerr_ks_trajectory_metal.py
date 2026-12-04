@@ -18,6 +18,8 @@ and no cutover is claimed.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 from dataclasses import dataclass
 import hashlib
@@ -1188,7 +1190,7 @@ def main() -> None:
 
     source_before = source_aggregate()
     gr_source = GR_MATH.read_text(encoding="utf-8")
-    volume_source = VOLUME_RT.read_text(encoding="utf-8")
+    volume_source = read_source(VOLUME_RT)
     combined = gr_source + "\n" + volume_source
     source_contract = {
         "dp5PrimitivePresent": "kerr_ks_cartesian_dp5_trial" in gr_source,

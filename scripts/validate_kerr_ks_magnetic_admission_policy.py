@@ -8,6 +8,8 @@ does not edit or dispatch the production renderer.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import hashlib
 import json
@@ -550,7 +552,7 @@ def extract_block(source: str, start_marker: str, end_marker: str) -> str:
 
 
 def source_attestation() -> dict[str, Any]:
-    source = VOLUME_RT.read_text(encoding="utf-8")
+    source = read_source(VOLUME_RT)
     frozen_bl = extract_block(
         source,
         "static inline uint rt_covariant_native_harm_sample_v1(",
@@ -569,6 +571,7 @@ def source_attestation() -> dict[str, Any]:
     return {
         "volumeRTPath": str(VOLUME_RT),
         "volumeRTSHA256": sha256(VOLUME_RT),
+        "volumeRTFragmentSha256": trace_fragment_hashes(VOLUME_RT),
         "frozenBLBlockSHA256": hashlib.sha256(frozen_bl.encode()).hexdigest(),
         "directKSBlockSHA256": hashlib.sha256(direct.encode()).hexdigest(),
         "directKSLocalBlockSHA256": hashlib.sha256(direct_local.encode()).hexdigest(),

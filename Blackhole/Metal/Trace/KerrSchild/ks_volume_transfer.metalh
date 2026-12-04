@@ -1,0 +1,112 @@
+// ---------------------------------------------------------------------------
+// KS-VOL-3 transfer march (docs/realism/kerr_ks_volume_clouds_v1.md).
+//
+// Per accepted DP5 step, kerr_ks_slab_events_v1 enumerates the slab
+// intervals of the step's Hermite surrogate over [0, maxFraction] (the
+// terminal event, if any, clips the segment, so no evaluation goes far
+// inside the horizon).  Each inside interval is marched with midpoint
+// sub-steps
+//   ds = min(remaining, 0.25 / (alpha_max qFluid |h|), (H/4) / |dX/ds|),
+//   alpha_max = tau0 w sqrt(2/pi) / H   (C <= 1, |z| >= 0),
+// each sample taken at a fresh fractional DP5 state, never an interpolated
+// one.  A sample outside the true slab (surrogate error, rim) is vacuum.
+// Backward foreground-transmittance transfer in observed XYZ:
+//   XYZ += T_fg (1 - e^-dTau) XYZ[B_lambda(g T)],   T_fg <- T_fg e^-dTau,
+// since g^3 B_nu(nu/g, T) = B_nu(nu, g T).  T_fg < 1e-4 ends the ray as
+// absorbed (recorded as DiskHit, the ray's medium terminal).
+struct KerrKSVolumeAccumV1 {
+    float3 xyz;          // observed CIE XYZ radiance, SI (W m^-2 sr^-1)
+    float tFg;           // foreground transmittance
+    float tau;           // total optical depth along the ray
+    float sumW;          // sum of emission weights T_fg (1 - e^-dTau)
+    float sumWG;         // sum w g
+    float sumWT;         // sum w T
+    float sumWR;         // sum w r_BL (M): source-location diagnostic
+    uint crossings;      // slab intervals marched
+    uint samples;
+    // Radiation-table medium only: per-band foreground transmittance of the
+    // 37 bands of kerr_ks_volume_blackbody_xyz_v1 (tFg = the largest).
+    float tBand[37];
+};
+
+constant float KerrKSVolumeTauTargetV1 = 0.25;
+constant float KerrKSVolumeAbsorbedV1 = 1.0e-4;
+constant uint KerrKSVolumeStepSampleCapV1 = 512u;
+constant uint KerrKSVolumeRaySampleCapV1 = 16384u;
+
+// Observed blackbody XYZ, SI radiance integrated over 380-750 nm (the same
+// units and CMF table as comp_visible_blackbody_rgb_from_observed_temp).
+// 37 midpoint bands of 10 nm.
+static inline float3 kerr_ks_volume_blackbody_xyz_v1(float tObs) {
+    const float C1 = 1.1910429e-16;   // 2 h c^2
+    const float C2 = 1.4387769e-2;    // h c / k
+    const float dLamNm = 10.0;
+    float3 xyz = float3(0.0);
+    if (!(tObs > 1.0) || !isfinite(tObs)) return xyz;
+    for (uint k = 0u; k < 37u; ++k) {
+        float lamNm = 385.0 + dLamNm * float(k);
+        float lamM = lamNm * 1.0e-9;
+        float x = C2 / (lamM * tObs);
+        if (x > 80.0) continue;
+        float l2 = lamM * lamM;
+        float bLam = C1 / (l2 * l2 * lamM * kerr_ks_volume_expm1_v1(x));
+        xyz += bLam * bh_cie1931_xyz_bar(lamNm);
+    }
+    return xyz * (dLamNm * 1.0e-9);
+}
+
+// Sub-step control of the volume march.  The trial length is capped by a
+// quarter scale height of coordinate path (skipped when hS <= 0) and by the
+// remaining interval, and floored.  The optical-depth limit is adaptive on
+// the sampled dTau (kerr_ks_volume_control_v1): an a-priori bound from the
+// midplane density would crawl through clump gaps and the thin Gaussian
+// tail of an optically thick layer.
+static inline float kerr_ks_volume_substep_v1(float remaining, float dsTry,
+                                              float hS, float speed,
+                                              float floorDs) {
+    float ds = min(remaining, dsTry);
+    if (hS > 0.0) {
+        ds = min(ds, 0.25 * hS / max(speed, 1e-30));
+    }
+    ds = max(ds, floorDs);
+    return min(ds, remaining);
+}
+
+// After a midpoint sample of optical depth dTau over ds: returns true when
+// the sub-step must be retried shorter (dTau > 2 KerrKSVolumeTauTargetV1 and
+// ds above the floor) and sets the next trial length either way.  Accepted
+// sub-steps carry dTau <= 0.5 (midpoint rule; G2 checks the accuracy).
+static inline bool kerr_ks_volume_control_v1(float dTau, float ds,
+                                             float floorDs,
+                                             thread float& dsTry) {
+    float target = KerrKSVolumeTauTargetV1;
+    if (dTau > 2.0 * target && ds > floorDs) {
+        dsTry = ds * max(0.1, 0.8 * target / dTau);
+        return true;
+    }
+    dsTry = (dTau > 0.0) ? ds * clamp(target / dTau, 0.25, 2.0) : 2.0 * ds;
+    return false;
+}
+
+// One emitting sample: backward transfer into the accumulator.  Returns true
+// when the foreground transmittance drops below KerrKSVolumeAbsorbedV1.
+static inline bool kerr_ks_volume_accumulate_v1(
+    thread KerrKSVolumeAccumV1& acc, float alpha, float qFluid,
+    float dLambda, float g, float temperature, float fcol, float rBL)
+{
+    KerrKSVolumeStepV1 tr = kerr_ks_volume_step_v1(alpha, qFluid, dLambda,
+                                                   acc.tFg);
+#if defined(BH_KS_VOL_MUTATE_TFG_AFTER) && (BH_KS_VOL_MUTATE_TFG_AFTER)
+    tr.weight = tr.transmittance * (tr.weight / max(acc.tFg, 1e-30));
+#endif
+    float fc = max(fcol, 1.0);
+    float dilution = 1.0 / (fc * fc * fc * fc);
+    acc.xyz += tr.weight * dilution * kerr_ks_volume_blackbody_xyz_v1(g * fc * temperature);
+    acc.sumW += tr.weight;
+    acc.sumWG += tr.weight * g;
+    acc.sumWT += tr.weight * temperature;
+    acc.sumWR += tr.weight * rBL;
+    acc.tau += tr.dTau;
+    acc.tFg = tr.transmittance;
+    return acc.tFg < KerrKSVolumeAbsorbedV1;
+}

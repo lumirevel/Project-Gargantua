@@ -8,6 +8,8 @@ camera domain; those are Phase-2 changes.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import hashlib
 import json
@@ -132,7 +134,7 @@ def parse_args() -> argparse.Namespace:
 
 def source_contract() -> dict[str, bool]:
     gr = (ROOT / "Blackhole/Metal/gr_math.metal").read_text(encoding="utf-8")
-    volume = (ROOT / "Blackhole/Metal/volume_rt.metal").read_text(encoding="utf-8")
+    volume = read_source(ROOT / "Blackhole/Metal/volume_rt.metal")
     bundle = (ROOT / "Blackhole/Metal/Bundle/ray_bundle.metal").read_text(encoding="utf-8")
     disk = (ROOT / "Blackhole/Metal/disk_models.metal").read_text(encoding="utf-8")
     grmhd = (ROOT / "Blackhole/Metal/VolumeTransport/grmhd.metal").read_text(encoding="utf-8")

@@ -14,6 +14,8 @@ or full scientific promotion.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import datetime as dt
 import hashlib
@@ -439,7 +441,7 @@ def load_probe(path: Path | None, role: str) -> dict[str, Any] | None:
 def main() -> None:
     args = parse_args()
     out = prepare_output(args.out_dir)
-    source = TRACE_SOURCE.read_text(encoding="utf-8")
+    source = read_source(TRACE_SOURCE)
     static = source_contract(source)
     mutations = mutation_guards(source)
     analytic = random_property_test()
@@ -462,7 +464,8 @@ def main() -> None:
             "Kerr finite-volume source-free DP trial-ceiling certificate; "
             "terminal surfaces and DP/null/Carter acceptance remain unchanged"
         ),
-        "source": {"path": str(TRACE_SOURCE), "sha256": sha256(TRACE_SOURCE)},
+        "source": {"path": str(TRACE_SOURCE), "sha256": sha256(TRACE_SOURCE),
+                   "fragmentSha256": trace_fragment_hashes(TRACE_SOURCE)},
         "staticContract": static,
         "sourceMutationGuards": mutations,
         "analyticPropertyTest": analytic,

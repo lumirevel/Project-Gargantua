@@ -1,0 +1,166 @@
+#if defined(BH_ENABLE_KS_CARTESIAN_PRIMITIVE_PROBE) && \
+    (BH_ENABLE_KS_CARTESIAN_PRIMITIVE_PROBE)
+// KS-GEO-1 validation-only readback ABI.  This kernel has no renderer dispatch
+// path and does not select the production geodesic integrator.  Both structs
+// are fixed-stride float4/uint4 records so an independent host harness can
+// inspect actual Apple-GPU arithmetic without importing PackedParams,
+// ObserverStateV1, or CollisionInfo.
+constant uint KerrKSCartProbeMarkerV1 = 0x4b534b53u; // "KSKS"
+constant uint KerrKSCartProbeVersionV1 = 1u;
+constant uint KerrKSCartProbeFiniteMaskV1 = 0x7fu;
+
+struct KerrKSCartesianProbeInputV1 {
+    float4 X;          // T,x,y,z
+    float4 P;          // covariant p_T,p_x,p_y,p_z (sign is not changed)
+    float4 parameters; // a (Kerr length), M, reserved=0, reserved=0
+    float4 reserved;   // exact zero in V1
+}; // 64 bytes
+
+struct KerrKSCartesianProbeOutputV1 {
+    uint4 header; // marker, version, gid, finite/domain bit mask
+    float4 cov0;
+    float4 cov1;
+    float4 cov2;
+    float4 cov3;
+    float4 inv0;
+    float4 inv1;
+    float4 inv2;
+    float4 inv3;
+    float4 product0; // g_{mu alpha} g^{alpha nu}, row-major
+    float4 product1;
+    float4 product2;
+    float4 product3;
+    float4 rhsX;     // d(T,x,y,z)/dlambda
+    float4 rhsP;     // d(p_T,p_x,p_y,p_z)/dlambda
+    float4 diagnostics; // 2H, r, f, l^mu p_mu
+}; // 256 bytes
+
+static inline float4 kerr_ks_probe_metric_product_row(
+    float4 covRow,
+    KerrKSCartMetric metric) {
+    return float4(dot(covRow, float4(metric.inv0.x, metric.inv1.x,
+                                     metric.inv2.x, metric.inv3.x)),
+                  dot(covRow, float4(metric.inv0.y, metric.inv1.y,
+                                     metric.inv2.y, metric.inv3.y)),
+                  dot(covRow, float4(metric.inv0.z, metric.inv1.z,
+                                     metric.inv2.z, metric.inv3.z)),
+                  dot(covRow, float4(metric.inv0.w, metric.inv1.w,
+                                     metric.inv2.w, metric.inv3.w)));
+}
+
+kernel void kerrKSCartesianPrimitiveProbeV1(
+    device const KerrKSCartesianProbeInputV1* inputs [[buffer(0)]],
+    device KerrKSCartesianProbeOutputV1* outputs [[buffer(1)]],
+    constant uint& rowCount [[buffer(2)]],
+    uint gid [[thread_position_in_grid]]) {
+    if (gid >= rowCount) return;
+
+    KerrKSCartesianProbeOutputV1 value;
+    value.header = uint4(KerrKSCartProbeMarkerV1,
+                         KerrKSCartProbeVersionV1, gid, 0u);
+    value.cov0 = float4(0.0);
+    value.cov1 = float4(0.0);
+    value.cov2 = float4(0.0);
+    value.cov3 = float4(0.0);
+    value.inv0 = float4(0.0);
+    value.inv1 = float4(0.0);
+    value.inv2 = float4(0.0);
+    value.inv3 = float4(0.0);
+    value.product0 = float4(0.0);
+    value.product1 = float4(0.0);
+    value.product2 = float4(0.0);
+    value.product3 = float4(0.0);
+    value.rhsX = float4(0.0);
+    value.rhsP = float4(0.0);
+    value.diagnostics = float4(0.0);
+
+    KerrKSCartesianProbeInputV1 input = inputs[gid];
+    bool inputValid = all(isfinite(input.X)) && all(isfinite(input.P)) &&
+                      all(isfinite(input.parameters)) &&
+                      all(isfinite(input.reserved)) &&
+                      input.parameters.y > 0.0 &&
+                      abs(input.parameters.x) <= input.parameters.y &&
+                      all(input.parameters.zw == float2(0.0)) &&
+                      all(input.reserved == float4(0.0));
+    if (!inputValid) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 0;
+
+    KerrKSCartState state = kerr_ks_cart_state(input.X, input.P);
+    KerrKSCartGeometry geometry;
+    if (!kerr_ks_cartesian_geometry(input.X.yzw,
+                                    input.parameters.x,
+                                    input.parameters.y,
+                                    geometry)) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 1;
+
+    KerrKSCartMetric metric = kerr_ks_cartesian_metric(geometry);
+    bool covFinite = all(isfinite(metric.cov0)) &&
+                     all(isfinite(metric.cov1)) &&
+                     all(isfinite(metric.cov2)) &&
+                     all(isfinite(metric.cov3));
+    bool invFinite = all(isfinite(metric.inv0)) &&
+                     all(isfinite(metric.inv1)) &&
+                     all(isfinite(metric.inv2)) &&
+                     all(isfinite(metric.inv3));
+    if (!covFinite || !invFinite ||
+        !kerr_ks_cartesian_metric_finite(metric)) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 2;
+    value.header.w |= 1u << 3;
+
+    value.cov0 = metric.cov0;
+    value.cov1 = metric.cov1;
+    value.cov2 = metric.cov2;
+    value.cov3 = metric.cov3;
+    value.inv0 = metric.inv0;
+    value.inv1 = metric.inv1;
+    value.inv2 = metric.inv2;
+    value.inv3 = metric.inv3;
+    value.product0 = kerr_ks_probe_metric_product_row(metric.cov0, metric);
+    value.product1 = kerr_ks_probe_metric_product_row(metric.cov1, metric);
+    value.product2 = kerr_ks_probe_metric_product_row(metric.cov2, metric);
+    value.product3 = kerr_ks_probe_metric_product_row(metric.cov3, metric);
+    bool productFinite = all(isfinite(value.product0)) &&
+                         all(isfinite(value.product1)) &&
+                         all(isfinite(value.product2)) &&
+                         all(isfinite(value.product3));
+    if (!productFinite) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 4;
+
+    KerrKSCartRHS rhs;
+    if (!kerr_ks_cartesian_rhs(state, geometry, rhs) ||
+        !isfinite(rhs.twoH) || !isfinite(rhs.lDotP)) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 5;
+    value.rhsX = rhs.dX;
+    value.rhsP = rhs.dP;
+#if defined(BH_KS_METAL_PROBE_MUTATE_RHS) && \
+    (BH_KS_METAL_PROBE_MUTATE_RHS)
+    // Validation negative control only: p_x is lane 1 because rhsP retains
+    // canonical (p_T,p_x,p_y,p_z) order.
+    value.rhsP.y += 0.125;
+#endif
+    value.diagnostics = float4(rhs.twoH, geometry.r,
+                               geometry.f, rhs.lDotP);
+    if (!all(isfinite(value.rhsX)) || !all(isfinite(value.rhsP)) ||
+        !all(isfinite(value.diagnostics))) {
+        outputs[gid] = value;
+        return;
+    }
+    value.header.w |= 1u << 6;
+    outputs[gid] = value;
+}
+#endif

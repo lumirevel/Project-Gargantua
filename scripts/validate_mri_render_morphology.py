@@ -8,6 +8,8 @@ than a physical Doppler crescent.
 """
 from __future__ import annotations
 
+from metal_trace_source import read_source
+
 import argparse
 import hashlib
 import json
@@ -137,7 +139,7 @@ def balanced_block_after(text: str, marker: str) -> str:
 
 
 def atlas_visible_trace_bypasses_procedural_bridge() -> bool:
-    source = (ROOT / "Blackhole/Metal/volume_rt.metal").read_text(encoding="utf-8")
+    source = read_source(ROOT / "Blackhole/Metal/volume_rt.metal")
     disk_models = (ROOT / "Blackhole/Metal/disk_models.metal").read_text(
         encoding="utf-8"
     )

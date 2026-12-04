@@ -11,6 +11,8 @@ promotion gate.
 
 from __future__ import annotations
 
+from metal_trace_source import read_source, trace_fragment_hashes
+
 import argparse
 import hashlib
 import json
@@ -280,7 +282,7 @@ def main() -> None:
     add_check(checks, "product.binary", regular_nonempty(binary), True, str(binary))
     add_check(checks, "product.metallib", regular_nonempty(metallib), True, str(metallib))
 
-    text = TRACE_SOURCE.read_text(encoding="utf-8")
+    text = read_source(TRACE_SOURCE)
     source_checks = source_contract(text)
     for name, passed in source_checks.items():
         add_check(checks, f"source.{name}", passed, True, passed)
@@ -414,6 +416,7 @@ def main() -> None:
             "binary": str(binary), "binarySHA256": sha256(binary),
             "metallib": str(metallib), "metallibSHA256": sha256(metallib),
             "source": str(TRACE_SOURCE), "sourceSHA256": sha256(TRACE_SOURCE),
+            "volumeRTFragmentSha256": trace_fragment_hashes(TRACE_SOURCE),
             "width": WIDTH, "height": HEIGHT,
         },
         "sourceChecks": source_checks,

@@ -1,0 +1,54 @@
+struct TraceTerminalLedgerLocal {
+    uint counts[7];
+    uint consistencyFailures;
+};
+
+static inline void trace_terminal_ledger_init_local(
+    thread TraceTerminalLedgerLocal& ledger)
+{
+    for (uint status = 0u; status < 7u; ++status) ledger.counts[status] = 0u;
+    ledger.consistencyFailures = 0u;
+}
+
+static inline void trace_terminal_ledger_record_local(
+    bool traced,
+    thread const CollisionInfo& rec,
+    thread TraceTerminalLedgerLocal& ledger)
+{
+    uint status = rec.terminalStatus;
+    if (status > RayTerminalStatusAdaptiveRejectLimit) {
+        status = RayTerminalStatusInvalidState;
+        ledger.consistencyFailures += 1u;
+    }
+    ledger.counts[status] += 1u;
+
+    bool hasContribution = rec.hit != 0u;
+    bool consistent = traced == hasContribution;
+    if (status == RayTerminalStatusDiskHit) {
+        consistent = consistent && traced && hasContribution;
+    } else if (status == RayTerminalStatusHorizonCapture ||
+               status == RayTerminalStatusOuterEscape) {
+        // A volume contribution may survive at a physical radial boundary.
+    } else {
+        consistent = consistent && !traced && !hasContribution;
+    }
+    if (!consistent) ledger.consistencyFailures += 1u;
+}
+
+static inline void trace_terminal_ledger_flush_global(
+    thread const TraceTerminalLedgerLocal& ledger,
+    device atomic_uint* counters)
+{
+    for (uint status = 0u; status < 7u; ++status) {
+        if (ledger.counts[status] > 0u) {
+            atomic_fetch_add_explicit(&(counters[1u + status]),
+                                      ledger.counts[status],
+                                      memory_order_relaxed);
+        }
+    }
+    if (ledger.consistencyFailures > 0u) {
+        atomic_fetch_add_explicit(&(counters[8]),
+                                  ledger.consistencyFailures,
+                                  memory_order_relaxed);
+    }
+}

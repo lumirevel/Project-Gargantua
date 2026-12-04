@@ -1,0 +1,36 @@
+static inline bool trace_kerr_ks_direct_state_v1(KerrKSCartState parent,
+                                                 float parentStep,
+                                                 float fraction,
+                                                 float integrationSpin,
+                                                 float mass,
+                                                 KerrKSInvariantGateV1 gate,
+                                                 thread KerrKSCartState& out,
+                                                 thread KerrKSPlaneEventV1& telemetry)
+{
+    float trialError = 0.0;
+    float normalizedHamiltonian = 0.0;
+    float normalizedPT = 0.0;
+    float normalizedPPhi = 0.0;
+    float normalizedKillingTensor = 0.0;
+    if (!kerr_ks_cartesian_direct_fractional_dp5(
+            parent, parentStep, fraction, integrationSpin, mass,
+            gate.absoluteTolerance, gate.absoluteTolerance,
+            gate.relativeTolerance, gate.hamiltonianCap,
+            gate.initialPT, gate.initialPPhi, gate.momentumScale,
+            gate.killingCap, gate.initialKillingTensor,
+            gate.killingTensorScale, gate.killingTensorCap,
+            out, trialError, normalizedHamiltonian, normalizedPT,
+            normalizedPPhi, normalizedKillingTensor)) {
+        return false;
+    }
+    telemetry.maxTrialError = max(telemetry.maxTrialError, trialError);
+    telemetry.maxNormalizedHamiltonian =
+        max(telemetry.maxNormalizedHamiltonian, normalizedHamiltonian);
+    telemetry.maxNormalizedPTDrift =
+        max(telemetry.maxNormalizedPTDrift, normalizedPT);
+    telemetry.maxNormalizedPPhiDrift =
+        max(telemetry.maxNormalizedPPhiDrift, normalizedPPhi);
+    telemetry.maxNormalizedKillingTensorDrift =
+        max(telemetry.maxNormalizedKillingTensorDrift, normalizedKillingTensor);
+    return true;
+}

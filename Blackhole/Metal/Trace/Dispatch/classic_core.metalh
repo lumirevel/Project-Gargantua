@@ -1,0 +1,23 @@
+static inline void renderBH_core_simple(constant Params& P,
+                                        ObserverStateV1 O,
+                                        constant GRMHDPhysicalUnitsV1& U,
+                                        constant GRMHDNativeGridV1& N,
+                                        device CollisionInfo* outInfo,
+                                        texture2d<float, access::sample> diskAtlasTex,
+                                        texture3d<float, access::sample> diskVol0Tex,
+                                        texture3d<float, access::sample> diskVol1Tex,
+                                        uint2 gid,
+                                        uint outIndex)
+{
+    if (gid.x >= P.width || gid.y >= P.height) return;
+    uint idx = outIndex;
+
+    uint gx = gid.x + P.offsetX;
+    uint gy = gid.y + P.offsetY;
+    float x = (float(gx) + 0.5) - float(P.fullWidth)  * 0.5;
+    float y = (float(gy) + 0.5) - float(P.fullHeight) * 0.5;
+
+    CollisionInfo out;
+    trace_single_ray(P, O, U, N, x, y, diskAtlasTex, diskVol0Tex, diskVol1Tex, out);
+    outInfo[idx] = out;
+}

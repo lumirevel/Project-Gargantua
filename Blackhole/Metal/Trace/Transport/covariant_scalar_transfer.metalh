@@ -1,0 +1,78 @@
+static inline bool rt_covariant_scalar_step_v1(
+    float jCom,
+    float aCom,
+    float g,
+    float qFluid,
+    float dAffineMeters,
+    thread RTCovariantScalarStepV1& out)
+{
+    out.dAffineMeters = dAffineMeters;
+    out.dLComMeters = 0.0;
+    out.dTau = 0.0;
+    out.transmission = 0.0;
+    out.emittedObserver = 0.0;
+    if (!isfinite(jCom) || !isfinite(aCom) || !isfinite(g) ||
+        !isfinite(qFluid) || !isfinite(dAffineMeters) ||
+        !(jCom >= 0.0) || !(aCom >= 0.0) || !(g > 0.0) ||
+        !(qFluid > 0.0) || !(dAffineMeters > 0.0)) {
+        return false;
+    }
+    float dLCom = qFluid * dAffineMeters;
+#if defined(BH_RT_COVARIANT_MUTATE_EUCLIDEAN_PATH) && (BH_RT_COVARIANT_MUTATE_EUCLIDEAN_PATH)
+    dLCom = dAffineMeters;
+#endif
+    if (!(dLCom > 0.0) || !isfinite(dLCom)) return false;
+    float dTau = aCom * dLCom;
+    if (!(dTau >= 0.0) || !isfinite(dTau) ||
+        (aCom > 0.0 && !(dTau > 0.0))) return false;
+
+    float oneMinusTransmission = rt_covariant_one_minus_exp_v1(dTau);
+    float phi1 = dTau > 0.0 ? oneMinusTransmission / dTau : 1.0;
+    float emittedDirect = jCom * dLCom * phi1;
+    float emittedSource = aCom > 0.0
+        ? (jCom / aCom) * oneMinusTransmission
+        : emittedDirect;
+    float emittedComoving =
+        dTau >= 1.0e-3 && isfinite(emittedSource)
+        ? emittedSource
+        : emittedDirect;
+    if (!isfinite(emittedComoving) && isfinite(emittedSource)) {
+        emittedComoving = emittedSource;
+    }
+    float g3 = g * g * g;
+    float emittedObserver = g3 * emittedComoving;
+    float transmission = dTau < 80.0 ? precise::exp(-dTau) : 0.0;
+    if (!isfinite(oneMinusTransmission) || !(oneMinusTransmission >= 0.0) ||
+        !isfinite(emittedObserver) || !(emittedObserver >= 0.0) ||
+        !isfinite(transmission) || !(transmission >= 0.0) ||
+        (jCom > 0.0 && !(emittedObserver > 0.0))) {
+        return false;
+    }
+    out.dLComMeters = dLCom;
+    out.dTau = dTau;
+    out.transmission = transmission;
+    out.emittedObserver = emittedObserver;
+    return true;
+}
+
+static inline bool rt_covariant_accumulate_foreground_v1(
+    RTCovariantScalarStepV1 step,
+    thread float& intensityObserver,
+    thread float& foregroundTransmission)
+{
+    if (!isfinite(intensityObserver) || !(intensityObserver >= 0.0) ||
+        !isfinite(foregroundTransmission) ||
+        !(foregroundTransmission >= 0.0 && foregroundTransmission <= 1.0)) {
+        return false;
+    }
+#if defined(BH_RT_COVARIANT_MUTATE_REVERSE_ORDER) && (BH_RT_COVARIANT_MUTATE_REVERSE_ORDER)
+    intensityObserver = intensityObserver * step.transmission
+                      + step.emittedObserver;
+#else
+    intensityObserver += foregroundTransmission * step.emittedObserver;
+#endif
+    foregroundTransmission *= step.transmission;
+    return isfinite(intensityObserver) && intensityObserver >= 0.0 &&
+           isfinite(foregroundTransmission) && foregroundTransmission >= 0.0 &&
+           foregroundTransmission <= 1.0;
+}

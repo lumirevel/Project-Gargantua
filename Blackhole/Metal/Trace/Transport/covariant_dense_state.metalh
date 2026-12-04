@@ -1,0 +1,437 @@
+static inline bool rt_covariant_kerr_hermite_state_v1(
+    thread const KerrState& state0,
+    thread const KerrState& state1,
+    thread const KerrDeriv& deriv0,
+    thread const KerrDeriv& deriv1,
+    float hGeom,
+    float f,
+    thread KerrState& out)
+{
+    if (!(hGeom > 0.0) || !(f > 0.0 && f < 1.0) ||
+        !isfinite(hGeom) || !isfinite(f)) return false;
+#if defined(BH_RT_COVARIANT_DENSE_MUTATE_LINEAR) && (BH_RT_COVARIANT_DENSE_MUTATE_LINEAR)
+    out.t = mix(state0.t, state1.t, f);
+    out.r = mix(state0.r, state1.r, f);
+    out.theta = mix(state0.theta, state1.theta, f);
+    out.phi = mix(state0.phi, state1.phi, f);
+    out.pr = mix(state0.pr, state1.pr, f);
+    out.ptheta = mix(state0.ptheta, state1.ptheta, f);
+#else
+    float f2 = f * f;
+    float f3 = f2 * f;
+    float h00 = 2.0 * f3 - 3.0 * f2 + 1.0;
+    float h10 = f3 - 2.0 * f2 + f;
+    float h01 = -2.0 * f3 + 3.0 * f2;
+    float h11 = f3 - f2;
+#define BH_RT_COV_HERMITE_COMPONENT(NAME) \
+    out.NAME = h00 * state0.NAME + h10 * hGeom * deriv0.NAME + \
+               h01 * state1.NAME + h11 * hGeom * deriv1.NAME
+    BH_RT_COV_HERMITE_COMPONENT(t);
+    BH_RT_COV_HERMITE_COMPONENT(r);
+    BH_RT_COV_HERMITE_COMPONENT(theta);
+    BH_RT_COV_HERMITE_COMPONENT(phi);
+    BH_RT_COV_HERMITE_COMPONENT(pr);
+    BH_RT_COV_HERMITE_COMPONENT(ptheta);
+#undef BH_RT_COV_HERMITE_COMPONENT
+#endif
+    return trace_kerr_state_finite(out);
+}
+
+// Kerr's Hamilton-Jacobi separation supplies an invariant dense momentum
+// representation when binary32 Boyer-Lindquist p_r loses enough relative
+// precision near the horizon that both ordinary dense candidates leave the
+// null shell.  The selector may use it only after the unchanged Hermite and
+// fractional-DP5 gates fail, and only within the independent Q/R/correction/
+// branch-sign bounds below.  This is not an L0 trajectory repair: accepted
+// geodesic endpoints and integration state remain untouched.
+static inline float
+rt_covariant_kerr_dense_invariant_relative_allowance_v1(
+    float embeddedTolerance)
+{
+    return max(32.0 * embeddedTolerance,
+               128.0 * 1.1920928955078125e-7);
+}
+
+static inline float
+rt_covariant_kerr_dense_correction_relative_allowance_v1(
+    float embeddedTolerance)
+{
+    return max(32.0 * embeddedTolerance,
+               128.0 * 1.1920928955078125e-7);
+}
+
+static inline float
+rt_covariant_kerr_dense_turning_sign_relative_floor_v1(
+    float embeddedTolerance)
+{
+    return max(8.0 * embeddedTolerance,
+               128.0 * 1.1920928955078125e-7);
+}
+
+// Reconstruct the two non-cyclic canonical momenta from the Hamilton-Jacobi
+// separated potentials at a known dense position.  Before reconstruction,
+// both Carter-Q drift and the radial-potential identity of the direct DP5
+// state must agree with the launch invariant.  A branch is refused near a
+// turning point unless the direct state supplies an unambiguous sign.
+static inline bool rt_covariant_kerr_carter_separated_state_v1(
+    thread const KerrState& reference,
+    float a,
+    KerrRayConstants rayConstants,
+    float carterQ,
+    float embeddedTolerance,
+    thread KerrState& out,
+    thread RTCovariantDenseCandidateDiagnosticsV1& diagnostics)
+{
+    diagnostics.separatedCorrection = 0.0;
+#if defined(BH_RT_COVARIANT_DENSE_MUTATE_DISABLE_CARTER) && (BH_RT_COVARIANT_DENSE_MUTATE_DISABLE_CARTER)
+    return false;
+#endif
+    if (!trace_kerr_state_finite(reference) ||
+        !kerr_ray_constants_finite(rayConstants) || !isfinite(carterQ) ||
+        !(embeddedTolerance > 0.0) || !isfinite(embeddedTolerance)) {
+        return false;
+    }
+    float r = reference.r;
+    float theta = reference.theta;
+    float sinTheta = sin(theta);
+    float cosTheta = cos(theta);
+    float sin2 = sinTheta * sinTheta;
+    float cos2 = cosTheta * cosTheta;
+    float delta = kerr_compensated_product_sum(r, r - 2.0, a, a);
+    if (!(delta > 0.0) || !(sin2 > 1.0e-10) ||
+        !isfinite(delta) || !isfinite(sin2) || !isfinite(cos2)) {
+        return false;
+    }
+
+    diagnostics.invariantRelativeAllowance =
+        rt_covariant_kerr_dense_invariant_relative_allowance_v1(
+            embeddedTolerance);
+    diagnostics.correctionRelativeAllowance =
+        rt_covariant_kerr_dense_correction_relative_allowance_v1(
+            embeddedTolerance);
+    diagnostics.turningSignRelativeFloor =
+        rt_covariant_kerr_dense_turning_sign_relative_floor_v1(
+            embeddedTolerance);
+
+    float referenceQ = trace_kerr_carter_q(reference, a, rayConstants);
+    float qScale = max(abs(referenceQ) + abs(carterQ), 1.0);
+    diagnostics.qInvariantRelativeDrift =
+        abs(referenceQ - carterQ) / qScale;
+    if (!isfinite(referenceQ) ||
+        !isfinite(diagnostics.qInvariantRelativeDrift) ||
+        diagnostics.qInvariantRelativeDrift >
+            diagnostics.invariantRelativeAllowance) {
+        return false;
+    }
+
+    float qT2 = rayConstants.qT * rayConstants.qT;
+    float qPhi2 = rayConstants.qPhi * rayConstants.qPhi;
+    float polarBracket = qPhi2 / sin2 - a * a * qT2;
+    float reconstructionQ = carterQ;
+#if defined(BH_RT_COVARIANT_DENSE_MUTATE_CARTER_Q) && (BH_RT_COVARIANT_DENSE_MUTATE_CARTER_Q)
+    reconstructionQ = carterQ +
+        4.0 * diagnostics.invariantRelativeAllowance * qScale;
+#endif
+    float polarPotentialDirect = fma(
+        -cos2, polarBracket, reconstructionQ
+    );
+    // Around a polar turning point, Q and cos^2(theta)*bracket nearly cancel.
+    // Re-express the same potential through the already admitted direct
+    // invariant,
+    //
+    //   Theta(Q) = p_theta,direct^2 + (Q - Q_direct),
+    //
+    // so the final subtraction is between the small invariant correction and
+    // p_theta^2 rather than two O(Q) terms.  The independently evaluated
+    // direct form must agree inside the same conservative roundoff envelope.
+    float polarPotential = fma(
+        reference.ptheta, reference.ptheta,
+        reconstructionQ - referenceQ
+    );
+    float polarScale = max(
+        abs(reconstructionQ) + abs(cos2 * polarBracket), 1.0
+    );
+    float polarMargin = 128.0 * 1.1920928955078125e-7 * polarScale;
+    if (!isfinite(polarPotentialDirect) || !isfinite(polarPotential) ||
+        abs(polarPotential - polarPotentialDirect) > polarMargin ||
+        polarPotential < -polarMargin) {
+        return false;
+    }
+
+    float radialA = fma(
+        r * r + a * a, rayConstants.qT,
+        a * rayConstants.qPhi
+    );
+    float separationReference = carterQ +
+        (rayConstants.qPhi + a * rayConstants.qT) *
+        (rayConstants.qPhi + a * rayConstants.qT);
+    float radialPotentialReference = kerr_compensated_product_sum(
+        radialA, radialA, -delta, separationReference
+    );
+    float radialState = delta * reference.pr;
+    float radialIdentityState = radialState * radialState;
+    float radialIdentityScale = max(
+        abs(radialPotentialReference) + abs(radialIdentityState), 1.0
+    );
+    diagnostics.radialPotentialRelativeDrift =
+        abs(radialIdentityState - radialPotentialReference) /
+        radialIdentityScale;
+    if (!isfinite(radialPotentialReference) ||
+        !isfinite(radialIdentityState) ||
+        !isfinite(diagnostics.radialPotentialRelativeDrift) ||
+        diagnostics.radialPotentialRelativeDrift >
+            diagnostics.invariantRelativeAllowance) {
+        return false;
+    }
+
+    float separation = reconstructionQ +
+        (rayConstants.qPhi + a * rayConstants.qT) *
+        (rayConstants.qPhi + a * rayConstants.qT);
+    // The separated radial potential is another near-horizon difference of
+    // products.  Use the same error-free product transforms as Kerr Delta so
+    // the Carter reconstruction is not judged against a value rounded after
+    // the O(A_r^2) terms have already cancelled.
+    float radialPotential = kerr_compensated_product_sum(
+        radialA, radialA, -delta, separation
+    );
+    float radialScale = max(
+        abs(radialA * radialA) + abs(delta * separation), 1.0
+    );
+    float radialMargin = 128.0 * 1.1920928955078125e-7 * radialScale;
+    if (!isfinite(radialPotential) || radialPotential < -radialMargin) {
+        return false;
+    }
+
+    float pThetaAbs = sqrt(max(polarPotential, 0.0));
+    float pRAbs = sqrt(max(radialPotential, 0.0)) / delta;
+    float pThetaScale = max(max(abs(reference.ptheta), pThetaAbs), 1.0);
+    float pRScale = max(max(abs(reference.pr), pRAbs), 1.0);
+    float pThetaSignFloor =
+        diagnostics.turningSignRelativeFloor * pThetaScale;
+    float pRSignFloor = diagnostics.turningSignRelativeFloor * pRScale;
+    if ((abs(reference.ptheta) <= pThetaSignFloor &&
+         polarPotential > polarMargin) ||
+        (abs(reference.pr) <= pRSignFloor &&
+         radialPotential > radialMargin)) {
+        // A nonzero separated momentum with no reliable direct sign is a
+        // turning-point ambiguity, not permission to invent a branch.
+        return false;
+    }
+    float reconstructedPTheta = signbit(reference.ptheta)
+        ? -pThetaAbs : pThetaAbs;
+    float reconstructedPR = signbit(reference.pr) ? -pRAbs : pRAbs;
+    // Near p_theta=0 a component-relative denominator is singular and the
+    // previous unit floor made the admitted correction depend on an arbitrary
+    // coordinate number.  Normalize by the Carter/polar natural momentum
+    // scale instead; the unchanged dimensionless allowance still bounds the
+    // correction against the full angular invariant.
+    float pThetaInvariantScale = sqrt(max(polarScale, 1.0));
+    float pThetaCorrection = abs(reconstructedPTheta - reference.ptheta) /
+        max(
+            max(abs(reconstructedPTheta), abs(reference.ptheta)),
+            pThetaInvariantScale
+        );
+    float pRCorrection = abs(reconstructedPR - reference.pr) /
+        max(max(abs(reconstructedPR), abs(reference.pr)), 1.0);
+    diagnostics.separatedCorrection = max(pThetaCorrection, pRCorrection);
+    if (!isfinite(diagnostics.separatedCorrection) ||
+        diagnostics.separatedCorrection >
+            diagnostics.correctionRelativeAllowance) {
+        return false;
+    }
+    out = reference;
+    out.pr = reconstructedPR;
+    out.ptheta = reconstructedPTheta;
+    if (!trace_kerr_state_finite(out)) return false;
+
+    float reconstructedQ = trace_kerr_carter_q(out, a, rayConstants);
+    float reconstructedQScale = max(abs(reconstructedQ) + abs(carterQ), 1.0);
+    diagnostics.qInvariantRelativeDrift = max(
+        diagnostics.qInvariantRelativeDrift,
+        abs(reconstructedQ - carterQ) / reconstructedQScale
+    );
+    if (!isfinite(reconstructedQ) ||
+        diagnostics.qInvariantRelativeDrift >
+            diagnostics.invariantRelativeAllowance) {
+        return false;
+    }
+    return true;
+}
+
+// Construct one source-independent dense candidate.  Fractional DP5 is not a
+// second geodesic: it evaluates the same production DP5(4) step directly from
+// the accepted parent state at f*h.  Its embedded error must satisfy the same
+// controller tolerance as the parent step before the unchanged BL/KS local-
+// null gate is allowed to judge it.  CarterSeparated begins from that same
+// direct trial and then applies the separately gated invariant representation.
+static inline bool rt_covariant_kerr_dense_candidate_v1(
+    thread const KerrState& state0,
+    thread const KerrState& state1,
+    thread const KerrDeriv& deriv0,
+    thread const KerrDeriv& deriv1,
+    float hGeom,
+    float f,
+    float a,
+    KerrRayConstants rayConstants,
+    float carterQ,
+    uint method,
+    float embeddedTolerance,
+    thread KerrState& out,
+    thread RTCovariantDenseCandidateDiagnosticsV1& diagnostics)
+{
+    diagnostics = rt_covariant_dense_candidate_diagnostics_init_v1();
+    if (method == RTCovariantDenseMethodHermite) {
+        return rt_covariant_kerr_hermite_state_v1(
+            state0, state1, deriv0, deriv1, hGeom, f, out
+        );
+    }
+    if (method != RTCovariantDenseMethodFractionalDP5 &&
+        method != RTCovariantDenseMethodCarterSeparated) return false;
+    float directH = f * hGeom;
+    if (!(directH > 0.0) || !isfinite(directH) ||
+        !(embeddedTolerance > 0.0) || !isfinite(embeddedTolerance)) {
+        return false;
+    }
+    kerr_dp45_trial(
+        state0, directH, a, rayConstants,
+        out, diagnostics.directEmbeddedError, diagnostics.directRawNull
+    );
+#if defined(BH_RT_COVARIANT_DENSE_MUTATE_DIRECT_ERROR) && (BH_RT_COVARIANT_DENSE_MUTATE_DIRECT_ERROR)
+    diagnostics.directEmbeddedError = max(
+        diagnostics.directEmbeddedError, 2.0 * embeddedTolerance
+    );
+#endif
+    bool directValid = trace_kerr_state_finite(out) &&
+        isfinite(diagnostics.directEmbeddedError) &&
+        diagnostics.directEmbeddedError <= embeddedTolerance &&
+        isfinite(diagnostics.directRawNull);
+    if (!directValid) return false;
+    if (method == RTCovariantDenseMethodFractionalDP5) return true;
+    KerrState reconstructed;
+    if (!rt_covariant_kerr_carter_separated_state_v1(
+            out, a, rayConstants, carterQ, embeddedTolerance,
+            reconstructed, diagnostics)) {
+        return false;
+    }
+    out = reconstructed;
+    return true;
+}
+
+// Source-independent strict dense-node selector shared verbatim by production
+// and the validation probe.  It tries interpolation, then an independently
+// executed fractional DP5(4) trial.  Only when both fail the unchanged local
+// null gate may it request the invariant-separated representation, which must
+// independently pass embedded-error, Q, radial-potential, correction,
+// turning-sign, and the same BL/KS local-null gates.  It never consults
+// HDF5/source textures and never changes accepted endpoint state.
+static inline bool rt_covariant_kerr_select_dense_state_v1(
+    thread const KerrState& state0,
+    thread const KerrState& state1,
+    thread const KerrDeriv& deriv0,
+    thread const KerrDeriv& deriv1,
+    float hGeom,
+    float f,
+    float a,
+    KerrRayConstants rayConstants,
+    float carterQ,
+    float embeddedTolerance,
+    float nullTolerance,
+    float nuObsHz,
+    thread KerrState& selected,
+    thread uint& selectedMethod,
+    thread uint& failureReason,
+    thread float4& failureDetails,
+    thread RTCovariantDenseCandidateDiagnosticsV1& diagnostics,
+    thread uint& executionMarker)
+{
+    selectedMethod = RTCovariantDenseMethodHermite;
+    failureReason = RTCovariantSegmentFailureNone;
+    failureDetails = float4(0.0);
+    diagnostics = rt_covariant_dense_candidate_diagnostics_init_v1();
+    executionMarker = RTCovariantDenseSelectorExecutionMarkerV1;
+
+    if (!rt_covariant_kerr_dense_candidate_v1(
+            state0, state1, deriv0, deriv1, hGeom, f, a,
+            rayConstants, carterQ, RTCovariantDenseMethodHermite,
+            embeddedTolerance, selected, diagnostics)) {
+        failureReason = RTCovariantSegmentFailureDenseState;
+        return false;
+    }
+
+    float4 qBL = float4(
+        rayConstants.qT, selected.pr, selected.ptheta, rayConstants.qPhi
+    );
+    RTCovariantLocalStateV1 local;
+    bool valid = rt_covariant_local_state_v1(
+        selected.r, selected.theta, a, qBL, float3(0.0),
+        rayConstants.qObs, nuObsHz, nullTolerance, local
+    );
+    if (!valid && local.status == RTCovariantProbeStatusInvalidCanonicalRay) {
+        if (!rt_covariant_kerr_dense_candidate_v1(
+                state0, state1, deriv0, deriv1, hGeom, f, a,
+                rayConstants, carterQ,
+                RTCovariantDenseMethodFractionalDP5,
+                embeddedTolerance, selected, diagnostics)) {
+            failureReason = RTCovariantSegmentFailureDenseCanonical;
+            failureDetails = float4(
+                f, local.scaledQNullBL, local.scaledQNullKS,
+                trace_kerr_scaled_null_residual(state1, a, rayConstants)
+            );
+            return false;
+        }
+        selectedMethod = RTCovariantDenseMethodFractionalDP5;
+        qBL = float4(
+            rayConstants.qT, selected.pr, selected.ptheta,
+            rayConstants.qPhi
+        );
+        valid = rt_covariant_local_state_v1(
+            selected.r, selected.theta, a, qBL, float3(0.0),
+            rayConstants.qObs, nuObsHz, nullTolerance, local
+        );
+    }
+    if (!valid && local.status == RTCovariantProbeStatusInvalidCanonicalRay) {
+        if (rt_covariant_kerr_dense_candidate_v1(
+                state0, state1, deriv0, deriv1, hGeom, f, a,
+                rayConstants, carterQ,
+                RTCovariantDenseMethodCarterSeparated,
+                embeddedTolerance, selected, diagnostics)) {
+            selectedMethod = RTCovariantDenseMethodCarterSeparated;
+            qBL = float4(
+                rayConstants.qT, selected.pr, selected.ptheta,
+                rayConstants.qPhi
+            );
+            valid = rt_covariant_local_state_v1(
+                selected.r, selected.theta, a, qBL, float3(0.0),
+                rayConstants.qObs, nuObsHz, nullTolerance, local
+            );
+        }
+    }
+    if (valid) return true;
+
+    if (local.status == RTCovariantProbeStatusInvalidCanonicalRay) {
+        failureReason = RTCovariantSegmentFailureDenseCanonical;
+    } else if (local.status == RTCovariantProbeStatusInvalidGeometry) {
+        failureReason = RTCovariantSegmentFailureDenseGeometry;
+    } else {
+        failureReason = 100u + local.status;
+    }
+    failureDetails = float4(
+        f, local.scaledQNullBL, local.scaledQNullKS,
+        trace_kerr_scaled_null_residual(state1, a, rayConstants)
+    );
+    return false;
+}
+
+static inline float rt_covariant_kerr_null_tolerance_v1(
+    constant Params& P)
+{
+    return min(max(8.0 * P.kerrTol, 2.0e-5), 1.0e-3);
+}
+
+// L0 geodesic safety envelope, not an RT quadrature tolerance.  The signed
+// production trajectory comparison against pinned SIM5 declares this
+// binary32 Boyer-Lindquist cap before execution.  RT nodes remain subject to
+// the separate, normally much tighter tolerance above.
+static inline float trace_kerr_geodesic_scaled_null_cap_v1() {
+    return 1.5e-3;
+}
