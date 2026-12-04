@@ -175,9 +175,12 @@ is right.
   Wien-tail precision must be checked explicitly, not inferred from the
   10 Msun pass.
 - A starfield in the film frame is lensed by the same geodesics (since
-  `f7205da`, Schwarzschild only) but is not part of any admitted claim; it
-  stays an interpreter-side declared layer until a background-source
-  contract exists.  Kerr routes still look the sky up along the launch
-  direction (unlensed).
+  `f7205da` for Schwarzschild, `10079a0` for Kerr) but is not part of any
+  admitted claim; it stays an interpreter-side declared layer until a
+  background-source contract exists.  Kerr misses continue past the finite
+  escape sphere as Schwarzschild geodesics with the Kerr impact parameter
+  plus the leading frame-dragging rotation; omitted spin terms are
+  O(a^2 M^2/r_e^2), ~4e-4 rad at the default r_e = 49.5 M (measured
+  r_e -> 396 M change: <= 1.7e-4 rad).
 - The starfield and nebula brightness are set at compose and are not
   calibrated against the disk radiance; they stay a declared look layer.
