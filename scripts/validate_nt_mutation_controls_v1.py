@@ -268,9 +268,10 @@ def main() -> int:
     # --- wrong unit: mass in grams (1000x heavier hole, cooler disk) -------
     def wrong_unit_mass() -> dict[str, Any]:
         mass_kg = float(command[command.index("--bh-mass") + 1])
-        mut_collision, mut_hdr = render(
-            command, args.out_dir / "mut_mass_grams", ["--bh-mass", f"{mass_kg * 1000.0:.17g}"], hdr=True
-        )
+        grams = ["--bh-mass", f"{mass_kg * 1000.0:.17g}"]
+        # the HDR (lite32) route writes no collision64: render each separately
+        mut_collision, _ = render(command, args.out_dir / "mut_mass_grams", grams, hdr=False)
+        _, mut_hdr = render(command, args.out_dir / "mut_mass_grams_hdr", grams, hdr=True)
         mprod, mmeta = production_arrays(mut_collision)
         mass_gate = abs(float(mmeta["observerMassSolar"]) / float(metadata["observerMassSolar"]) - 1.0) <= 2.0e-7
         hdr, mask = load_hdr(mut_hdr, width, height, mprod["hit"])
