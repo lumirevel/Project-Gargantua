@@ -119,10 +119,21 @@ glare the shadow is 0/255.  The film record re-checks this on every compose
 lifted to a mean of ~29/255 by veiling glare from the disk; that is a
 declared presentation effect.
 
+Sky lensing defect found on the way (fixed, `f7205da`, physics): escaped
+rays kept their launch direction, so the starfield and nebula were painted
+along the unlensed pinhole direction.  On the film frame the stored sky
+directions spanned exactly the pinhole cone (2.45-17.08 deg) where the
+Schwarzschild deflection is 7 to more than 180 deg.  Escaped Schwarzschild
+rays now carry the direction at infinity (the azimuth still swept beyond
+the finite escape sphere is added exactly).  Check against the analytic
+deflection: p99 error 1e-3 deg (0.02 px); disk pixels and terminal maps
+byte-identical.
+
 Reading the film frame: the dark band between the bright far-side disk image
 and the thin inner ring is lensed sky seen through the gap inside r_in
-(raw terminal `w = -3`), so with the starfield on it shows the nebula and
-lensed stars; with the background off it is black.  The curved boundary in
+(raw terminal `w = -3`).  It maps a large, strongly deflected patch of sky,
+so with the starfield on it is dense with small lensed stars; with the
+background off it is black.  The curved boundary in
 the upper left is the disk/sky terminal transition, i.e. the outer edge of
 the disk (r_out = 300 M), not a defect.  At one sample per pixel the thin
 inner ring (higher-order disk image) aliases into a dotted line; that is a
@@ -163,8 +174,10 @@ is right.
 - The 1e10 Msun case changes only T_eff; SIM5's flux at that mass and the
   Wien-tail precision must be checked explicitly, not inferred from the
   10 Msun pass.
-- A starfield in the film frame is lensed by the same geodesics but is not
-  part of any admitted claim; it stays an interpreter-side declared layer
-  until a background-source contract exists.
+- A starfield in the film frame is lensed by the same geodesics (since
+  `f7205da`, Schwarzschild only) but is not part of any admitted claim; it
+  stays an interpreter-side declared layer until a background-source
+  contract exists.  Kerr routes still look the sky up along the launch
+  direction (unlensed).
 - The starfield and nebula brightness are set at compose and are not
   calibrated against the disk radiance; they stay a declared look layer.
