@@ -49,3 +49,27 @@ operations differently). The port is accepted when, against Metal on the
 event radii agree to a median relative difference near binary32 rounding.
 The CPU port measured on 2026-12-04: 262140 / 262144 statuses equal (4 rays
 flip between disk hit and unresolved root), event r median 4.3e-7, p99 8.4e-6.
+
+## Results (2026-12-04)
+
+512 x 512 corpus, kernel time only, best of 5. NVIDIA runs used the bundle
+unchanged (`run_on_gpu.sh`, default `nvcc -O3 -arch=native`, FMA on).
+
+| GPU | 512^2 rays | vs M1 Pro | 1024^2 rays | best block | rental |
+|---|---|---|---|---|---|
+| Apple M1 Pro 14-core (Metal) | 1109.7 ms | 1x | - | 64 | - |
+| RTX 4090 (CUDA) | 36.8 ms | 30.2x | 143.0 ms | 64 | ~$0.90/h |
+| H100 SXM (CUDA, MIG off) | 90.3 ms | 12.3x | 376.8 ms | 256 | ~$4.40/h |
+
+- Metal batching is not the cause of the gap: dispatching 16384, 65536 or
+  all 262144 rays per command buffer gave 1.10 s at best (re-measured during a
+  video call, so the Mac numbers are noisy upward, not downward).
+- H100 slower than RTX 4090 reproduced on a second run. This kernel is scalar
+  FP32 with divergent per-ray step counts; it uses none of H100's tensor cores,
+  FP64 or HBM advantages, while the 4090 clocks higher. Not profiled further.
+- Accuracy vs Metal, identical on both NVIDIA GPUs: 262139 / 262144 terminal
+  statuses equal; disk-hit event r relative difference median 8.4e-8, p99
+  4.0e-6, max 7.8e-4 (none above 1e-3); accepted steps +0.002%. CUDA (FMA on)
+  sits closer to Metal than the strict-FMA-off CPU build.
+- Scope reminder: trace kernel only. Emission, volume transport and compose
+  are not ported, so a full frame would gain less than 30x.
