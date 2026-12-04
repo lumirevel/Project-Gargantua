@@ -411,6 +411,17 @@ enum RenderComposeFullGPUPhase {
             cloudSolveEnc.setBuffer(solveResultBuf, offset: 0, index: 3)
             cloudSolveEnc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
             cloudSolveEnc.endEncoding()
+            if TraceIODump.enabled && !input.directLinearEnabled {
+                TraceIODump.writeOnce("compose_base_params.bin", buffer: composeBaseBuf,
+                                      count: MemoryLayout<PackedParams>.stride, queue: queue)
+                TraceIODump.writeOnce("compose_params_presolve.bin", buffer: composeParamBuf,
+                                      count: MemoryLayout<ComposeParams>.stride, queue: queue)
+                TraceIODump.writeOnce("compose_solve_params.bin", buffer: solveParamBuf,
+                                      count: MemoryLayout<ComposeSolveParams>.stride, queue: queue)
+                if TraceIODump.captureOnly {
+                    TraceIODump.finishCaptureOnly()
+                }
+            }
             cloudCmd.commit()
             cloudCmd.waitUntilCompleted()
 

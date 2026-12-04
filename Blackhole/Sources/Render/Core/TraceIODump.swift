@@ -14,6 +14,20 @@ enum TraceIODump {
 
     static var enabled: Bool { directory != nil }
 
+    /// BH_DUMP_TRACE_IO_ONLY=1 (with BH_DUMP_TRACE_IO): capture the inputs of
+    /// one frame without tracing it.  Trace dispatches are skipped and the
+    /// process exits once the compose inputs before the cloud solve are
+    /// written.  Used to prepare video frames for another backend.
+    static let captureOnly: Bool = {
+        directory != nil && ProcessInfo.processInfo.environment["BH_DUMP_TRACE_IO_ONLY"] == "1"
+    }()
+
+    static func finishCaptureOnly() -> Never {
+        writeText("capture_complete.txt", "capture-only\n")
+        print("info: BH_DUMP_TRACE_IO_ONLY capture written to \(directory ?? "")")
+        exit(0)
+    }
+
     private static let lock = NSLock()
     private static var written = Set<String>()
 

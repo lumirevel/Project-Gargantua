@@ -290,7 +290,8 @@ enum RenderTracePhase {
             let message = "\(rendererKind) trace failed closed: expected=\(expected), " +
                 "terminalTotal=\(terminalTotal), accepted=\(accepted), " +
                 "raysPerPixel=\(raysPerPixel), failures=\(failures)" + failedRaySamples
-            if diagnosticExemption == "none" {
+            // Capture-only runs skip every trace dispatch, so the ledger is empty by design.
+            if diagnosticExemption == "none" && !TraceIODump.captureOnly {
                 throw NSError(
                     domain: "Blackhole", code: 127,
                     userInfo: [NSLocalizedDescriptionKey: message]

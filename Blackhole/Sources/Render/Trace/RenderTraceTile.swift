@@ -160,10 +160,12 @@ enum RenderTraceTileSupport {
         enc.setTexture(input.diskAtlasTex, index: 0)
         enc.setTexture(input.diskVol0Tex, index: 1)
         enc.setTexture(input.diskVol1Tex, index: 2)
-        enc.dispatchThreads(
-            MTLSize(width: tile.width, height: tile.height, depth: 1),
-            threadsPerThreadgroup: input.tg
-        )
+        if !TraceIODump.captureOnly {
+            enc.dispatchThreads(
+                MTLSize(width: tile.width, height: tile.height, depth: 1),
+                threadsPerThreadgroup: input.tg
+            )
+        }
         enc.endEncoding()
 
         if input.useLinear32Intermediate {
