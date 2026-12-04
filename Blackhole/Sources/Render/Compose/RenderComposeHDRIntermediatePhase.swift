@@ -55,7 +55,12 @@ enum RenderComposeHDRIntermediatePhase {
         let linearLumLogMin: Float = lumRange.min
         let linearLumLogMax: Float = lumRange.max
 
-        let composeBHLinearTilePipeline = runtime.composeBHLinearTilePipeline
+        // The full-frame linear compose kernel (the one the GPU full-compose
+        // route uses) addresses inLinear with global coordinates and reads
+        // neighbours across band boundaries (PSF, eye surround, lens pyramid).
+        // Bands below therefore only choose which output rows are written;
+        // the composed pixels do not depend on --chunk.
+        let composeBHLinearPipeline = runtime.composeBHLinearPipeline
         let lumHistLinearTileCloudPipeline = runtime.lumHistLinearTileCloudPipeline
         let solveExposurePipeline = runtime.solveExposurePipeline
         let linearURL = frameResources.linearOutputURL
@@ -117,11 +122,32 @@ enum RenderComposeHDRIntermediatePhase {
         if composeRows <= 0 { composeRows = downsampleArg }
         if composeRows > height { composeRows = height }
         let composeTileTotal = max(1, (height + composeRows - 1) / composeRows)
-        let maxComposeTileCount = width * composeRows
         let maxComposeOutTileCount = (width / downsampleArg) * (composeRows / downsampleArg)
 
-        guard let linearTileInBuf = device.makeBuffer(length: maxComposeTileCount * linearStride, options: .storageModeShared) else {
-            fail("failed to allocate linear32 compose input tile buffer")
+        let linearFullBytes = width * height * linearStride
+        guard let linearFullBuf = device.makeBuffer(length: linearFullBytes, options: .storageModeShared) else {
+            fail("failed to allocate linear32 full-frame compose input buffer (\(linearFullBytes) bytes)")
+        }
+        do {
+            let loadHandle = try stableComposeReadHandle(
+                retainedHandle: input.linearInputHandle,
+                fallbackURL: linearURL
+            )
+            defer { try? loadHandle.close() }
+            try loadHandle.seek(toOffset: 0)
+            let loadChunkBytes = 64 << 20
+            var loaded = 0
+            while loaded < linearFullBytes {
+                let want = min(loadChunkBytes, linearFullBytes - loaded)
+                let data = try loadHandle.read(upToCount: want) ?? Data()
+                if data.count != want {
+                    throw NSError(domain: "Blackhole", code: 2, userInfo: [NSLocalizedDescriptionKey: "short read while loading linear32 compose input"])
+                }
+                _ = data.withUnsafeBytes { raw in
+                    memcpy(linearFullBuf.contents().advanced(by: loaded), raw.baseAddress!, want)
+                }
+                loaded += want
+            }
         }
         guard let composeParamBuf = device.makeBuffer(length: MemoryLayout<ComposeParams>.stride, options: .storageModeShared) else {
             fail("failed to allocate linear32 compose param buffer")
@@ -130,7 +156,7 @@ enum RenderComposeHDRIntermediatePhase {
             fail("failed to allocate linear32 compose output tile buffer")
         }
 
-        let tg = RenderThreadgroups.twoDimensional(composeBHLinearTilePipeline)
+        let tg = RenderThreadgroups.twoDimensional(composeBHLinearPipeline)
         let lumTg = RenderThreadgroups.oneDimensional(lumHistLinearTileCloudPipeline)
         var rgb = [UInt8](repeating: 0, count: outWidth * outHeight * 3)
         var composed = 0
@@ -173,11 +199,6 @@ enum RenderComposeHDRIntermediatePhase {
             memset(lumHistBuf.contents(), 0, lumHistBytes)
             memset(solveResultBuf.contents(), 0, MemoryLayout<ComposeSolveResult>.stride)
 
-            let prepassReadHandle = try stableComposeReadHandle(
-                retainedHandle: input.linearInputHandle,
-                fallbackURL: linearURL
-            )
-            defer { try? prepassReadHandle.close() }
             var pty = 0
             var prepassTileIndex = 0
             var prepassPixels = 0
@@ -185,18 +206,6 @@ enum RenderComposeHDRIntermediatePhase {
                 let tileH = min(composeRows, height - pty)
                 let tileW = width
                 let tileCount = tileW * tileH
-                let rowBytes = tileW * linearStride
-                for row in 0..<tileH {
-                    let offset = ((pty + row) * width) * linearStride
-                    try prepassReadHandle.seek(toOffset: UInt64(offset))
-                    let rowData = try prepassReadHandle.read(upToCount: rowBytes) ?? Data()
-                    if rowData.count != rowBytes {
-                        throw NSError(domain: "Blackhole", code: 2, userInfo: [NSLocalizedDescriptionKey: "short read while computing linear32 exposure"])
-                    }
-                    _ = rowData.withUnsafeBytes { raw in
-                        memcpy(linearTileInBuf.contents().advanced(by: row * rowBytes), raw.baseAddress!, rowBytes)
-                    }
-                }
 
                 composeParamsTemplate.tileWidth = UInt32(tileW)
                 composeParamsTemplate.tileHeight = UInt32(tileH)
@@ -213,7 +222,7 @@ enum RenderComposeHDRIntermediatePhase {
                 let lumEnc = lumCmd.makeComputeCommandEncoder()!
                 lumEnc.setComputePipelineState(lumHistLinearTileCloudPipeline)
                 lumEnc.setBuffer(composeParamBuf, offset: 0, index: 0)
-                lumEnc.setBuffer(linearTileInBuf, offset: 0, index: 1)
+                lumEnc.setBuffer(linearFullBuf, offset: (pty * width) * linearStride, index: 1)
                 lumEnc.setBuffer(lumHistBuf, offset: 0, index: 2)
                 lumEnc.dispatchThreads(MTLSize(width: tileCount, height: 1, depth: 1), threadsPerThreadgroup: lumTg)
                 lumEnc.endEncoding()
@@ -277,27 +286,29 @@ enum RenderComposeHDRIntermediatePhase {
             print(eye.summary)
         }
 
-        let readHandle = try stableComposeReadHandle(
-            retainedHandle: input.linearInputHandle,
-            fallbackURL: linearURL
+        // Lens-effect pyramid (PSF wing, aperture diffraction, cinematic
+        // flare) of the full frame, built in exposed units like the GPU
+        // full-compose route. composeBHLinear reads it at buffers 3...5.
+        let pyramidLayout = RenderComposeFullGPUPhase.composePyramidLayout(width: width, height: height)
+        let pyramidBytes = max(pyramidLayout.totalTexels, 1) * MemoryLayout<SIMD4<Float>>.stride
+        guard let pyrLinBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate),
+              let pyrBrightBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate),
+              let pyrGlowBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate),
+              let pyramidCmd = queue.makeCommandBuffer() else {
+            fail("failed to allocate linear32 compose lens pyramid (\(3 * pyramidBytes) bytes)")
+        }
+        updateBuffer(composeParamBuf, with: &composeParamsTemplate)
+        RenderComposeFullGPUPhase.encodeComposePyramid(
+            runtime: runtime, command: pyramidCmd, layout: pyramidLayout,
+            composeParams: composeParamBuf, linear: linearFullBuf,
+            pyrLin: pyrLinBuf, pyrBright: pyrBrightBuf, pyrGlow: pyrGlowBuf
         )
-        defer { try? readHandle.close() }
+        pyramidCmd.commit()
+        pyramidCmd.waitUntilCompleted()
 
         while cty < height {
             let tileH = min(composeRows, height - cty)
             let tileW = width
-            let rowBytes = tileW * linearStride
-            for row in 0..<tileH {
-                let offset = ((cty + row) * width) * linearStride
-                try readHandle.seek(toOffset: UInt64(offset))
-                let rowData = try readHandle.read(upToCount: rowBytes) ?? Data()
-                if rowData.count != rowBytes {
-                    throw NSError(domain: "Blackhole", code: 2, userInfo: [NSLocalizedDescriptionKey: "short read while composing from linear32"])
-                }
-                _ = rowData.withUnsafeBytes { raw in
-                    memcpy(linearTileInBuf.contents().advanced(by: row * rowBytes), raw.baseAddress!, rowBytes)
-                }
-            }
 
             let outTileW = tileW / downsampleArg
             let outTileH = tileH / downsampleArg
@@ -315,10 +326,13 @@ enum RenderComposeHDRIntermediatePhase {
 
             let cmd = queue.makeCommandBuffer()!
             let enc = cmd.makeComputeCommandEncoder()!
-            enc.setComputePipelineState(composeBHLinearTilePipeline)
+            enc.setComputePipelineState(composeBHLinearPipeline)
             enc.setBuffer(composeParamBuf, offset: 0, index: 0)
-            enc.setBuffer(linearTileInBuf, offset: 0, index: 1)
+            enc.setBuffer(linearFullBuf, offset: 0, index: 1)
             enc.setBuffer(outBuf, offset: 0, index: 2)
+            enc.setBuffer(pyrLinBuf, offset: 0, index: 3)
+            enc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
+            enc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
             enc.dispatchThreads(MTLSize(width: outTileW, height: outTileH, depth: 1), threadsPerThreadgroup: tg)
             enc.endEncoding()
             cmd.commit()
