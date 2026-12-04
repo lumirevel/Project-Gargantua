@@ -88,6 +88,10 @@ def main() -> int:
     ap.add_argument("--camera-flare", type=float, default=0.25)
     ap.add_argument("--camera-psf-sigma", type=float, default=1.2)
     ap.add_argument("--camera-diffraction", type=float, default=0.5)
+    # Declared background layer (H-F4); None keeps the renderer default.
+    ap.add_argument("--bg-star-density", type=float, default=None)
+    ap.add_argument("--bg-star-strength", type=float, default=None)
+    ap.add_argument("--bg-nebula-strength", type=float, default=None)
     a = ap.parse_args()
     if not os.environ.get("BH_DERIVED_DATA_PATH"):
         raise SystemExit("set BH_DERIVED_DATA_PATH to an isolated build")
@@ -100,6 +104,10 @@ def main() -> int:
 
     look = ["--presentation", a.presentation, "--look", a.look, "--background", a.background,
             "--exposure-ev", repr(a.exposure_ev)]
+    for flag, val in (("--bg-star-density", a.bg_star_density), ("--bg-star-strength", a.bg_star_strength),
+                      ("--bg-nebula-strength", a.bg_nebula_strength)):
+        if val is not None:
+            look += [flag, repr(val)]
     glare = ["--camera-flare", repr(a.camera_flare), "--camera-psf-sigma", repr(a.camera_psf_sigma),
              "--camera-diffraction", repr(a.camera_diffraction)]
     final = compose(a.repo, a.raw, out / "final.png", W, H, look + glare)
