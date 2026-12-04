@@ -27,7 +27,9 @@ while read -r name t; do
   else echo "missing $src"; exit 1; fi
   size=$(stat -f %z "$hdr")
   [[ "$size" == "$expect" ]] || { echo "$hdr: $size bytes, expected $expect"; exit 1; }
-  "$BIN" "${ARGS[@]}" --disk-time "$t" --width "$W" --height "$H" --downsample "$S" \
+  # --chunk W*H: compose the frame as one band.  With the default chunk
+  # (160000 px) the hdr32-file compose leaves every band after the first black.
+  "$BIN" "${ARGS[@]}" --disk-time "$t" --width "$W" --height "$H" --downsample "$S" --chunk $(( W * H )) \
     --compose-hdr-in "$hdr" --output "$OUT/$name.png" > "$OUT/$name.log" 2>&1
   echo "$name disk-time $t: $(grep -E '^compose-only exposure' "$OUT/$name.log")"
 done < "$BUNDLE/frames.txt"

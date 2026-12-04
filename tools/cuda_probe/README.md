@@ -193,3 +193,23 @@ Check at 320x180 ssaa 2 (trace 640x360, disk time 0):
   for every frame of a composed video.
 
 Mac compose of a 7680x4320 HDR to 3840x2160: 10 s.
+
+### 4K ssaa 2 video on the RTX 4090 (2026-12-04)
+
+`mri_eddy_volume_v1`: 48 frames at disk time 0-47, traced at 7680x4320 and
+composed to 3840x2160 (ssaa 2) at 12 fps.
+- GPU: 63.0-64.3 s per frame trace; 51 min 38 s for all frames; about $0.87
+  for the whole session. Stored as zstd: 13 GiB.
+- Gate (Metal 640x360, volume route):
+  - Terminal status is equal on 100% of pixels.
+  - Luminance relative difference: median 2.2e-4, p99 3.5e-2. Total luminance:
+    2.8e-6.
+  - No non-finite pixels.
+- Mac compose: about 11 s per frame.
+
+Compose bug found on the way: `--compose-hdr-in` (hdr32-file compose)
+composes only the first `--chunk` band (default 160000 px); every later band
+comes out black. This was seen at 640x360 with or without downsample.
+`compose_video.sh` passes `--chunk W*H`. The root cause is not yet found.
+PNG comparisons made earlier through this path at sizes above one chunk
+compared mostly-black images; the HDR-level statistics are unaffected.
