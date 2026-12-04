@@ -1,0 +1,131 @@
+{
+  "schema": "blackhole-nt-benchmark-case-manifest-v1",
+  "caseId": "hero1-layer1-v2",
+  "declaredUTC": "2026-12-05",
+  "declaredBeforeAnyResult": true,
+  "sceneDocument": "docs/realism/16_hero1_scene_contract_v1.md",
+  "benchmark": "scripts/benchmark_nt_finite_observer_gyoto_sim5.py",
+  "rationale": "Second admission case for the scoped NT finite-observer benchmark: the HERO-1 layer-1 source and observer. Thresholds are the frozen contract's hard thresholds, unchanged.",
+  "physics": {
+    "massSolar": 10000000000.0,
+    "mdotEdd": 0.1,
+    "radiativeEfficiency": "1 - sqrt(8/9)",
+    "colorFactor": 1.0,
+    "rInM": 6.0,
+    "rOutM": 300.0,
+    "rcpRs": 150.0
+  },
+  "observer": {
+    "frame": "static",
+    "cameraPositionRs": [
+      60.0,
+      0.0,
+      5.0
+    ],
+    "derived": {
+      "rM": "2 * hypot(60, 0, 5) = 120.41594578792295",
+      "inclinationRad": "acos(5 / hypot(60, 0, 5)) = 85.236 deg",
+      "phiRad": "atan2(0, 60) = 0"
+    }
+  },
+  "screen": {
+    "fovDegrees": 30.0,
+    "fovAxis": "horizontal (benchmark pixel_center_directions convention)",
+    "rollDegrees": 0.0,
+    "aspect": "16:9"
+  },
+  "renderer": {
+    "maxSteps": 400000,
+    "kerrTolerance": 1e-05,
+    "note": "maxSteps only bounds runaway rays; renderer escape radius ~450 M with hMax = 2h"
+  },
+  "spectrum": {
+    "energyEdgesKeV": {
+      "geomspace": [
+        0.0003,
+        0.03,
+        65
+      ]
+    },
+    "note": "0.3-30 eV, 64 log bins over two decades (same bin density as the frozen 0.1-10 keV grid). NT peak T_eff ~2.7e4 K (kT ~2.3 eV) at 1e10 Msun, mdot 0.1."
+  },
+  "gyoto": {
+    "escapeRadiusM": 300.01,
+    "escapeRule": "max(observer r, r_out) + 0.01 M: outgoing rays beyond r_out cannot reach the disk",
+    "captureCertificateRadiusM": 2.1,
+    "coplanarCosineMinimum": 1e-12,
+    "pastTimeLimitM": -2000.0
+  },
+  "runs": {
+    "integratorLadder": [
+      {
+        "id": "integrator_coarse",
+        "width": 16,
+        "height": 9,
+        "h": 0.02
+      },
+      {
+        "id": "integrator_medium",
+        "width": 16,
+        "height": 9,
+        "h": 0.01
+      },
+      {
+        "id": "integrator_fine",
+        "width": 16,
+        "height": 9,
+        "h": 0.005
+      }
+    ],
+    "directFixture": {
+      "id": "pixel_fine",
+      "width": 32,
+      "height": 18,
+      "h": 0.01
+    },
+    "pixelLadder": [
+      {
+        "id": "pixel_convergence_coarse",
+        "width": 64,
+        "height": 36,
+        "h": 0.01
+      },
+      {
+        "id": "pixel_convergence_medium",
+        "width": 128,
+        "height": 72,
+        "h": 0.01
+      },
+      {
+        "id": "pixel_convergence_fine",
+        "width": 256,
+        "height": 144,
+        "h": 0.01
+      }
+    ],
+    "highResolutionValidityGuard": {
+      "id": "pixel_validity_guard_512x288",
+      "width": 512,
+      "height": 288,
+      "h": 0.01
+    },
+    "captureProbe": {
+      "id": "terminal_capture_probe",
+      "width": 1,
+      "height": 1,
+      "h": 0.01,
+      "expectedTerminal": 2
+    }
+  },
+  "thresholds": "frozen contract hardThresholds, unchanged; never relaxed after a result",
+  "amends": {
+    "caseManifest": "docs/realism/hero1_case_manifest_v1.json",
+    "v1Result": "FAIL-FULL-COMPARISON, report sha256 8daf4205e5765b59e9d59b413f548d79cd3160c5c1a7480645bbeed7810e6e2e: the Gyoto external invariant gate (event null residual <= 2e-6, frozen) failed on the first rung (16x9, h=0.04) for 4 captured rays near r=2.1 M (max 4.9e-5). No production/external comparison metric was computed.",
+    "changes": [
+      "integrator ladder h 0.04/0.02/0.01 -> 0.02/0.01/0.005 (pixel runs stay at h=0.01, now the medium rung, so the scored medium->fine change bounds the error at the production step directly)",
+      "renderer maxSteps 40000 -> 400000 (cap only; hMax = 2h and the renderer escape radius ~450 M need ~1e5 steps at h=0.005)"
+    ],
+    "evidenceForChange": "Gyoto-only self-consistency probe on the failing rays (no comparison metric): event null 2.0e-5/4.9e-5 at h=0.04, 7.8e-7/5.5e-7 at 0.02, 2.9e-8/1.5e-8 at 0.01, 4.1e-10/5.2e-12 at 0.005; the full 16x9 rung at h=0.005 ends with physical terminals only (130 hit, 4 capture, 10 escape), max 400553 stored states < maxiter 2e6.",
+    "thresholdsChanged": false
+  }
+}
