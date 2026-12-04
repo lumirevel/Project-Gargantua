@@ -141,7 +141,11 @@ def main() -> int:
     rs_m = float(meta["observerRgMeters"]) * 2.0
     r_m = 2.0 * records["emit_r_norm"].astype(np.float64)
     phi = records["emit_phi"].astype(np.float64)
-    t_m = records["ct"].astype(np.float64) / (0.5 * rs_m)
+    # Field epoch as the shader forms it (disk_mri_eddy_field_v1):
+    # tM = 2 sqrt(2) * diskFlowTime + ct / M, ct the (negative) retarded
+    # coordinate time of the emission event.
+    t_m = (2.8284271247 * float(meta["diskFlowTime"])
+           + records["ct"].astype(np.float64) / (0.5 * rs_m))
     g = records["v_disk"][:, 0].astype(np.float64)
     mu = -records["direct_world"][:, 3].astype(np.float64) - 1.0
     teff = records["temperature"].astype(np.float64)
