@@ -419,4 +419,22 @@ template <typename T, int A = access::sample> struct texture3d {
     BH_HD uint get_depth() const { return 1u; }
 };
 
+// Relaxed atomics for the compose histogram kernels (Metal atomic_uint).
+enum memory_order { memory_order_relaxed };
+struct atomic_uint { uint v; };
+BH_HD uint atomic_load_explicit(const atomic_uint* a, memory_order) {
+#if defined(__CUDA_ARCH__)
+    return *reinterpret_cast<const volatile uint*>(&a->v);
+#else
+    return __atomic_load_n(&a->v, __ATOMIC_RELAXED);
+#endif
+}
+BH_HD uint atomic_fetch_add_explicit(atomic_uint* a, uint x, memory_order) {
+#if defined(__CUDA_ARCH__)
+    return atomicAdd(&a->v, x);
+#else
+    return __atomic_fetch_add(&a->v, x, __ATOMIC_RELAXED);
+#endif
+}
+
 }  // namespace bhm

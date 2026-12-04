@@ -22,7 +22,8 @@ cp "$HERE/render.cu" "$HERE/msl_shim.h" "$HERE/compare_frame.py" "$HERE/run_rend
 python3 "$HERE/extract_msl.py" --metal-root "$ROOT/Blackhole" \
   --kernel renderBHClassicGlobal --out "$B/gen/trace_generated.h"
 python3 "$HERE/extract_msl.py" --metal-root "$ROOT/Blackhole" --unit compose_only.metal \
-  --kernel composeLinearRGB --out "$B/gen/compose_generated.h"
+  --kernel composeLinearRGB --kernel composeCloudHist --kernel composeSolveCloudStats \
+  --out "$B/gen/compose_generated.h"
 
 first=""
 for size in "$@"; do
