@@ -409,6 +409,36 @@ struct ExposureDiagnostics: Codable {
     var cloudQ10: Double?
     var cloudQ90: Double?
     var cloudSamples: UInt32?
+    // HERO-1 H-F4: the glare and background values this compose applied
+    // (declared presentation choices, interpreter only).
+    var presentationLayers: ExposurePresentationLayersV1? = nil
+}
+
+struct ExposurePresentationLayersV1: Codable {
+    var version: String = "interpreter-presentation-layers-v1"
+    var glarePsfSigmaPx: Double
+    var glareFlareStrength: Double
+    var glareReadNoise: Double
+    var glareShotNoise: Double
+    // (strength, spike count, rotation rad, core scale px); all zero = off.
+    var diffraction: [Double]
+    var backgroundMode: String
+    var backgroundStarDensity: Double
+    var backgroundStarStrength: Double
+    var backgroundNebulaStrength: Double
+
+    init(config: ResolvedRenderConfig) {
+        glarePsfSigmaPx = Double(config.composeCameraPsfSigmaArg)
+        glareFlareStrength = Double(config.composeCameraFlareStrengthArg)
+        glareReadNoise = Double(config.composeCameraReadNoiseArg)
+        glareShotNoise = Double(config.composeCameraShotNoiseArg)
+        let d = config.cameraDiffractionParams
+        diffraction = [Double(d.x), Double(d.y), Double(d.z), Double(d.w)]
+        backgroundMode = config.backgroundModeName
+        backgroundStarDensity = Double(config.backgroundStarDensityArg)
+        backgroundStarStrength = Double(config.backgroundStarStrengthArg)
+        backgroundNebulaStrength = Double(config.backgroundNebulaStrengthArg)
+    }
 }
 
 // SCIENTIFIC_PERSISTED_ARTIFACT_SCANNER_BEGIN
@@ -2161,7 +2191,8 @@ enum RenderOutputs {
             luminanceHistogramMax: pow10Finite(luminanceLogMax),
             cloudQ10: finite(cloudQ10),
             cloudQ90: finite(cloudQ90),
-            cloudSamples: cloudSamples
+            cloudSamples: cloudSamples,
+            presentationLayers: ExposurePresentationLayersV1(config: config)
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
