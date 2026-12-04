@@ -10246,6 +10246,17 @@ struct KerrKSVolumeMediumV1 {
     uint physV2;
     float hEnvelope;         // slab support = zMaxInH * H_N; physical u <= zMaxInH / hEnvelope
     float reliefSigma;       // surface-layer sigma of ln rho (--disk-cloud-relief); 0 = off
+    // EXPERIMENTAL (exp/super-eddington-scattering): radiation-table medium
+    // (mriEddyPhysicsVersion 3, --disk-radiation-table).  0 = off.  The
+    // table header row of the disk atlas texture fills the rest.
+    uint tableMode;
+    uint tableNR;
+    uint tableNTheta;
+    uint tableScattering;    // 0 full S = (1-eps) J + eps B, 1 no scattering, 2 scattering as absorption
+    float tableLnRMin;
+    float tableLnRMax;
+    float tableRgCm;         // r_g of the table's mass, cm
+    float tableKappaEs;      // cm^2 / g
 };
 
 struct KerrKSVolumeFieldV1 {
@@ -10690,6 +10701,9 @@ struct KerrKSVolumeAccumV1 {
     float sumWR;         // sum w r_BL (M): source-location diagnostic
     uint crossings;      // slab intervals marched
     uint samples;
+    // Radiation-table medium only: per-band foreground transmittance of the
+    // 37 bands of kerr_ks_volume_blackbody_xyz_v1 (tFg = the largest).
+    float tBand[37];
 };
 
 constant float KerrKSVolumeTauTargetV1 = 0.25;
@@ -10774,6 +10788,229 @@ static inline bool kerr_ks_volume_accumulate_v1(
     return acc.tFg < KerrKSVolumeAbsorbedV1;
 }
 
+// ---------------------------------------------------------------------------
+// EXPERIMENTAL (exp/super-eddington-scattering): radiation-table medium,
+// route A of docs/realism/super_eddington_scattering_design_v1.md.
+//
+// An axisymmetric (r, theta) table of a radiative GRMHD simulation (KORAL
+// S15, Lancova et al. 2026; scripts/build_koral_radiation_table_v1.py) in
+// the disk atlas texture (the atlas source itself is off on this route):
+//   rows [0, nTheta)          (ln rho [g cm^-3], ln T_gas [K],
+//                              ln Ehat [erg cm^-3, fluid frame], valid)
+//   rows [nTheta, 2 nTheta)   (u^r, u^theta, u^phi, 0), BL, M = 1
+//   row 2 nTheta (host)       texel 0 (ln r_min, ln r_max, r_g [cm], mode)
+//                             texel 1 (nTheta, kappa_es [cm^2/g], 1, 0)
+// Nodes: ln r uniform over nR texels, theta_j = (j + 1/2) pi / nTheta.
+// u^t is renormalised from the spatial components in Schwarzschild BL (the
+// table is a = 0; the KS route traces a small nonzero spin, an O(a) error).
+//
+// Fluid-frame coefficients at nu' = nu_obs / g, per band:
+//   alpha_es = kappa_es rho (coherent isotropic Thomson scattering),
+//   alpha_ff = 3.692e8 g_ff T^-1/2 n^2 nu'^-3 (1 - e^{-h nu'/kT}) cgs, H
+//              plasma n_e = n_i = rho / m_p, g_ff = max(1, sqrt(3)/pi
+//              ln(2.246 kT / h nu')) (small-angle Gaunt factor, h nu << kT,
+//              T >~ 3e5 K),
+//   S = (alpha_ff B(T_gas) + alpha_es J) / (alpha_ff + alpha_es),
+//   J_nu = B_nu(T_rad), T_rad = (Ehat / a)^(1/4): the simulation's grey
+//   fluid-frame radiation energy density with a thermal spectral shape
+//   (declared).
+// Mode 1 drops scattering (alpha = alpha_ff, S = B(T_gas)); mode 2 treats it
+// as absorption (alpha = alpha_ff + alpha_es, S = B(T_gas)): diagnostics.
+// Observed: g^3 B_nu(nu/g, T) = B_nu(nu, g T); dtau = alpha qFluid dLambda,
+// alpha per M.  37 bands of 10 nm as kerr_ks_volume_blackbody_xyz_v1, each
+// with its own foreground transmittance.
+// ---------------------------------------------------------------------------
+
+constant float kKerrKSTableLnARadV1 = -32.515137;   // ln(7.5657e-15 erg cm^-3 K^-4)
+
+struct KerrKSVolumeTableSampleV1 {
+    uint status;
+    float rho;      // g cm^-3
+    float tGas;     // K
+    float tRad;     // K
+    float qFluid;
+    float g;
+};
+
+static inline bool kerr_ks_volume_table_header_v1(
+    texture2d<float, access::sample> tex, float horizonRadius,
+    thread KerrKSVolumeMediumV1& m)
+{
+    uint w = tex.get_width();
+    uint h = tex.get_height();
+    if (w < 2u || h < 3u || ((h - 1u) & 1u) != 0u) return false;
+    float4 h0 = tex.read(uint2(0u, h - 1u));
+    float4 h1 = tex.read(uint2(1u, h - 1u));
+    uint nTheta = (h - 1u) / 2u;
+    if (!all(isfinite(h0)) || !all(isfinite(h1)) ||
+        !(abs(h1.z - 1.0) < 1.0e-6) || uint(h1.x + 0.5) != nTheta ||
+        !(h0.y > h0.x) || !(h0.z > 0.0) || !(h1.y > 0.0) ||
+        !(h0.w >= 0.0 && h0.w <= 2.0)) {
+        return false;
+    }
+    m.tableMode = 1u;
+    m.tableNR = w;
+    m.tableNTheta = nTheta;
+    m.tableScattering = uint(h0.w + 0.5);
+    m.tableLnRMin = h0.x;
+    m.tableLnRMax = h0.y;
+    m.tableRgCm = h0.z;
+    m.tableKappaEs = h1.y;
+    // Support: the table radii from 1.25 r_h (BL u^t is singular at the
+    // horizon), as a spherical shell: |z| <= zMaxInH H with H = r.
+    m.slab.rLo = max(exp(h0.x), 1.25 * horizonRadius);
+    m.slab.rHi = exp(h0.y);
+    m.slab.rInH = 1.0;
+    m.slab.hScale = 0.0;
+    m.slab.hFloor = 1.0;
+    m.slab.hCap = 1.0;
+    m.slab.zMaxInH = 1.0e3;
+    m.physV2 = 0u;
+    m.hEnvelope = 1.0;
+    m.reliefSigma = 0.0;
+    m.porosity = 0.0;
+    m.sigmaTurb = 0.0;
+    m.tau0 = 1.0;
+    m.columnNorm = 1.0;
+    return m.slab.rHi > m.slab.rLo;
+}
+
+static inline KerrKSVolumeTableSampleV1 kerr_ks_volume_table_sample_v1(
+    KerrState bl, KerrKSVolumeMediumV1 m, KerrRayConstants ray,
+    texture2d<float, access::sample> tex)
+{
+    KerrKSVolumeTableSampleV1 s;
+    s.status = KerrKSVolumeSampleInvalidV1;
+    s.rho = 0.0; s.tGas = 0.0; s.tRad = 0.0; s.qFluid = 0.0; s.g = 0.0;
+    float r = bl.r;
+    if (!isfinite(r) || !isfinite(bl.theta) || !isfinite(bl.pr) ||
+        !isfinite(bl.ptheta)) {
+        return s;
+    }
+    if (!(r >= m.slab.rLo && r <= m.slab.rHi)) {
+        s.status = KerrKSVolumeSampleOutsideV1;
+        return s;
+    }
+    float th = clamp(bl.theta, 0.0, M_PI_F);
+    float nT = float(m.tableNTheta);
+    float x = (log(r) - m.tableLnRMin) / (m.tableLnRMax - m.tableLnRMin)
+            * float(m.tableNR - 1u) + 0.5;
+    float yA = clamp(th / M_PI_F * nT, 0.5, nT - 0.5);
+    constexpr sampler smp(coord::pixel, filter::linear, address::clamp_to_edge);
+    float4 A = tex.sample(smp, float2(x, yA));
+    float4 B = tex.sample(smp, float2(x, yA + nT));
+    if (!all(isfinite(A)) || !all(isfinite(B)) || !(A.w > 0.999)) return s;
+    float f = 1.0 - 2.0 / r;
+    if (!(f > 0.0)) return s;
+    float sn = sin(th);
+    float spatial = B.x * B.x / f + r * r * (B.y * B.y + sn * sn * B.z * B.z);
+    float ut = sqrt((1.0 + spatial) / f);
+    float qFluid = ray.qT * ut + bl.pr * B.x + bl.ptheta * B.y + ray.qPhi * B.z;
+    float g = ray.qObs / qFluid;
+    if (!(qFluid > 0.0) || !isfinite(qFluid) || !(g > 0.0) || !isfinite(g)) {
+        return s;
+    }
+    s.rho = exp(A.x);
+    s.tGas = exp(A.y);
+    s.tRad = exp(0.25 * (A.z - kKerrKSTableLnARadV1));
+    if (!(s.rho >= 0.0) || !isfinite(s.rho) || !(s.tGas > 0.0) ||
+        !isfinite(s.tGas) || !(s.tRad > 0.0) || !isfinite(s.tRad)) {
+        return s;
+    }
+    s.qFluid = qFluid;
+    s.g = g;
+    s.status = KerrKSVolumeSampleInsideV1;
+    return s;
+}
+
+// alpha_ff in cm^-1 at the fluid-frame frequency nuF (Hz).
+static inline float kerr_ks_volume_table_alpha_ff_v1(float rho, float tGas,
+                                                     float nuF) {
+    float x = 4.799243073e-11 * nuF / tGas;   // h nu / k T
+    if (!(x > 0.0) || !isfinite(x) || !(rho > 0.0)) return 0.0;
+    float stim = (x < 30.0) ? -kerr_ks_volume_expm1_v1(-x) : 1.0;
+    float gaunt = max(1.0, 0.5513289 * log(2.2458 / x));
+    float n15 = (rho / 1.6726e-24) / (nuF * sqrt(nuF));   // n nu^-3/2
+    return 3.692e8 * gaunt * stim * n15 * n15 / sqrt(tGas);
+}
+
+// B_lambda (SI, W m^-3 sr^-1).
+static inline float kerr_ks_volume_planck_lambda_v1(float lamM, float t) {
+    if (!(t > 1.0) || !isfinite(t)) return 0.0;
+    float x = 1.4387769e-2 / (lamM * t);
+    if (x > 80.0) return 0.0;
+    float l2 = lamM * lamM;
+    return 1.1910429e-16 / (l2 * l2 * lamM * kerr_ks_volume_expm1_v1(x));
+}
+
+// Largest extinction over the bands (the reddest band: alpha_ff falls with
+// nu), per M; the sub-step control uses it.
+static inline float kerr_ks_volume_table_alpha_max_v1(
+    KerrKSVolumeTableSampleV1 smp, KerrKSVolumeMediumV1 m)
+{
+    float nuRed = 2.99792458e8 / (745.0e-9 * smp.g);
+    float aff = kerr_ks_volume_table_alpha_ff_v1(smp.rho, smp.tGas, nuRed);
+    float aes = (m.tableScattering == 1u) ? 0.0 : m.tableKappaEs * smp.rho;
+    return (aff + aes) * m.tableRgCm;
+}
+
+// One table sample over the affine length dLambda: per-band backward
+// transfer into acc.xyz.  Returns true when every band's transmittance is
+// below KerrKSVolumeAbsorbedV1.  Diagnostics (sumW, tau, T) use the 555 nm
+// band.
+static inline bool kerr_ks_volume_table_accumulate_v1(
+    thread KerrKSVolumeAccumV1& acc, KerrKSVolumeTableSampleV1 smp,
+    KerrKSVolumeMediumV1 m, float dLambda, float rBL)
+{
+    float alphaEs = m.tableKappaEs * smp.rho * m.tableRgCm;   // per M
+    float pathScale = smp.qFluid * dLambda;
+    float gTGas = smp.g * smp.tGas;
+    float gTRad = smp.g * smp.tRad;
+    float tMax = 0.0;
+    float wRef = 0.0;
+    float tauRef = 0.0;
+    float3 dxyz = float3(0.0);
+    for (uint k = 0u; k < 37u; ++k) {
+        float lamNm = 385.0 + 10.0 * float(k);
+        float lamM = lamNm * 1.0e-9;
+        float nuF = 2.99792458e8 / (lamM * smp.g);
+        float aff = kerr_ks_volume_table_alpha_ff_v1(smp.rho, smp.tGas, nuF)
+                  * m.tableRgCm;
+        float bGas = kerr_ks_volume_planck_lambda_v1(lamM, gTGas);
+        float alpha = aff;
+        float src = bGas;
+        if (m.tableScattering == 0u) {
+            alpha = aff + alphaEs;
+            src = (alpha > 0.0)
+                ? (aff * bGas + alphaEs * kerr_ks_volume_planck_lambda_v1(lamM, gTRad)) / alpha
+                : 0.0;
+        } else if (m.tableScattering == 2u) {
+            alpha = aff + alphaEs;
+        }
+        float d = alpha * pathScale;
+        float absorbed = (d <= 20.0) ? -kerr_ks_volume_expm1_v1(-d)
+                                     : 1.0 - exp(-d);
+        float tk = acc.tBand[k];
+        float w = tk * absorbed;
+        dxyz += (w * src) * bh_cie1931_xyz_bar(lamNm);
+        tk *= exp(-d);
+        acc.tBand[k] = tk;
+        tMax = max(tMax, tk);
+        if (k == 17u) {
+            wRef = w;
+            tauRef = d;
+        }
+    }
+    acc.xyz += dxyz * 10.0e-9;
+    acc.sumW += wRef;
+    acc.sumWG += wRef * smp.g;
+    acc.sumWT += wRef * smp.tGas;
+    acc.sumWR += wRef * rBL;
+    acc.tau += tauRef;
+    acc.tFg = tMax;
+    return tMax < KerrKSVolumeAbsorbedV1;
+}
+
 static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
     constant Params& P, float rEmitMinM, float rOuterM, float diskInnerM,
     float horizonRadius)
@@ -10825,6 +11062,16 @@ static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
     // pcdSourceC.x is the profile-5/6 hot crescent elsewhere; the host packs
     // --disk-cloud-relief there on this route (profile 8 never reads it).
     m.reliefSigma = (!v2 || m.porosity > 1e-4) ? 0.0 : clamp(P.pcdSourceC.x, 0.0, 2.0);
+    // Radiation-table medium (mriEddyPhysicsVersion 3): filled from the
+    // texture header by kerr_ks_volume_table_header_v1.
+    m.tableMode = 0u;
+    m.tableNR = 0u;
+    m.tableNTheta = 0u;
+    m.tableScattering = 0u;
+    m.tableLnRMin = 0.0;
+    m.tableLnRMax = 0.0;
+    m.tableRgCm = 0.0;
+    m.tableKappaEs = 0.0;
     return m;
 }
 
@@ -10852,7 +11099,8 @@ static inline bool trace_kerr_ks_volume_march_v1(
     thread bool& absorbed,
     thread float& absorbedFraction,
     thread bool& invalid,
-    thread uint& retryReason)
+    thread uint& retryReason,
+    texture2d<float, access::sample> tableTex)
 {
     absorbed = false;
     invalid = false;
@@ -10910,7 +11158,14 @@ static inline bool trace_kerr_ks_volume_march_v1(
                     fma(fma(3.0 * cz.w, s, 2.0 * cz.z), s, cz.y));
                 float rS = 0.0, r2S = 0.0, discS = 0.0;
                 float hS = 0.0;
-                if (kerr_ks_cartesian_radius(xs, medium.slab.a, rS, r2S, discS) &&
+                if (medium.tableMode != 0u) {
+                    // Table medium: at most half a radial table cell per
+                    // sub-step (hS = 2 cells, ds <= hS / 4).
+                    if (kerr_ks_cartesian_radius(xs, medium.slab.a, rS, r2S, discS)) {
+                        hS = 2.0 * rS * (medium.tableLnRMax - medium.tableLnRMin)
+                           / float(max(medium.tableNR, 2u) - 1u);
+                    }
+                } else if (kerr_ks_cartesian_radius(xs, medium.slab.a, rS, r2S, discS) &&
                     rS >= medium.slab.rFloor) {
                     hS = kerr_ks_slab_scale_height_v1(rS, medium.slab);
                     if ((medium.physV2 & 1u) != 0u) {
@@ -10938,6 +11193,33 @@ static inline bool trace_kerr_ks_volume_march_v1(
                 if (!trace_kerr_ks_bl_state_v1(st, a, integrationSpin, mass, bl)) {
                     invalid = true;
                     return true;
+                }
+                if (medium.tableMode != 0u) {
+                    KerrKSVolumeTableSampleV1 ts =
+                        kerr_ks_volume_table_sample_v1(bl, medium, ray, tableTex);
+                    acc.samples += 1u;
+                    stepSamples += 1u;
+                    if (ts.status == KerrKSVolumeSampleInvalidV1) {
+                        invalid = true;
+                        return true;
+                    }
+                    bool tsInside = ts.status == KerrKSVolumeSampleInsideV1;
+                    float dTauT = tsInside
+                        ? kerr_ks_volume_table_alpha_max_v1(ts, medium)
+                            * (ts.qFluid * (absH * ds))
+                        : 0.0;
+                    if (kerr_ks_volume_control_v1(dTauT, ds, floorDs, dsTry)) {
+                        continue;   // retry this sub-step shorter
+                    }
+                    if (tsInside &&
+                        kerr_ks_volume_table_accumulate_v1(acc, ts, medium,
+                                                           absH * ds, bl.r)) {
+                        absorbed = true;
+                        absorbedFraction = sMid;
+                        return true;
+                    }
+                    s += ds;
+                    continue;
                 }
                 KerrKSVolumeFieldV1 fld;
                 fld.dn = 0.0;
@@ -11294,6 +11576,16 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
     volAcc.sumWR = 0.0;
     volAcc.crossings = 0u;
     volAcc.samples = 0u;
+    for (uint k = 0u; k < 37u; ++k) volAcc.tBand[k] = 1.0;
+    // EXPERIMENTAL radiation-table medium (--disk-radiation-table): the
+    // header row of the atlas texture replaces the slab; a missing or
+    // malformed header fails closed (noise 30).
+    if (volumeMode && P.mriEddyPhysicsVersion == 3u &&
+        !kerr_ks_volume_table_header_v1(diskAtlasTex, horizonRadius, volMedium)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 30.0;
+        return false;
+    }
 
     float h = max(P.h, 1.0e-6);
     float hMin = max(min(P.h * 0.0001, 1.0e-5), 1.0e-7);
@@ -11492,7 +11784,7 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
                     integrationSpin, mass, gate, volMedium, rayConstants,
                     P, a, O.eventBL.x, massLen, volStep, diskEvent,
                     volAbsorbed, volAbsorbedFraction, volInvalid,
-                    volRetryReason
+                    volRetryReason, diskAtlasTex
                 );
             } else {
                 diskResolved = trace_kerr_ks_disk_event_v1(
@@ -18047,6 +18339,14 @@ kernel void kerrKSVolumeSampleProbeV1(
     medium.physV2 = 0u;          // probes check the v1 sample
     medium.hEnvelope = 1.0;
     medium.reliefSigma = 0.0;
+    medium.tableMode = 0u;
+    medium.tableNR = 0u;
+    medium.tableNTheta = 0u;
+    medium.tableScattering = 0u;
+    medium.tableLnRMin = 0.0;
+    medium.tableLnRMax = 0.0;
+    medium.tableRgCm = 0.0;
+    medium.tableKappaEs = 0.0;
     KerrKSVolumeFieldV1 field;
     field.dn = input.field.x;
     field.vn = input.field.y;

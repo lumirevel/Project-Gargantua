@@ -178,7 +178,7 @@ struct Params {
     uint   returnRadEnabled;
     float  returnRadRInM;       // LUT inner radius (meters)
     float  returnRadInvLogSpan; // 1 / ln(rOut/rIn)
-    uint   mriEddyPhysicsVersion; // 1 = mri-eddy v1, 2 = calibrated v2 (was padding)
+    uint   mriEddyPhysicsVersion; // 1 = mri-eddy v1, 2 = calibrated v2, 3 = radiation table v1 on the KS volume (was padding)
     float4 returnRadLut0; // E samples 0..3
     float4 returnRadLut1; // E samples 4..7
     float4 returnRadLut2; // E samples 8..11

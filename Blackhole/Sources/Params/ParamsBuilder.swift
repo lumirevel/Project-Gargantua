@@ -170,11 +170,27 @@ enum ParamsBuilder {
     // colour correction, the spin-derived eta and --disk-cloud-relief.  v1
     // keeps every route bit-identical to the pre-v2 renderer.
     let mriEddyPhysicsName = stringArg("--mri-eddy-physics", default: "v1").lowercased()
-    let mriEddyPhysicsVersion: Int
+    var mriEddyPhysicsVersion: Int
     switch mriEddyPhysicsName {
     case "v1": mriEddyPhysicsVersion = 1
     case "v2": mriEddyPhysicsVersion = 2
     default: fail("--mri-eddy-physics must be v1 or v2", code: 2)
+    }
+    // EXPERIMENTAL (exp/super-eddington-scattering): --disk-radiation-table
+    // replaces the KS volume medium by an axisymmetric radiative-GRMHD table
+    // (RadiationTableV1.swift), selector value 3 in the same Params slot.
+    let radiationTablePathArg = stringArg("--disk-radiation-table", default: "")
+    let radiationScatteringName = stringArg("--disk-radiation-scattering", default: "full").lowercased()
+    guard let radiationScatteringMode = RadiationScatteringModeV1(rawValue: radiationScatteringName) else {
+        fail("--disk-radiation-scattering must be full, none or lte", code: 2)
+    }
+    if !radiationTablePathArg.isEmpty {
+        if cliArguments.contains("--mri-eddy-physics") {
+            fail("--disk-radiation-table replaces the mri-eddy medium; drop --mri-eddy-physics", code: 2)
+        }
+        mriEddyPhysicsVersion = 3
+    } else if cliArguments.contains("--disk-radiation-scattering") {
+        fail("--disk-radiation-scattering applies only with --disk-radiation-table", code: 2)
     }
     if mriEddyPhysicsVersion == 2 && intArg("--disk-volume-ks-v1", default: 0) != 0 && metricArg != 0 {
         let etaNT = 1.0 - (1.0 - 2.0 / (3.0 * diskKerrISCOM(spinArg))).squareRoot()
@@ -1203,8 +1219,12 @@ enum ParamsBuilder {
         if !(ksVolumeAspectArg > 0.0) || !ksVolumeAspectArg.isFinite || ksVolumeAspectArg > 10.0 {
             fail("--disk-cloud-aspect must be in (0, 10]", code: 2)
         }
-        if !(ksVolumeTau0 > 0.0) || !(ksVolumeTau0 <= 1.0e5) {
+        if mriEddyPhysicsVersion != 3 && (!(ksVolumeTau0 > 0.0) || !(ksVolumeTau0 <= 1.0e5)) {
             fail("mri-eddy-volume-v1 needs --disk-cloud-optical-depth in (0, 1e5] (vertical tau0 of the smooth layer)", code: 2)
+        }
+        if mriEddyPhysicsVersion == 3 &&
+            (diskCloudPorosityArg > 1e-4 || ksVolumeReliefArg > 1e-4 || diskTurbulenceArg > 1e-4) {
+            fail("--disk-radiation-table: the medium is the table; set --disk-cloud-porosity 0 --disk-turbulence 0 and drop --disk-cloud-relief", code: 2)
         }
         ksVolumeColumnNorm = ksVolumeColumnNormV1(
             porosity: min(max(diskCloudPorosityArg, 0.0), 0.95),
@@ -1223,6 +1243,32 @@ enum ParamsBuilder {
         fail("--disk-cloud-relief applies only to --source-model mri-eddy-volume-v1", code: 2)
     } else if cliArguments.contains("--disk-cloud-aspect") {
         fail("--disk-cloud-aspect applies only to --source-model mri-eddy-volume-v1", code: 2)
+    }
+    var radiationTable: RadiationTableV1? = nil
+    if mriEddyPhysicsVersion == 3 {
+        if !ksVolumeEnabled {
+            fail("--disk-radiation-table needs the KS volume route (--source-model mri-eddy-volume-v1 / --disk-volume-ks-v1 1)", code: 2)
+        }
+        if diskAtlasEnabled || !diskAtlasStackPathArg.isEmpty {
+            fail("--disk-radiation-table uploads the table as the atlas texture; drop --disk-atlas/--disk-atlas-stack", code: 2)
+        }
+        do {
+            radiationTable = try RadiationTableV1.load(path: radiationTablePathArg,
+                                                       scattering: radiationScatteringMode)
+        } catch {
+            fail(error.localizedDescription, code: 2)
+        }
+        if let meta = radiationTable?.meta {
+            // a = 0 routes through the planar tracer, so a spin-0 table is
+            // traced at a small nonzero spin (recorded in the ledger).
+            if abs(spinArg - meta.spin) > 2.0e-3 {
+                fail(String(format: "--disk-radiation-table: table spin %.4f, --spin %.4f (allowed difference 0.002)", meta.spin, spinArg), code: 2)
+            }
+            let rOutM = 2.0 * rcp
+            if rOutM < exp(meta.lnRMax) {
+                fail(String(format: "--disk-radiation-table reaches r = %.1f M; set --rcp >= %.1f so rays leave the table before escaping", exp(meta.lnRMax), 0.5 * exp(meta.lnRMax)), code: 2)
+            }
+        }
     }
 
     // Thin-disk visible limb law (docs/realism/thin_limb_grey_eddington_mono_v1.md).
@@ -1416,6 +1462,16 @@ enum ParamsBuilder {
         config.diskAtlasData = diskAtlasData
         config.diskAtlasStackFrames = diskAtlasStack.frames
         config.diskAtlasStackTimes = diskAtlasStack.times
+        if let radiationTable {
+            // The KS volume route samples the table through the atlas
+            // texture slot; diskAtlasMode stays 0 (atlas source off).
+            config.diskAtlasWidth = radiationTable.width
+            config.diskAtlasHeight = radiationTable.height
+            config.diskAtlasData = radiationTable.atlasData
+            config.radiationTablePath = radiationTablePathArg
+            config.radiationTableScattering = radiationScatteringMode
+            config.radiationTableMeta = radiationTable.meta
+        }
         config.diskVolumeEnabled = diskVolumeEnabled
         config.diskSpectralVolumeEnabled = diskSpectralVolumeEnabled
         config.diskVolumeLegacyEnabled = diskVolumeLegacyEnabled

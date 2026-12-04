@@ -47,6 +47,7 @@ $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderThreadgroups.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MetalPipelines.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MriEddyVolumeLedgerV2.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/PipelineArchiveCache.swift
+$(SRCROOT)/Blackhole/Sources/Render/Core/RadiationTableV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RenderExecution.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RenderOutputs.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RenderResourcePolicy.swift
