@@ -101,13 +101,33 @@ is seen.
 
 ## Film finish line (interpreter only)
 
-| id | gate |
-| --- | --- |
-| H-F1 | raw HDR radiance of the film frame is byte-identical before and after every interpreter change (hash recorded per change) |
-| H-F2 | named observer model: the declared ideal camera (exposure, ISO, shutter, aperture, sensor response) or the eye model; no fitted gain hidden in the raw layer |
-| H-F3 | diagnostics for the chosen look: raw radiance, tone-mapped-no-bloom, bloom/glare-only, exposure histogram; the warm outer tint of the early baseline is resolved: `--bh-mass` takes kg, the frame was 1e11 Msun and its outer disk was 2-4e3 K in the raw HDR (colour-temperature map), not a look effect |
-| H-F4 | look choices (tone curve, glare, starfield, white balance or grade) are declared presentation choices in the render metadata and never feed back into layers 1 or 2 |
-| H-F5 | 1920x1080 film frame approved by the user |
+| id | gate | state |
+| --- | --- | --- |
+| H-F1 | raw HDR radiance of the film frame is byte-identical before and after every interpreter change (hash recorded per change) | PASS 2026-12-05 (`scripts/compose_hero1_film_v1.py`, sha256 before = after for every compose) |
+| H-F2 | named observer model: the declared ideal camera (exposure, ISO, shutter, aperture, sensor response) or the eye model; no fitted gain hidden in the raw layer | recorded: `camera-rendered`, look `hdr`, camera `cinematic` / `full-frame`, ISO 100, 1/60 s, f/4, auto exposure on the p99.5 luminance of the raw HDR with -0.5 EV; the final and no-glare stages resolve the same exposure |
+| H-F3 | diagnostics for the chosen look: raw radiance, tone-mapped-no-bloom, bloom/glare-only, exposure histogram | produced by the same script (raw log-luminance, tone-mapped-no-glare, glare-only, histogram, contact sheet, `film_record.json`).  The warm outer tint of the early baseline is resolved: `--bh-mass` takes kg, the frame was 1e11 Msun and its outer disk was 2-4e3 K in the raw HDR, not a look effect |
+| H-F4 | look choices (tone curve, glare, starfield, white balance or grade) are declared presentation choices in the render metadata and never feed back into layers 1 or 2 | look chosen by the user: `hdr` (2026-12-05); glare, starfield and final EV still to be fixed |
+| H-F5 | 1920x1080 film frame approved by the user | not yet |
+
+Shadow defect found on the way (fixed, `3b571e0`): compose wrote rays
+that ended in a horizon capture as deferred sky, so the starfield and nebula
+were painted inside the black-hole shadow.  Captures are now black (resolved
+background sentinel `w = -2`).  G7: background-off routes byte-identical;
+with stars the raw HDR changes on exactly the capture pixels, and without
+glare the shadow is 0/255.  The film record re-checks this on every compose
+(shadow max <= 1/255 in the no-glare stage).  With glare on, the shadow is
+lifted to a mean of ~29/255 by veiling glare from the disk; that is a
+declared presentation effect.
+
+Reading the film frame: the dark band between the bright far-side disk image
+and the thin inner ring is lensed sky seen through the gap inside r_in
+(raw terminal `w = -3`), so with the starfield on it shows the nebula and
+lensed stars; with the background off it is black.  The curved boundary in
+the upper left is the disk/sky terminal transition, i.e. the outer edge of
+the disk (r_out = 300 M), not a defect.  At one sample per pixel the thin
+inner ring (higher-order disk image) aliases into a dotted line; that is a
+sampling limit of the raw HDR, to be handled by supersampling the film
+render, not by the look.
 
 Colour note: a physically correct thin disk is blue-white in the visible in
 its hot inner part; warmer film colours are a declared presentation choice
@@ -146,6 +166,5 @@ is right.
 - A starfield in the film frame is lensed by the same geodesics but is not
   part of any admitted claim; it stays an interpreter-side declared layer
   until a background-source contract exists.
-- An artefact-like curved boundary appears in the upper-left background of
-  the starfield baseline; not yet identified (disk outer edge or a
-  starfield-layer defect).
+- The starfield and nebula brightness are set at compose and are not
+  calibrated against the disk radiance; they stay a declared look layer.
