@@ -15,8 +15,10 @@ table read from `Blackhole/Metal/cie_cmf.metalh` (shared data, independent
 binary64 code).
 
 For each benchmark run it re-renders the identical command with the HDR output
-added, requires the collision64 bytes to equal the benchmark's (same rays),
-and scores three predeclared comparisons:
+added.  That selects the lite32 trace + HDR-file route (the film route), which
+writes no collision64, so primitives come from the benchmark's own collision64
+(hash-checked) and ray identity is gated by an exact HDR disk-mask == hit-mask
+match.  It scores three predeclared comparisons:
 
 A  implementation: renderer HDR vs the binary64 formula on the renderer's own
    primitives (same discretization).  Tests the shader arithmetic.
@@ -218,10 +220,21 @@ def run_one(
         raise RuntimeError(f"{run_id}: renderer failed ({completed.returncode})")
 
     width, height = int(production["width"]), int(production["height"])
-    collision_sha = sha256_file(collision)
-    same_rays = collision_sha == production["collision64SHA256"]
-    metadata = json.loads(Path(str(collision) + ".json").read_text())
-    records = np.fromfile(collision, dtype=bench.COLLISION_DTYPE)
+    # `--hdr-intermediate` selects the lite32 trace + HDR-file route (the film
+    # route) and writes no collision64.  Primitives therefore come from the
+    # benchmark's own collision64 (hash-checked), and the ray identity gate is
+    # an exact disk-mask == hit-mask match below.  Classic vs ClassicLite
+    # rounding differences are part of comparison A.
+    benchmark_collision = Path(production["collision64"])
+    collision_sha = sha256_file(benchmark_collision)
+    collision_intact = collision_sha == production["collision64SHA256"]
+    trace_path = next(
+        (line.split("=", 1)[1] for line in completed.stdout.splitlines()
+         if line.startswith("trace path=")),
+        "unknown",
+    )
+    metadata = json.loads(Path(str(benchmark_collision) + ".json").read_text())
+    records = np.fromfile(benchmark_collision, dtype=bench.COLLISION_DTYPE)
     hit = records["hit"] == 1
     g_r = records["v_disk"][:, 0].astype(np.float64)
     mu_r = -records["direct_world"][:, 3].astype(np.float64) - 1.0
@@ -232,13 +245,17 @@ def run_one(
         raise RuntimeError(f"{run_id}: HDR size {raw.size} != {width * height * 4}")
     raw = raw.reshape(height, width, 4)
     orientation = None
+    mismatch_by_orientation = {}
     for name, candidate in (("same", raw), ("flipped", raw[::-1])):
         disk = candidate.reshape(-1, 4)[:, 3] == 2.0
-        if np.array_equal(disk, hit):
+        mismatch_by_orientation[name] = int(np.count_nonzero(disk != hit))
+        if mismatch_by_orientation[name] == 0 and orientation is None:
             orientation, raw_flat = name, candidate.reshape(-1, 4)
-            break
+    same_rays = collision_intact and orientation is not None
     if orientation is None:
-        raise RuntimeError(f"{run_id}: HDR disk mask matches the hit mask in no orientation")
+        raise RuntimeError(
+            f"{run_id}: HDR disk mask != collision hit mask {mismatch_by_orientation}"
+        )
     hdr_rgb = raw_flat[hit, :3].astype(np.float64)
 
     color_factor = float(metadata["diskColorFactor"])
@@ -284,6 +301,9 @@ def run_one(
         "hitCount": int(np.count_nonzero(hit)),
         "collision64SHA256": collision_sha,
         "benchmarkCollision64SHA256": production["collision64SHA256"],
+        "benchmarkCollisionIntact": collision_intact,
+        "hdrTracePath": trace_path,
+        "hdrDiskMaskMismatchByOrientation": mismatch_by_orientation,
         "sameRaysAsBenchmark": same_rays,
         "hdrSHA256": sha256_file(hdr),
         "hdrRowOrientationVsCollision": orientation,
