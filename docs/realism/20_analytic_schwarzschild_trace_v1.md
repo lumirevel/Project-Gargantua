@@ -1,0 +1,170 @@
+# Analytic Schwarzschild trace route v1 (physics: geodesics)
+
+Status: DRAFT contract, 2026-12-05.  Not accepted yet: the thresholds below
+are proposals and are fixed only when the user accepts this document, before
+any result of this route exists.
+
+## Why
+
+HERO-1 is a static observer at r ~ 60 rs looking at a geometrically thin,
+optically thick equatorial disk around a Schwarzschild hole.  The production
+route integrates every ray with an adaptive step (`schwarzschild.metalh`),
+and its cost grows near the critical curve: the HERO-1 `--ssaa 4` trace takes
+6 min 19 s for 33.2 M rays, and long tiles near the hole were what the macOS
+GPU watchdog discarded (doc 18).  Doc 18 also shows that 4 x 4 still leaves
+a p99.9 sub-pixel tail on the eddy streaks and the photon ring, so higher
+sampling is wanted, not less.
+
+In Schwarzschild every null geodesic stays in one plane through the hole and
+is fixed by its impact parameter b.  Along the ray, u = M / r obeys
+
+    (du/dphi)^2 = 1/b^2 - u^2 (1 - 2u)          (M = 1)
+
+whose solutions are elliptic functions of phi.  The disk event of a ray is
+therefore a closed-form function of (b, the ray plane, the observer radius):
+no step size, no step limit, and the same cost for every pixel.  The
+production route already uses this for the sky tail beyond the escape sphere
+(`trace_schwarzschild_remaining_azimuth_v1`, 4-node Gauss-Legendre in u).
+
+References (reading only; no code is copied): Bruneton 2020 (arXiv
+2010.08735, precomputed tables, 1e-3 accuracy, at most two disk crossings:
+not enough here), Gralla & Lupsasca 2020 (closed-form Kerr null geodesics,
+a = 0 limit), Cardenas-Avendano, Lupsasca & Zhu 2023 (AART, lensing bands).
+
+## Scope
+
+In scope (v1):
+
+- metric `schwarzschild` (or Kerr with spin exactly 0, which already runs in
+  the Schwarzschild chart);
+- observer `static` at finite radius, any orientation and roll;
+- thin opaque equatorial disk, inner and outer radii as configured
+  (`r_in`, `P.re`), every source model whose thin-route emission depends
+  only on the event lanes listed below (HERO-1: `mri-eddy-thin-disk-v1`);
+- terminals: disk hit, horizon capture, outer escape.
+
+Out of scope, refused with a message naming the reason: spin != 0, boosted or
+worldline observers, thick / volume / GRMHD / atlas-volume / cloud modes,
+returning radiation, ray bundles, any visible mode whose trace reads more
+than the event lanes.  A refusal never falls back silently.
+
+## Definition
+
+- Opt-in flag `--trace-route analytic-schwarzschild` (default `integrated`
+  keeps every existing product byte-identical).  No change to
+  `CollisionInfo`, `CollisionLite32`, packed params layout or compose.
+- Per pixel, from the camera launch already used by the production route
+  (same static-observer tetrad, same launch direction, so the same b and the
+  same ray plane):
+  1. Walk the backward ray in its plane from the observer at u_obs.  Each
+     time the ray reaches the equatorial plane (phi_plane = phi_cross + k pi
+     in that plane's own angle) evaluate u there in closed form.  The first
+     crossing with r_in <= r <= r_out is the disk event (opaque disk).
+  2. Otherwise the ray is captured (it reaches u = 1/2 before any valid
+     crossing; only possible for b < 3 sqrt(3)) or escapes (it reaches the
+     production escape sphere `trace_outer_escape_radius_for_observer_m`).
+  3. Crossings are counted (order n = number of equatorial crossings before
+     the event, n = 0 for the direct image); n is reported in a debug output,
+     not in the raw.
+- The event lanes written are exactly those of
+  `trace_store_schwarzschild_surface_hit` / the escape and capture writers:
+  `ct` (in the production route's time coordinate, including its
+  observer-time reference), `v_disk` (g, cylindrical radius, vrRatio), `T`,
+  `direct_world` (observer-side direction as now), `emit_r_norm`,
+  `emit_phi` (world disk azimuth), `emit_z_norm` (0), and the limb cosine
+  mu_emit through the same `trace_schwarzschild_thin_transfer_factors`.
+  The photon 4-momentum at the event is reconstructed analytically from
+  (b, u, sign du/dphi) and goes through the same transfer function, so g and
+  mu are computed by the same code as now from a different event.
+- Sky: the escape direction is the closed-form asymptotic direction from the
+  escape sphere, as the production route already computes it.
+- Time: dt/dphi along the ray is integrated in u by fixed-order quadrature
+  per monotonic u-segment (the integrand is smooth after the standard
+  substitution at turning points); order and substitution are declared in
+  the implementation note, and its error is part of S1.
+- Precision: GPU binary32.  Near the critical curve (|b - b_c| small) the
+  elliptic modulus approaches 1 and the number of half-turns grows; the
+  route must either resolve n correctly or classify the ray as the
+  production route classifies unresolved rays (it may not invent a hit).
+
+## Reference
+
+- CPU reference (the arbiter): an independent double-precision
+  implementation, written separately from the GPU code, integrating the same
+  first-order equations in u with an adaptive high-order method
+  (relative tolerance 1e-12) from the same launch (b, ray plane, u_obs),
+  returning terminal, n, r, world phi, t, g and mu at the first valid
+  crossing.  Its own convergence is shown by halving the tolerance
+  (differences below 1e-9 relative).
+- Production raws: HERO-1 `--ssaa 2` `e73d2e3b...` and `--ssaa 4`
+  `7267047a...` (integrated route).
+- Gyoto (H-P1 stack) spot checks of shadow edge and n = 1 ring position, if
+  the CPU reference and the production route disagree in a way S1 cannot
+  arbitrate.
+
+## Acceptance (proposed; fixed at acceptance, before validation)
+
+Validation frame: HERO-1 (camera, disk and source exactly as approved H-F5),
+`--ssaa 2` (raw 3840 x 2160) for S1 - S3, `--ssaa 4` for S4 - S5.
+
+- S0 (no-op): without the flag every product is byte-identical to the
+  product before this change (HERO-1 raw `7267047a...` re-traced, and the
+  regression set of the repository's own checks).
+- S1 (event accuracy, against the CPU reference), on 20,000 pixels:
+  12,000 uniform random, 4,000 within the photon-ring window of doc 17 flag 3
+  (b in [b_c - 3 db_px, b_c + 0.9 M]), 4,000 within 1 raw pixel of the disk
+  inner / outer edge or of a terminal-class boundary.  For each quantity the
+  analytic route's error and the integrated route's error on the same pixels
+  are both reported.
+  - terminal class and n identical to the reference for >= 99.99 % of the
+    sampled pixels outside the near-critical band |b - b_c| < 1e-4 M, and
+    every mismatch inside that band or at a disk edge (within 1e-4 rs);
+  - on agreeing disk hits, p99.9 of: |dr| / r <= 1e-5, |d phi_world|
+    <= 1e-5 rad, |d t| / t <= 1e-5, |d g| / g <= 1e-5, |d mu| <= 1e-5;
+  - non-inferiority: for each of these quantities the analytic p99.9 error
+    is <= the integrated route's p99.9 error, or both are <= the threshold.
+- S2 (radiance, against the integrated raw `e73d2e3b...`): over raw pixels,
+  terminal class identical for >= 99.99 %; on disk hits in both, relative
+  RGB luminance difference p50 <= 1e-4 and p99 <= 2e-3 (2e-3 is above the
+  1.4e-3 p99 that the integrated route itself moved under its H-P3 fix, the
+  scale at which the eddy texture is sensitive to the event position).
+  Arbitration, fixed now: if S2 fails, the 2,000 worst disagreeing pixels
+  are recomputed by the CPU reference; S2 passes only if the analytic route
+  is the closer one for >= 95 % of them (the disagreement is then an error
+  of the integrated route and is reported as such, H-P3 style).
+- S3 (photon ring orders): within the ring window, the share of disk hits
+  with n = 0, 1, 2, >= 3 and their flux shares match the CPU reference
+  within 1 % absolute each; rays with n >= 2 exist in the analytic raw
+  wherever the reference has them outside the near-critical band.
+- S4 (cost): HERO-1 `--ssaa 4` trace wall time <= 10 % of the integrated
+  route's 6 min 19 s on the same machine, no GPU recovery discard in the run
+  (a discard is reported, and the run is repeated once; a second discard
+  fails S4).  No new CPU-GPU synchronisation per tile.
+- S5 (end to end): the approved film command with the analytic raw at
+  `--ssaa 4` composes; output pixels differing from the approved H-F5 frame
+  `d3708821...` by > 2 LSB are <= 0.5 %, and the difference map is shown to
+  the user.  This is a consistency check, not a look approval.
+
+A failure is reported as a failure; thresholds are not changed after a
+result.  A follow-up needs a new contract version.
+
+## Debug outputs
+
+- crossing order n per pixel (0, 1, 2, >= 3, capture, escape);
+- |b - b_c| / db_px map (near-critical band);
+- S1 / S2 difference maps and the arbitration list;
+- per-tile GPU time for both routes.
+
+## Risks
+
+- The time coordinate and its observer reference must match the integrated
+  route exactly; a constant offset passes geometry checks but shifts the
+  eddy flow pattern.  S1 checks t, S2 catches the radiance effect.
+- binary32 near b_c: the analytic route may resolve rays the integrated
+  route marks unresolved, or the reverse; both are reported, neither is
+  silently filled.
+- `trace_schwarzschild_thin_transfer_factors` and the source sampler are
+  shared; any change to them is out of scope of this route and would need
+  its own commit and checks.
+- Speed gain moves the bottleneck to compose and the starfield footprint at
+  high `--ssaa`; that is reported, not optimised here.
