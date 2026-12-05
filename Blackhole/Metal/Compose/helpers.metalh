@@ -3530,13 +3530,16 @@ static inline float3 comp_add_aperture_diffraction(float3 base,
 // same gathers into continuous kernels. Must match
 // RenderComposeFullGPUPhase.composePyramidLayout on the host.
 // ---------------------------------------------------------------------------
-constant uint COMP_PYR_MAX_LEVELS = 8u;
+// 10 so a --ssaa 4 raw (7680 x 4320) reaches the same coarsest output-pixel
+// octave as --ssaa 2; frames whose short side is <= 2559 raw px stop at 8
+// or fewer through the >= 5 texel rule, so they are unchanged.
+constant uint COMP_PYR_MAX_LEVELS = 10u;
 
 struct CompPyrLayout {
     uint levels;
-    uint w[8];
-    uint h[8];
-    uint off[8];
+    uint w[COMP_PYR_MAX_LEVELS];
+    uint h[COMP_PYR_MAX_LEVELS];
+    uint off[COMP_PYR_MAX_LEVELS];
 };
 
 struct CompPyrStep {
@@ -3639,11 +3642,15 @@ static inline float3 comp_add_aperture_diffraction_pyr(float3 base,
     if (!(strength > 1e-6)) return base;
     uint spikeCount = uint(clamp(C.cameraDiffractionParams.y, 2.0, 32.0));
     float rot = C.cameraDiffractionParams.z;
-    float d0 = clamp(C.cameraDiffractionParams.w, 0.75, 24.0);
+    // d0 (and the 1.75 floor) are sensor pixels; the taps run in raw pixels,
+    // so both scale with the ssaa factor (doc 18).  Unscaled, the core was
+    // 1 / ds of a sensor pixel wide and the halo changed with --ssaa.
+    float dsF = float(max(C.downsample, 1u));
+    float d0 = clamp(C.cameraDiffractionParams.w, 0.75, 24.0) * dsF;
 
     float frameW = float(max(C.fullInputWidth, 2u) - 1u);
     float frameH = float(max(C.fullInputHeight, 2u) - 1u);
-    float dMin = max(1.75, 0.6 * d0);
+    float dMin = max(1.75 * dsF, 0.6 * d0);
     float dMax = max(0.46 * min(frameW, frameH), dMin * 4.0);
     float beadFreq = 0.55 / d0;
     const float3 lamRatio = float3(1.0 / 1.114, 1.0, 1.0 / 0.847); // 612/549/465 nm vs green
@@ -3686,12 +3693,18 @@ static inline float3 comp_add_cinematic_flare_pyr(float3 base,
     uint profile = (C.cameraProfile != 0u) ? C.cameraProfile : ((C.cameraModel == 2u) ? 2u : 0u);
     if (profile < 2u || !(s > 1e-6)) return base;
 
-    float3 glow = comp_pyr_sample_level(pyrGlow, p, 0u, srcPos);
+    uint ds = max(C.downsample, 1u);
+    // The glow octaves are camera (output-pixel) octaves: pyramid level 0 is
+    // one output pixel at --ssaa 2; at --ssaa 4 that is level 1, whose
+    // accumulated glow sums the same output-pixel octaves (doc 18).
+    uint glowLevel = 0u;
+    for (uint k = ds; k >= 4u; k >>= 1u) glowLevel += 1u;
+    glowLevel = min(glowLevel, p.levels - 1u);
+    float3 glow = comp_pyr_sample_level(pyrGlow, p, glowLevel, srcPos);
 
     float2 frame = float2(max(float(C.fullInputWidth) - 1.0, 1.0), max(float(C.fullInputHeight) - 1.0, 1.0));
     float2 center = 0.5 * frame;
     float2 v = srcPos - center;
-    uint ds = max(C.downsample, 1u);
     uint ghostLevel = min(p.levels - 1u, 3u + ((ds >= 4u) ? 2u : ((ds >= 2u) ? 1u : 0u)));
     const float kGhost = 0.62;
     const float disp = 0.035;

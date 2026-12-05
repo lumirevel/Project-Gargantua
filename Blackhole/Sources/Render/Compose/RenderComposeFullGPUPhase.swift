@@ -36,7 +36,8 @@ enum RenderComposeFullGPUPhase {
     static func composePyramidLayout(width: Int, height: Int) -> ComposePyramidLayout {
         let m = min(width, height)
         var levels = 1
-        while levels < 8 && (m >> (levels + 1)) >= 5 { levels += 1 }
+        // Must match COMP_PYR_MAX_LEVELS (Compose/helpers.metalh).
+        while levels < 10 && (m >> (levels + 1)) >= 5 { levels += 1 }
         var w = [Int](), h = [Int](), off = [Int]()
         var total = 0
         for k in 0..<levels {
