@@ -1,0 +1,111 @@
+# Binet trace route as the Schwarzschild thin-disk default v1 (physics: geodesics)
+
+Status: contract, fixed 2026-12-06 before any validation run.  Parent:
+doc 20 (Binet route, validated on HERO-1 in Result v3).
+
+## What changes
+
+1. Route fix (be68535): the Binet crossing window hands the production
+   segment `phiStop = target + delta` instead of `target`.
+2. Default: the Binet route (`FC_TRACE_ROUTE = 1`) becomes the default
+   trace route.  `BH_TRACE_ROUTE=integrated` selects the integrated route
+   (the pre-change default); `BH_TRACE_ROUTE=binet` stays accepted.
+3. Scope gate in the kernel: the Binet route is engaged only for the
+   Schwarzschild surface trace with `FC_PHYSICS_MODE == 0` (thin source),
+   no disk volume, and an exact plane launch (static camera launch).  Thick,
+   precision, GRMHD and volume modes, worldline observers and all Kerr
+   metrics keep the integrated route unchanged.
+
+## Why
+
+doc 20 measured ~35x less trace time on HERO-1 at the production
+integrator's accuracy.  Keeping the route behind an environment variable
+means no render benefits.  Before making it the default, its scope has to
+be shown on scenes other than HERO-1.
+
+## Prototype findings (2026-12-06, exploration; not scored)
+
+Five extra static-camera scenes (B: camX 60 camZ 30 fov 30; C: camX 20
+camZ 20 fov 45; D: camX 10 camZ 60 fov 30; E: camX 200 camZ 2 fov 12; F:
+camX 8 camZ 3 fov 70; all roll 0, rs units) rendered at 1920 x 1080
+`--ssaa 2` with both routes:
+
+- Trace time 10x - 90x lower (integrated 37 s - 5:17, Binet 3.2 - 4.5 s).
+- Route-vs-route radiance (doc 20 S2 metrics) passed on all five.
+- Class mismatches, arbitrated with the doc 20 double reference:
+  - C: the Binet route lost 2 regular n = 0 hits (r 18.1 M) - the window
+    bug fixed by be68535; after the fix C has 0 mismatches.
+  - D: the integrated route is wrong on 2 pixels whose disk crossing is at
+    the periapsis (dr/dphi ~ 0, r 18.75 M); it marks them invalid and the
+    trace fails closed (exit 3).  The Binet route gets them right.  This is
+    a pre-existing integrated-route defect, recorded here, not fixed here.
+  - E: 2 pixels at r = 300.000145 M, 1.45e-4 M outside r_out (edge).
+
+## Validation scenes
+
+A = HERO-1 (camX 60 camZ 5 fov 30 roll -8), B - F as above, and two scenes
+not looked at before this contract: G: camX 30 camZ -15 fov 40 roll 20
+(observer below the disk plane); H: camX 120 camZ 40 fov 20 roll 0.  All
+other flags are the HERO-1 base (val20 `BASE`).  Product: a fresh build of
+the implementation commit with an isolated derived-data path.
+
+## Reference
+
+doc 20 `ref20.py` (double RK4 in the plane angle, landing on every
+crossing), with the camera (position, roll, fov) and the escape radius
+(`max(450, r0 + max(4, r0 / 8))` M, the production rule) taken per scene;
+otherwise unchanged.  Samples: seed 22 (not used before), per scene 12,000
+uniform, 4,000 ring-window, min(4,000, population) class-boundary pixels,
+on 3840 x 2160 `--ssaa 1 --collisions-out` frames.
+
+## Acceptance (fixed now)
+
+- D0 (opt-out): with `BH_TRACE_ROUTE=integrated`, HERO-1 `--ssaa 2` and
+  `--ssaa 4` raws are byte-identical to the approved raws (e73d2e3b and
+  7267047a).
+- D1 (scope gate): HERO-1 camera with `--disk-mode thick`, 1920 x 1080
+  `--ssaa 1`: the default product is byte-identical to the
+  `BH_TRACE_ROUTE=integrated` product.
+- D2 (geodesic accuracy, per scene A - H, default route = Binet):
+  - D2a: class and order agree with the reference on >= 99.99 % of sampled
+    pixels outside |b - b_c| < 1e-4 M, and every route mismatch lies in that
+    band or at a disk edge (crossing radius within 1e-4 rs of r_in or
+    r_out).  Integrated-route mismatches are reported, not gated.
+  - D2b: on agreeing n = 0 disk hits with |b - b_c| >= 0.05 M, p99.9 of
+    |dr| / r, |d phi_world|, |dt| / t, |dg| / g, |d mu| each <= 1e-5.
+  - D2c (pooled over all eight scenes): on agreeing hits with
+    |b - b_c| >= 0.02 M and (n >= 1 or |b - b_c| < 0.05 M), per quantity,
+    per-ray errors floored at 1e-9: geometric mean of route / integrated
+    <= 1.25, and route p99.9 <= 2 x integrated p99.9 or both <= 1e-5.  At
+    least 2,000 rays pooled.  Per-scene values are reported.
+  - D2d: every sampled pixel with |b - b_c| < 0.02 M has a byte-identical
+    collision record in both routes.
+- D3 (radiance, per scene, 1920 x 1080 `--ssaa 2` raws, route vs
+  integrated): terminal class agreement >= 99.99 %, disk-pixel relative
+  luminance p50 <= 1e-4 and p99 <= 2e-3, flux ratio within 1e-3 of 1.
+  Every class-mismatch pixel is checked against the reference: the route
+  is right, or the pixel is at a disk edge or in the 1e-4 M band.  A scene
+  whose integrated run fails closed (as D in the prototype) is compared on
+  the raw it wrote, and the failure is reported.
+- D4 (HERO-1 end to end): default-route `--ssaa 4` trace <= 37.9 s with 0
+  discarded buffers, and the approved film command on that raw differs
+  from d3708821 by > 2 LSB on <= 0.5 % of pixels.
+- D5 (HERO-1 photon-ring orders): doc 20 S3 on the seed-22 HERO-1 sample.
+
+A failure is reported as a failure; thresholds are not changed after a
+result.  A follow-up needs a new contract version fixed before its run.
+
+## Debug outputs
+
+Per scene: collision frames of both routes, the S1 json and samples, the
+D3 json and the mismatch arbitration list; HERO-1 film stage sheet.
+
+## Risks
+
+- Scenes outside A - H (moving observers are out of scope by the gate;
+  very close cameras inside ~4 rs; disks with r_in < 6 M) are not covered.
+- The integrated-route periapsis defect (prototype scene D) remains for
+  `BH_TRACE_ROUTE=integrated` and for out-of-scope modes that use the
+  integrated Schwarzschild surface route.
+- Pipeline-archive cache keys change for the default; the first render
+  after the change recompiles.
