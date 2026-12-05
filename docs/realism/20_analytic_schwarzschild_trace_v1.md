@@ -242,3 +242,49 @@ byte-identical (1080p HERO-1 raw `cmp`-equal).
      round-off on that band.
   2. the photon-ring band (n = 0 - 4 near r = 6 M), the near-critical
      sensitivity already declared for H-P3.
+
+## Result v1 (2026-12-06): FAILED S1; S0, S2 - S5 PASS
+
+Product `dd_an` (code `e66870a`), runs and scripts in `/private/tmp/bh_ks/val20/`
+(`val.sh`, `ref20.py`, `score20.py`; `s1_S1.json`, `s23.json`, `s5.json`).
+
+- S0: PASS.  Default route, same product: HERO-1 `--ssaa 2` raw `cmp`-equal to
+  `e73d2e3b...`, `--ssaa 4` raw `cmp`-equal to `7267047a...`, 1080p raw equal
+  to the pre-change product.  The repository has no further regression suite
+  for the trace.
+- S1: FAIL (accuracy and non-inferiority; class and n pass).  20,000 pixels
+  (seed 20; 12,000 uniform, 4,000 ring window, 4,000 class-boundary pixels of
+  the integrated raw); reference converged to 3e-10 (r) under step halving.
+  - terminal class and n: 100 % identical to the reference for both routes,
+    0 mismatches.
+  - p99.9 on agreeing disk hits (threshold 1e-5 each):
+
+    | | r rel | phi | t rel | g rel | mu |
+    |---|---|---|---|---|---|
+    | Binet | 4.9e-4 | 4.9e-7 | 1.1e-4 | 5.9e-5 | 7.6e-5 |
+    | integrated | 5.4e-4 | 5.0e-7 | 1.0e-4 | 5.2e-5 | 6.9e-5 |
+
+    Both routes fail the absolute threshold; Binet is not non-inferior on t,
+    g and mu.  By stratum, p99.9 of r: uniform 2.8e-6 (integrated 2.4e-6),
+    ring window 4.6e-4 (5.9e-4), class boundary 4.4e-3 (1.5e-3).  The
+    largest errors are n = 2 - 3 rays with b - b_c = 3e-4 to 7e-3 M, just
+    outside the 1e-4 M near-critical band: binary32 sensitivity near the
+    photon orbit, where the Binet RK4 skip-ahead is worse than the adaptive
+    DP45 production integration (worst r error 1.8e-2 vs 3.2e-3).
+- S2: PASS.  Against `e73d2e3b...`: terminal class 100 % identical, disk
+  luminance p50 1.1e-6, p99 8.2e-5 (p99.9 8.4e-4), flux ratio 1.0.
+- S3: PASS.  Ring stratum: n = 0 / 1 / 2 / >= 3 hit shares 0.869 / 0.125 /
+  0.006 / 0 and flux shares 0.809 / 0.183 / 0.008 / 0 identical to the
+  reference grouping; all 14 n >= 2 reference hits outside the band are
+  n >= 2 in the route.
+- S4: PASS.  `--ssaa 4` trace 10.1 s vs 6 min 15 s (summed tile GPU time
+  15.6 s vs 729.6 s), no GPU recovery discard; the route adds no host
+  synchronisation (kernel-only change).
+- S5: PASS.  Film from the Binet `--ssaa 4` raw vs H-F5 `d3708821...`: 0 pixels
+  > 2 LSB, max 2 LSB.
+
+The route is therefore not validated and does not replace the integrated
+route.  The thresholds stay as they are; a follow-up is a new contract
+version decided before its own validation.  Two facts for that decision:
+the integrated route itself does not meet 1e-5 at p99.9 near the critical
+curve, and the Binet route is worse than it only there.
