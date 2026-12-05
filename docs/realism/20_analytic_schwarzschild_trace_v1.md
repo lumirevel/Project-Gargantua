@@ -413,3 +413,39 @@ re-timed on the fresh 4x4 run.
 
 A failure is reported as a failure; thresholds are not changed after a
 result.
+
+## Result v3 (2026-12-06): PASS (S0 - S5)
+
+Route 8398e48, fresh build dd_an from 17902aa (clean tree).  The fresh
+`--collisions-out` frame, 2x2 raw and 4x4 raw are `cmp`-equal to the v2
+frames (val20b), so S0, S2, S3 and S5 carry over from Result v2 as the
+contract allows.  Scoring: `ref20.py` with `BH_REF_SEED=21`, output
+/private/tmp/bh_ks/val20c.
+
+Sampling deviation (recorded, thresholds untouched): the class-boundary
+stratum holds only 18,304 pixels at 3840 x 2160, fewer than the 20,000 the
+contract named, so every boundary pixel was taken (census).  Sample: 60,000
+uniform + 20,000 ring-window + 18,304 boundary = 98,304 pixels.
+
+| Gate | Result | Value |
+| --- | --- | --- |
+| S0 | PASS | carried over from v2 (default 2x2 and 4x4 raws byte-identical to the approved raws) |
+| S1a | PASS | class and n agree on 100 % outside the 1e-4 M band, 0 mismatches |
+| S1b | PASS | 68,800 n = 0 hits, p99.9: r 2.8e-6, phi 4.2e-7, t 2.0e-6, g 4.0e-7, mu 3.7e-7 (limit 1e-5) |
+| S1c | PASS | 4,881 rays (>= 2,000); geometric-mean ratio r 1.045, phi 1.047, t 1.078, g 1.032, mu 1.025 (limit 1.25); p99.9 ratio r 1.22, phi 1.10, t 1.16, g 1.20, mu 1.03 (limit 2) |
+| S1d | PASS | 3,151 production-set pixels, collision records byte-identical |
+| S2 | PASS | carried over from v2 (flux ratio 1.0000001, disk rel p99 8.2e-5) |
+| S3 | PASS | carried over from v2 (order shares identical) |
+| S4 | PASS | fresh 4x4 trace 10.7 s (limit 37.9 s), 0 discarded buffers; default route 6:09 |
+| S5 | PASS | carried over from v2 (film vs d3708821: max 1 LSB, 0 % > 2 LSB) |
+
+What this validates: on the HERO-1 Schwarzschild thin-disk scene the Binet
+route reproduces the production integrator's collision records within
+1e-5 on direct images and without material loss on higher-order and
+near-critical rays, at ~35x less trace time.  What it does not: other
+scenes (inclination, spin != 0, volume or thick disks are out of scope), and
+the shared binary32 floor of both routes on n >= 1 images (~2e-4 in r at
+p99.9), which remains a property of the production integrator too.
+
+Status: v3 validated.  Not merged; merging into wip and making the route
+the default for Schwarzschild thin-disk renders are separate decisions.
