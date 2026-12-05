@@ -1,6 +1,7 @@
 # SSAA linear pixel integral v1 (interpreter)
 
 Status: contract written 2026-12-05, before any result.  Result: L1-L3 PASS (see Result v1).
+Lens scale with `--ssaa` fixed in v1.1 (look change at `--ssaa 2`, awaiting approval).
 
 ## Why
 
@@ -71,9 +72,58 @@ result.
 - Effect at 2 x 2 on HERO-1: 1.06 % of output pixels change, 0.095 % by more
   than 2 LSB.  The difference grows with N and with sub-pixel contrast.
 
+## v1.1: camera optics in output pixels (2026-12-05)
+
+The first 4 x 4 HERO-1 film (raw below) showed a weaker glare in the shadow
+than the 2 x 2 film (shadow mean 19.45 vs 23.11 8-bit, 4.75 % of output pixels
+> 2 LSB apart with only the optics differing).  The camera optics are
+defined in sensor (output) pixels but two of them ran in raw pixels:
+
+- Aperture diffraction: the core width `d0` and its 1.75 px floor were raw
+  pixels, so the core was 1 / ds of a sensor pixel wide and its halo changed
+  with `--ssaa`.  Both now scale with the ssaa factor.
+- Cinematic flare glow: it read pyramid level 0 (2 raw px), one output pixel
+  at `--ssaa 2` but half of one at `--ssaa 4`.  It now reads the level that
+  is one output pixel (level 1 at `--ssaa 4`), and the pyramid allows 10
+  levels (was 8) so a 7680 x 4320 raw reaches the same coarsest output-pixel
+  octave.  Frames whose short side is below 2560 raw px still stop at 8 or
+  fewer levels through the >= 5 texel rule.
+
+The ghost level and the PSF wing radii were already ssaa-aware.  `--ssaa 1`
+is unchanged by construction (ds = 1, same level count); `--ssaa 2` keeps the
+glow and the pyramid and changes only through the diffraction scale.
+
+Check (approved H-F5 film settings, linear integral):
+
+| | shadow mean (8-bit) | 2x2 vs 4x4, > 2 LSB | > 8 LSB |
+|---|---|---|---|
+| before (diffraction only isolated) | 23.11 / 19.45 | 4.75 % | |
+| after (diffraction only isolated) | 29.30 / 29.25 | 0.21 % | |
+| after, full film | | 0.20 % | 0.082 % |
+
+The 2 x 2 film changes against the approved H-F5 frame (`5ef35c13...`):
+6.85 % of output pixels > 2 LSB, 1.79 % > 8 LSB, mostly the glare in the
+shadow (shadow mean 23.4 -> 29.5); image mean luma 125.57 -> 126.16.  That is
+a look change and goes to the user for approval before it replaces H-F5.
+
+## 4 x 4 HERO-1 (2026-12-05)
+
+- Raw: 7680 x 4320 `--ssaa 4`, 40 tiles, 6 min 20 s trace, completed with
+  the trace in-flight back-off of `exp/trace-gpu-scheduling` (a33650d) after
+  GPU recovery discards; a second run of the same command gave a
+  byte-identical raw.
+- Convergence (contract above, not scored): the 16 raw samples of each
+  disk-only output pixel split into two interleaved halves of 8 (checker
+  within the 4 x 4 block), raw record luminance, |h1 - h2| / (h1 + h2) over
+  1,908,924 output pixels: p50 2.9e-5, p99 0.0021, p99.9 0.086.  The p99.9
+  tail sits on the eddy streaks and the photon ring, which 4 x 4 still does
+  not resolve fully.
+- Film (v1.1 optics, linear integral): 0.20 % of output pixels differ from
+  the v1.1 2 x 2 film by > 2 LSB.  The photon ring is visibly less dotted
+  than at 2 x 2 but not continuous.
+
 ## Known limits
 
-- The diffraction core is still not scaled by the ssaa factor (doc 16).
 - The MRI preview-eye kernels keep display averaging.
 - `--ssaa 4` at a 7680 x 4320 raw ran into a GPU hang with 1024-pixel tiles
   and one invalid ray with 512-pixel tiles before (doc 16); the trace for
@@ -87,6 +137,5 @@ result.
   reproduced its earlier raw byte-for-byte; a 3840 x 2160 fov-15 crop at the
   4 x 4 pixel scale failed the same way.  Not a single bad ray: the cost per
   ray grows at finer pixel scale near the hole, and the watchdog ends long
-  command buffers while the display is busy.  The uniform 4 x 4 HERO-1 frame
-  therefore waits on a trace-scheduling fix (time-sliced dispatch), which is
-  a separate change.
+  command buffers while the display is busy.  Resolved by the trace
+  in-flight back-off (see 4 x 4 HERO-1 above).
