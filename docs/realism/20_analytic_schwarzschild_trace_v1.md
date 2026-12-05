@@ -1,8 +1,13 @@
 # Analytic Schwarzschild trace route v1 (physics: geodesics)
 
-Status: DRAFT contract, 2026-12-05.  Not accepted yet: the thresholds below
-are proposals and are fixed only when the user accepts this document, before
-any result of this route exists.
+Status: ACCEPTED by the user 2026-12-06 for validation of the Binet
+skip-ahead route (`e66870a`).  The acceptance thresholds and the sample design
+are the ones of the draft `f05d106`, committed before any result of any route
+of this kind existed, and are unchanged.  Exploratory results of the route
+(section at the end) were seen before this acceptance; because of that the
+thresholds were not touched, and only the Definition, Reference and scoring
+details were amended to describe the route that exists (section "Amendment
+at acceptance").
 
 ## Why
 
@@ -86,6 +91,46 @@ than the event lanes.  A refusal never falls back silently.
   elliptic modulus approaches 1 and the number of half-turns grows; the
   route must either resolve n correctly or classify the ray as the
   production route classifies unresolved rays (it may not invent a hit).
+
+## Amendment at acceptance (2026-12-06, before scoring)
+
+The route under validation is not the closed form above; it is the Binet
+skip-ahead of `e66870a`:
+
+- Opt-in through the environment `BH_TRACE_ROUTE=binet` (Metal function
+  constant 7), not a CLI flag; default 0 keeps the pipelines and their archive
+  key unchanged.  S0 applies to the default.
+- Between disk-plane crossings the backward ray is advanced in its plane
+  angle phi by compensated binary32 RK4 on s'' = 3 s^2 - s (s = M / r) and on
+  the outgoing-EF time, du/dphi = -(1 - ell s') / (w ell s^2).  Before each
+  crossing whose radius can lie in [0.95 min(r_emit_min, r_in), 1.05 r_out]
+  the state is converted back to the reduced Hamiltonian state and the
+  production loop takes the crossing segment (hit refinement, transfer, g,
+  mu, source); inside the photon sphere moving inward the production loop
+  runs to the end.  Near-radial rays (ell <= 1e-3), rays in the equatorial
+  plane and non-static launches use the production route throughout.
+- The crossing order n is not written by the route.  For scoring, the route's
+  n is the index k of the reference crossing whose (r, world phi) is nearest
+  to the route's hit record (relative r plus |d phi|).
+- mu is read from `direct_world.w = -(1 + mu)` of the collision record; t
+  from `ct`; g from `v_disk.x`; r from `emit_r_norm`; world phi from
+  `emit_phi`.
+- S1 uses collision records of a 3840 x 2160 `--ssaa 1` trace (the same rays
+  as the raw of the `--ssaa 2` frame) of both routes.  The edge stratum is
+  the set of pixels whose terminal class in the integrated `--ssaa 2` raw
+  differs from one of its 8 neighbours.  The near-critical band and the ring
+  window use b from the exact static-observer launch.
+- S3 is computed on the S1 ring-window stratum; flux shares use the route's
+  raw luminance, grouped by the route's n and by the reference n.
+- Reference: double-precision RK4 in phi on the same Binet equation plus BL
+  time, per-ray step h = min(1e-3 rad, 1e-3 s / |s'|), landing exactly on
+  each crossing angle; capture once s > 1/3 moving inward (no turning point
+  and no disk inside the photon sphere for r_in = 6 M), escape once
+  s <= M / r_escape moving outward; g and mu from the exact photon momentum
+  and the production emitter model (circular, local speed
+  sqrt(M / (r - 2M)), radial ratio and boost read from the run).  It shares
+  the equation with the route's skip-ahead, not its code, precision or the
+  production crossing segment; convergence by halving h.
 
 ## Reference
 
