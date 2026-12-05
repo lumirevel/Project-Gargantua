@@ -929,7 +929,19 @@ enum ParamsBuilderVisual {
         let dofByte = UInt32(max(0, min(255, Int(round(Double(lensDofStrengthArg) / 4.0 * 255.0)))))
         let rotationTurns = apertureRotationTurns - floor(apertureRotationTurns)
         let rotationByte = UInt32(max(0, min(255, Int(round(Double(rotationTurns) * 255.0)))))
+        // --ssaa-integrate (doc 18): how the N x N raw samples of one output
+        // pixel combine. display = mean of shaded values (legacy default);
+        // linear = mean irradiance, shaded once. Bit 24 of cameraFlags.
+        let ssaaIntegrateName = stringArg("--ssaa-integrate", default: "display").lowercased()
+        guard ssaaIntegrateName == "display" || ssaaIntegrateName == "linear" else {
+            fail("--ssaa-integrate must be display or linear (got \(ssaaIntegrateName))")
+        }
+        let ssaaIntegrateLinear = ssaaIntegrateName == "linear"
+        if ssaaIntegrateLinear && cameraModelID == 3 {
+            fail("--ssaa-integrate linear is not defined for the human-eye camera model (per-raw-pixel local adaptation, doc 18)")
+        }
         let cameraFlags = (apertureBladesArg & 0xff) | ((rotationByte & 0xff) << 8) | ((dofByte & 0xff) << 16)
+            | (ssaaIntegrateLinear ? (UInt32(1) << 24) : 0)
         let composePrecisionName = stringArg("--compose-precision", default: "precise").lowercased()
         let composePrecisionID: UInt32 = (composePrecisionName == "fast") ? 0 : 1
 

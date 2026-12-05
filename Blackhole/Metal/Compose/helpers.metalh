@@ -230,6 +230,13 @@ static inline float comp_camera_dof_strength(constant ComposeParams& C) {
     return (float((C.cameraFlags >> 16u) & 0xffu) / 255.0) * 4.0;
 }
 
+// --ssaa-integrate linear (doc 18): bit 24 of cameraFlags.  The output pixel
+// is the mean of its N x N raw samples in scene-linear units (after the camera
+// optics taps), shaded once, instead of the mean of N x N shaded values.
+static inline bool comp_ssaa_integrate_linear(constant ComposeParams& C) {
+    return ((C.cameraFlags >> 24u) & 1u) != 0u;
+}
+
 static inline bool comp_camera_dof_enabled(constant ComposeParams& C) {
     uint profile = (C.cameraProfile != 0u) ? C.cameraProfile : ((C.cameraModel == 2u) ? 2u : 0u);
     return (C.analysisMode == 0u) &&

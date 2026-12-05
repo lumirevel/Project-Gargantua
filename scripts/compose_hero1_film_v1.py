@@ -98,6 +98,8 @@ def main() -> int:
     ap.add_argument("--camera-diffraction", type=float, default=0.5)
     # Declared background layer (H-F4); None keeps the renderer default.
     ap.add_argument("--ssaa", type=int, default=1, choices=(1, 2, 4))
+    ap.add_argument("--ssaa-integrate", default="display", choices=("display", "linear"),
+                    help="combine the ssaa samples as shaded values (display) or as irradiance (linear, doc 18)")
     ap.add_argument("--bg-star-density", type=float, default=None)
     ap.add_argument("--bg-star-strength", type=float, default=None)
     ap.add_argument("--bg-nebula-strength", type=float, default=None)
@@ -134,7 +136,7 @@ def main() -> int:
     glare = ["--camera-flare", repr(a.camera_flare), "--camera-psf-sigma", repr(a.camera_psf_sigma * S),
              "--camera-diffraction", repr(a.camera_diffraction)]
     if S > 1:
-        look += ["--ssaa", str(S)]
+        look += ["--ssaa", str(S), "--ssaa-integrate", a.ssaa_integrate]
     final = compose(a.repo, a.raw, out / "final.png", W, H, look + glare)
     no_glare = compose(a.repo, a.raw, out / "tone_mapped_no_glare.png", W, H, look + NO_GLARE)
 
@@ -206,7 +208,8 @@ def main() -> int:
     report = {
         "schema": "hero1-film-record-v1",
         "contract": "docs/realism/16_hero1_scene_contract_v1.md",
-        "ssaa": {"factor": S, "outputSize": [W, H], "rawSize": [RW, RH],
+        "ssaa": {"factor": S, "integrate": a.ssaa_integrate if S > 1 else "n/a",
+                 "outputSize": [W, H], "rawSize": [RW, RH],
                  "psfSigmaOutputPx": a.camera_psf_sigma, "psfSigmaRawPx": a.camera_psf_sigma * S},
         "raw": {"path": str(a.raw), "sha256Before": raw_sha_before, "sha256After": raw_sha_after,
                 "identity": {k: raw_meta.get(k) for k in RAW_IDENTITY_KEYS},

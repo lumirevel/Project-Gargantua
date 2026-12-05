@@ -1627,6 +1627,7 @@ kernel void composeBHLinearScientificLinear(constant ComposeParams& C [[buffer(0
     uint globalOutX = C.outOffsetX + gid.x;
     uint globalOutY = C.outOffsetY + gid.y;
     uint ds = max(C.downsample, 1u);
+    bool linearIntegral = comp_ssaa_integrate_linear(C);
     float3 acc = float3(0.0);
     uint count = 0u;
     for (uint sy = 0u; sy < ds; ++sy) {
@@ -1635,11 +1636,12 @@ kernel void composeBHLinearScientificLinear(constant ComposeParams& C [[buffer(0
             uint srcY = C.fullInputHeight - 1u - (globalOutY * ds + sy);
             if (srcX >= C.fullInputWidth || srcY >= C.fullInputHeight) continue;
             float3 rgb = inLinear[srcY * C.fullInputWidth + srcX].xyz;
-            acc += comp_scientific_linear_display(rgb, C);
+            acc += linearIntegral ? rgb : comp_scientific_linear_display(rgb, C);
             count += 1u;
         }
     }
     float3 color = (count > 0u) ? acc / float(count) : float3(0.0);
+    if (linearIntegral && count > 0u) color = comp_scientific_linear_display(color, C);
     outRGBA[gid.y * C.outTileWidth + gid.x] =
         comp_scientific_pack_rgba8(color);
 }
@@ -1654,6 +1656,7 @@ kernel void composeBHLinearTileScientificLinear(constant ComposeParams& C [[buff
     uint globalOutX = C.outOffsetX + gid.x;
     uint globalOutY = C.outOffsetY + gid.y;
     uint ds = max(C.downsample, 1u);
+    bool linearIntegral = comp_ssaa_integrate_linear(C);
     float3 acc = float3(0.0);
     uint count = 0u;
     for (uint sy = 0u; sy < ds; ++sy) {
@@ -1665,11 +1668,12 @@ kernel void composeBHLinearTileScientificLinear(constant ComposeParams& C [[buff
             uint lx = srcX - C.srcOffsetX;
             uint ly = srcY - C.srcOffsetY;
             float3 rgb = inLinear[ly * C.tileWidth + lx].xyz;
-            acc += comp_scientific_linear_display(rgb, C);
+            acc += linearIntegral ? rgb : comp_scientific_linear_display(rgb, C);
             count += 1u;
         }
     }
     float3 color = (count > 0u) ? acc / float(count) : float3(0.0);
+    if (linearIntegral && count > 0u) color = comp_scientific_linear_display(color, C);
     outRGBA[gid.y * C.outTileWidth + gid.x] =
         comp_scientific_pack_rgba8(color);
 }
@@ -2180,6 +2184,7 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
     uint globalOutX = C.outOffsetX + gid.x;
     uint globalOutY = C.outOffsetY + gid.y;
     uint ds = max(C.downsample, 1u);
+    bool linearIntegral = comp_ssaa_integrate_linear(C) && !comp_eye_local_adaptation_enabled(C);
 
     float3 acc = float3(0.0);
     uint cnt = 0u;
@@ -2197,6 +2202,11 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
                                                comp_eye_scene_glare_full(inLinear, srcX, srcY, C),
                                                C);
             }
+            if (linearIntegral) {
+                acc += rgb;
+                cnt += 1u;
+                continue;
+            }
             rgb = comp_apply_photon_noise_scene(rgb, srcX, srcY, C);
             float3 shaded = comp_shade_linear(rgb, C);
             if (comp_eye_local_adaptation_enabled(C)) {
@@ -2208,6 +2218,12 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
     }
 
     float3 color = (cnt > 0u) ? (acc / float(cnt)) : float3(0.0);
+    if (linearIntegral && cnt > 0u) {
+        // One sensor pixel: photon noise on the integral, then one response.
+        color = comp_apply_photon_noise_scene(color, globalOutX * ds,
+                                              C.fullInputHeight - 1u - globalOutY * ds, C);
+        color = comp_shade_linear(color, C);
+    }
     if (C.dither > 0.0) {
         float d = comp_bayer8(globalOutX, globalOutY) * (C.dither / 255.0);
         color = clamp(color + float3(d), 0.0, 1.0);
@@ -2294,6 +2310,7 @@ kernel void composeBHLinearTile(constant ComposeParams& C [[buffer(0)]],
     uint globalOutX = C.outOffsetX + gid.x;
     uint globalOutY = C.outOffsetY + gid.y;
     uint ds = max(C.downsample, 1u);
+    bool linearIntegral = comp_ssaa_integrate_linear(C) && !comp_eye_local_adaptation_enabled(C);
 
     float3 acc = float3(0.0);
     uint cnt = 0u;
@@ -2313,6 +2330,11 @@ kernel void composeBHLinearTile(constant ComposeParams& C [[buffer(0)]],
                                                comp_eye_scene_glare_tile(inLinear, lx, ly, C),
                                                C);
             }
+            if (linearIntegral) {
+                acc += rgb;
+                cnt += 1u;
+                continue;
+            }
             rgb = comp_apply_photon_noise_scene(rgb, srcX, srcY, C);
             float3 shaded = comp_shade_linear(rgb, C);
             if (comp_eye_local_adaptation_enabled(C)) {
@@ -2324,6 +2346,12 @@ kernel void composeBHLinearTile(constant ComposeParams& C [[buffer(0)]],
     }
 
     float3 color = (cnt > 0u) ? (acc / float(cnt)) : float3(0.0);
+    if (linearIntegral && cnt > 0u) {
+        // One sensor pixel: photon noise on the integral, then one response.
+        color = comp_apply_photon_noise_scene(color, globalOutX * ds,
+                                              C.fullInputHeight - 1u - globalOutY * ds, C);
+        color = comp_shade_linear(color, C);
+    }
     if (C.dither > 0.0) {
         float d = comp_bayer8(globalOutX, globalOutY) * (C.dither / 255.0);
         color = clamp(color + float3(d), 0.0, 1.0);
