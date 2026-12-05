@@ -109,3 +109,32 @@ D3 json and the mismatch arbitration list; HERO-1 film stage sheet.
   integrated Schwarzschild surface route.
 - Pipeline-archive cache keys change for the default; the first render
   after the change recompiles.
+
+## Result v1 (2026-12-06): FAILED (periapsis-on-plane crossings); D0, D1, D4, D5 PASS
+
+Product dd_bd from 97d038d.  Runs and scores in /private/tmp/bh_ks/val21
+(`val.sh`, `ref21.py`, `score21.py`, `d3only.py`).
+
+| Gate | Result | Notes |
+| --- | --- | --- |
+| D0 | PASS | `BH_TRACE_ROUTE=integrated`: 2x2 raw == e73d2e3b raw, 4x4 raw == 7267047a raw |
+| D1 | PASS | `--disk-mode thick`: default == integrated, byte-identical |
+| D2 | FAIL | A, B, C, E, F pass D2a/D2b/D2d (route mismatches 0; n = 0 r p99.9 3.8e-7 - 2.8e-6); D, G, H not scorable: the integrated `--collisions-out` runs of D, G, H and the default run of G failed closed (exit 3, 2 invalid rays each), so no frame was written |
+| D2c | PASS (pooled A, B, C, E, F) | 8,944 rays; geometric-mean ratio <= 1.13 (t), p99.9 ratio <= 1.21 (t) |
+| D3 | FAIL (G) | A - F, H pass; G: pixel (753, 2675) the route escapes where the reference hits at r 9.30 M (not edge, not band); D and H mismatches are all integrated-route errors |
+| D4 | PASS | 4x4 trace 11.2 s (integrated 6:36), 0 discards; film vs d3708821 max 1 LSB, 0 % > 2 LSB |
+| D5 | PASS | ring order count and flux shares identical (max diff 0) |
+
+Cause of every failure (diagnosed with the double reference): the ray's
+disk crossing lies at its periapsis, dr/dphi ~ 0 (reference s' at the
+crossing 1e-10 - 2e-8).  The integrated Schwarzschild surface route marks
+such rays invalid or as escapes (prototype D; D, G, H here), and the Binet
+route inherits the defect inside its crossing window, which runs the same
+integrated segment (G: (675, 3388) invalid in both routes; (753, 2675)
+escape in the route).  The locus of periapsis-on-plane rays is a curve in
+the image, so a few pixel centres per frame land on it; one invalid ray
+fails the whole render closed.
+
+Status: not validated, not merged.  The next step is a fix of the
+periapsis crossing in the integrated segment (it serves both routes) under
+a new contract version fixed before its run.
