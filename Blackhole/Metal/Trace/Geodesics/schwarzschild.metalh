@@ -633,8 +633,13 @@ static inline bool trace_schwarzschild_surface_ray_binet(constant Params& P,
     float sEsc = massLen / escapeRadius;
     float phiInf = INFINITY;
 
-    // Near-radial or equatorial-plane rays: production route throughout.
-    bool binet = planeOk && ell > 1.0e-3 && exactPlaneLaunch.z == 1.0;
+    // Near-radial or equatorial-plane rays, and rays within 0.02 M of the
+    // critical impact parameter (doc 20 v2: binary32 RK4 near the photon
+    // orbit loses to the adaptive production integrator), use the
+    // production route throughout.
+    const float bCritM = 5.196152422706632;  // 3 sqrt(3)
+    bool binet = planeOk && ell > 1.0e-3 && exactPlaneLaunch.z == 1.0 &&
+                 abs(ell - bCritM) >= 0.02;
     TraceBinetState b = trace_binet_from_hamiltonian(state, max(ell, 1.0e-3));
     float4 comp = float4(0.0);
     float target = phiC;
