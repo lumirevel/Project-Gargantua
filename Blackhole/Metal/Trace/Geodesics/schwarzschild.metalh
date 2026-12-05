@@ -668,10 +668,14 @@ static inline bool trace_schwarzschild_surface_ray_binet(constant Params& P,
             float rM = 1.0 / b.s;
             if (rM >= rMinCandidateM && rM <= rMaxCandidateM) {
                 state = trace_binet_to_hamiltonian(b, ell);
+                // Stop delta past the crossing, not at it: a step that lands
+                // within binary32 rounding of the plane (phi already > target,
+                // world z still on the near side) must not end the window
+                // before the sign change is seen (doc 21).
                 status = trace_schwarzschild_surface_segment(
                     P, dir, newX, newY, state, ell, affineScale,
                     diskInner, diskEmitMin, rObs, observerEnergyScale, escapeRadius,
-                    target, accepted, affineSpanM, maxNullResidual,
+                    target + delta, accepted, affineSpanM, maxNullResidual,
                     invariantDiagnostic, diskAtlasTex, info);
                 if (status != TraceBinetSegmentContinue) break;
                 b = trace_binet_from_hamiltonian(state, ell);
