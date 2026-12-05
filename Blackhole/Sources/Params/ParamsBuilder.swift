@@ -1596,6 +1596,16 @@ enum ParamsBuilder {
         config.cameraSensorParams = visualSettings.cameraSensorParams
         config.cameraNoiseParams = visualSettings.cameraNoiseParams
         config.cameraColorParams = visualSettings.cameraColorParams
+        // Composing an existing raw: the compose camera's pixel angle (lensed
+        // starfield footprint and magnification, glare angular scale) must be
+        // that of the camera that traced the raw, which its sidecar records.
+        if !composeHDRInputPath.isEmpty,
+           let sidecar = try? Data(contentsOf: URL(fileURLWithPath: composeHDRInputPath + ".json")),
+           let meta = try? JSONSerialization.jsonObject(with: sidecar) as? [String: Any],
+           let rawFov = (meta["fov"] as? NSNumber)?.doubleValue,
+           abs(rawFov - fovDeg) > 1e-9 * max(1.0, abs(rawFov)) {
+            fail("--compose-hdr-in: --fov \(fovDeg) differs from the traced raw's fov \(rawFov) (\(composeHDRInputPath).json); pass --fov \(rawFov)")
+        }
         let glarePixelAngleDeg = Float(max(1e-6, fovDeg / Double(max(width, 1))))
         config.cameraGlareParams = SIMD4<Float>(glarePixelAngleDeg, 0.08, 2.0, 0.55)
         config.cameraFlags = visualSettings.cameraFlags

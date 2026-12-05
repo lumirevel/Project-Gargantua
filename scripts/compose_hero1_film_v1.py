@@ -118,7 +118,10 @@ def main() -> int:
     W, H = RW // S, RH // S
     raw_sha_before = sha256(a.raw)
 
-    look = ["--presentation", a.presentation, "--look", a.look, "--background", a.background,
+    # The compose camera is the traced camera: its pixel angle sets the lensed
+    # starfield magnification and the glare angular scale.
+    look = ["--fov", repr(float(raw_meta["fov"])),
+            "--presentation", a.presentation, "--look", a.look, "--background", a.background,
             "--exposure-ev", repr(a.exposure_ev)]
     for flag, val in (("--bg-star-density", a.bg_star_density), ("--bg-star-strength", a.bg_star_strength),
                       ("--bg-nebula-strength", a.bg_nebula_strength)):
