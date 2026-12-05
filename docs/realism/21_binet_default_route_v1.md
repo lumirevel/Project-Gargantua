@@ -170,3 +170,37 @@ Acceptance v2: D0 - D5 exactly as v1, on scenes A - J, plus
 
 A failure is reported as a failure; thresholds are not changed after a
 result.
+
+## Result v2 (2026-12-06): PASS (D0 - D6, scenes A - J)
+
+Product dd_bd from 461f736 (route code = 7582601).  Runs in
+/private/tmp/bh_ks/val21b (`val.sh`); scores by `val21/score21b.py`
+(seed 23, `ref21b.py` with the periapsis stratum) into
+`val21b/score21b.json`; D5 by `val20/score20.py` into `val21b/d5_A.json`.
+Samples per scene: 24,000 (12,000 uniform, 4,000 ring, 4,000 edge, 4,000
+periapsis).
+
+| Gate | Result | Notes |
+| --- | --- | --- |
+| D0 | PASS | `BH_TRACE_ROUTE=integrated` 2x2 raw == e73d2e3b raw (re-run on the v2 product); 4x4 == 7267047a raw (v1 frame, unchanged code path) |
+| D1 | PASS | `--disk-mode thick`: default == integrated, byte-identical |
+| D2a | PASS (A - J) | route mismatches vs reference 0 on every scene except E: 1, at the outer disk edge (explained); integrated mismatches 0 on every scene; periapsis stratum agreement 1.0 for both routes on every scene |
+| D2b | PASS (A - J) | 13,965 - 18,064 rays per scene; n = 0 r p99.9 2.9e-7 - 2.6e-6 |
+| D2c | PASS (pooled A - J) | 19,457 rays; geometric-mean ratio 1.03 - 1.10, p99.9 ratio 1.01 - 1.10 |
+| D2d | PASS (A - J) | 357 - 1,395 near-critical pixels per scene, byte-identical records |
+| D3 | PASS (A - J) | class mismatches 0 except E: 2, both at r_out (route hit, reference escape; edge); disk rel p50 <= 4.2e-6, p99 <= 3.7e-4; flux ratio within 4e-7 of 1 |
+| D4 | PASS | 4x4 trace 15.3 s, 0 discards; the raw is byte-identical to the v1 raw, whose approved film differs from d3708821 by max 1 LSB (0 % > 2 LSB) |
+| D5 | PASS | ring order counts and flux shares identical to the reference (max diff 0; 11 n >= 2 samples outside the band) |
+| D6 | PASS | every v2 run, both routes, exit 0, no invalid ray, no fail-closed run (D, G, H integrated and G default failed closed in v1) |
+
+The periapsis fix (7582601) removes the v1 failures: scenes D, G, H now
+write frames on both routes, and G pixel (753, 2675) is a hit on the route.
+
+Status: validated on A - J.  The Binet route is the Schwarzschild
+thin-disk default within the doc 21 scope gate.
+
+Remaining risks: scenes outside A - J (very close cameras inside ~4 rs,
+r_in < 6 M) are not covered; the binary32 launch floor on n >= 1 images
+(~2e-4 relative r at p99.9, both routes) is unchanged; the periapsis
+branch is accepted only at the minimum step and outside r = 3.5 M (closer
+periapsis crossings still end invalid and fail closed).
