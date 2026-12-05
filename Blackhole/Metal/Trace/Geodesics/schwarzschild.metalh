@@ -374,7 +374,8 @@ static inline float3 trace_schwarzschild_exact_plane_launch(constant Params& P,
 }
 
 // ---------------------------------------------------------------------------
-// Experimental route (FC_TRACE_ROUTE == 1, host env BH_TRACE_ROUTE=binet):
+// Binet route (FC_TRACE_ROUTE == 1, the default since doc 21; host env
+// BH_TRACE_ROUTE=integrated selects the integrated route):
 // skip the reduced Hamiltonian integration between disk-plane crossings.
 //
 // A Schwarzschild ray stays in its plane, and with the plane angle phi as the
@@ -730,7 +731,9 @@ static inline bool trace_schwarzschild_ray(constant Params& P,
                                               observerEnergyScale, invariantDiagnostic,
                                               diskVol0Tex, diskVol1Tex, info);
     }
-    if (FC_TRACE_ROUTE == 1u) {
+    // doc 21: Binet route (default) only for the thin source; thick,
+    // precision and GRMHD surface modes keep the integrated route.
+    if (FC_TRACE_ROUTE == 1u && FC_PHYSICS_MODE == 0u) {
         return trace_schwarzschild_surface_ray_binet(P, dir, newX, newY, newZ, r0,
                                                      observerEnergyScale, invariantDiagnostic,
                                                      exactPlaneLaunch, diskAtlasTex, info);

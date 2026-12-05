@@ -103,12 +103,21 @@ enum MetalPipelines {
         return fc
     }
 
-    /// Experimental trace route (FC_TRACE_ROUTE): BH_TRACE_ROUTE=binet selects
-    /// the Binet skip-ahead for the Schwarzschild thin surface.  Default 0.
+    /// Trace route (FC_TRACE_ROUTE), doc 21: 1 = Binet skip-ahead for the
+    /// Schwarzschild thin surface (default; the kernel engages it only for the
+    /// thin source with an exact plane launch), 0 = integrated route
+    /// (BH_TRACE_ROUTE=integrated, the pre-doc-21 default).
     static let traceRoute: UInt32 = {
-        guard ProcessInfo.processInfo.environment["BH_TRACE_ROUTE"] == "binet" else { return 0 }
-        FileHandle.standardError.write(Data("warn: experimental trace route binet (BH_TRACE_ROUTE)\n".utf8))
-        return 1
+        switch ProcessInfo.processInfo.environment["BH_TRACE_ROUTE"] {
+        case nil, "", "binet":
+            return 1
+        case "integrated":
+            FileHandle.standardError.write(Data("note: trace route integrated (BH_TRACE_ROUTE)\n".utf8))
+            return 0
+        case let other?:
+            FileHandle.standardError.write(Data("error: unknown BH_TRACE_ROUTE \(other) (use binet or integrated)\n".utf8))
+            exit(2)
+        }
     }()
 
     static func makeRenderPipelines(
