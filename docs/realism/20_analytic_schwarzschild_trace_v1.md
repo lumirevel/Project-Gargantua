@@ -363,3 +363,53 @@ before its run: a per-order S1 (absolute 1e-5 on n = 0, non-inferiority to
 the integrated route on n >= 1), the S1c comparison restricted to the rays
 the route actually traces, and a fix or wider production handoff for the
 0.02 - 0.05 M zone.
+
+## Contract v3 (2026-12-06, written after the v2 result, before any v3 result)
+
+Route: unchanged from v2 (8398e48).  A prototype that handed every ray to
+the production route after its first equatorial crossing was measured on
+the seed-20 sample and dropped: same errors (0.02 - 0.05 M zone r 3.0e-4),
+4x4 trace 33.4 s instead of 10.9 s.
+
+What the seed-20 data showed (exploration; it is not used for scoring v3):
+per ray, the Binet and integrated errors on n >= 1 and near-critical hits
+scatter around each other (Binet / integrated ratio from 0.02 to 10 per
+ray, geometric mean 1.01 - 1.14 over the five quantities).  Both sit on the
+same binary32 floor.  The v2 "zone is 1.8x worse" came from one ray that
+was drawn twice (edge and ring strata); a p99.9 over a few hundred samples
+is the maximum and is noise.  So v3 changes how S1 is measured, not the
+route, and scores it on a fresh, larger sample.
+
+Sample v3: the ref20 reference and strata as before, seed 21 (not 20),
+five times larger: 60,000 uniform, 20,000 ring-window, 20,000 class-boundary
+pixels.  Frames: a fresh build of 8398e48 whose `--collisions-out` frame is
+byte-identical to the v2 frame (val20b), else v3 is void.
+
+Acceptance v3 (S0, S2 - S5 exactly as v1; S1 replaced).  Define the Binet
+set as agreeing disk hits with |b - b_c| >= 0.02 M (rays the route traces),
+the production set as sampled pixels with |b - b_c| < 0.02 M.
+
+- S1a (class and order): as v1 and v2.
+- S1b (direct images): on agreeing n = 0 disk hits with |b - b_c| >= 0.05 M,
+  p99.9 of |dr| / r, |d phi_world|, |dt| / t, |dg| / g, |d mu| each <= 1e-5.
+- S1c (higher-order and near-critical rays the route traces): on the Binet
+  set restricted to n >= 1 or |b - b_c| < 0.05 M, for each of the five
+  quantities, with per-ray errors floored at 1e-9:
+  (i) geometric mean of route error / integrated error <= 1.25, and
+  (ii) route p99.9 <= 2 x integrated p99.9, or both <= 1e-5.
+  The set size is reported; S1c fails if it has fewer than 2,000 rays.
+- S1d (production set): collision records of every sampled production-set
+  pixel byte-identical to the integrated route's.
+
+Margins: 1.25 on the typical (geometric-mean) error and 2x on the tail are
+the allowed loss against the production integrator where neither route can
+reach 1e-5; image-level effects stay bounded by S2 and S5 unchanged.  The
+seed-20 values (geometric mean <= 1.14, p99.9 ratio <= 1.50) were seen
+before these margins were set, which is why scoring uses a fresh seed.
+
+S0, S2 - S5: if the fresh build reproduces the v2 Binet frames byte for byte
+(`--collisions-out`, 2x2 and 4x4 raws), the v2 values carry over; S4 is
+re-timed on the fresh 4x4 run.
+
+A failure is reported as a failure; thresholds are not changed after a
+result.
