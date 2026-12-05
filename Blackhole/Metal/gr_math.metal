@@ -7,6 +7,9 @@ constant uint FC_TRACE_DEBUG_OFF [[function_constant(3)]];
 constant uint FC_GRMHD_WEIGHT_MODE [[function_constant(4)]];
 constant uint FC_VISIBLE_EMISSION_MODE [[function_constant(5)]];
 constant uint FC_COVARIANT_GRMHD_RT [[function_constant(6)]];
+// 0 = production trace route; 1 = experimental Binet skip-ahead for the
+// Schwarzschild thin surface (host env BH_TRACE_ROUTE=binet).
+constant uint FC_TRACE_ROUTE [[function_constant(7)]];
 
 // Hot-path helper: keep algebraically equivalent x^(3/2) while avoiding generic pow().
 static inline float pow_1p5(float x) {

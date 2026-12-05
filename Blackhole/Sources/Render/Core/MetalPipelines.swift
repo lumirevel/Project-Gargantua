@@ -98,8 +98,18 @@ enum MetalPipelines {
         fc.setConstantValue(&w, type: .uint, index: 4)
         fc.setConstantValue(&e, type: .uint, index: 5)
         fc.setConstantValue(&c, type: .uint, index: 6)
+        var r = traceRoute
+        fc.setConstantValue(&r, type: .uint, index: 7)
         return fc
     }
+
+    /// Experimental trace route (FC_TRACE_ROUTE): BH_TRACE_ROUTE=binet selects
+    /// the Binet skip-ahead for the Schwarzschild thin surface.  Default 0.
+    static let traceRoute: UInt32 = {
+        guard ProcessInfo.processInfo.environment["BH_TRACE_ROUTE"] == "binet" else { return 0 }
+        FileHandle.standardError.write(Data("warn: experimental trace route binet (BH_TRACE_ROUTE)\n".utf8))
+        return 1
+    }()
 
     static func makeRenderPipelines(
         device: MTLDevice,
@@ -130,6 +140,7 @@ enum MetalPipelines {
         )
         let constantsKey = "m\(metric)p\(physicsMode)v\(visibleMode)d\(traceDebugOff)"
             + "w\(grmhdWeightMode)e\(visibleEmissionMode)c\(covariantGRMHDRT)"
+            + (traceRoute != 0 ? "r\(traceRoute)" : "")
         let ksPrimaryCandidate =
             traceKernelName.hasPrefix("renderBHKSCartesianPrimaryCandidate")
         let traceLiteName: String

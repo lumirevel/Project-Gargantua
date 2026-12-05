@@ -373,6 +373,334 @@ static inline float3 trace_schwarzschild_exact_plane_launch(constant Params& P,
     return float3(-P.d * invN, rho * invN, 1.0);
 }
 
+// ---------------------------------------------------------------------------
+// Experimental route (FC_TRACE_ROUTE == 1, host env BH_TRACE_ROUTE=binet):
+// skip the reduced Hamiltonian integration between disk-plane crossings.
+//
+// A Schwarzschild ray stays in its plane, and with the plane angle phi as the
+// parameter s = M / r obeys the Binet equation s'' = 3 s^2 - s (M = 1).  The
+// outgoing-EF time of the state follows from du/dlambda = -p_r and
+// dphi/dlambda = ell s^2 with p_r = (1 - ell s') / w, w = 1 - 2 s:
+//     du/dphi = -(1 - ell s') / (w ell s^2).
+// The ray crosses the equatorial plane exactly where
+// cos(phi) newX.z + sin(phi) newY.z = 0, i.e. at phi_c + k pi.  The route
+// advances (s, s', u) with compensated RK4 in phi up to just before each
+// crossing whose radius can lie on the disk, converts back to the reduced
+// Hamiltonian state and lets the production loop below take the crossing
+// segment, so the hit refinement, transfer factors and source evaluation are
+// the production code.  Rays inside the photon sphere moving inward are
+// handed to the production loop to the end.  Static radial-back observers
+// only; every other launch uses the production route.
+// ---------------------------------------------------------------------------
+
+struct TraceBinetState {
+    float s;
+    float sp;
+    float ue;
+    float phi;
+};
+
+static inline float3 trace_binet_rhs(float s, float sp, float ell) {
+    float w = 1.0 - 2.0 * s;
+    return float3(sp, 3.0 * s * s - s, -(1.0 - ell * sp) / (w * ell * s * s));
+}
+
+static inline void trace_binet_rk4_compensated(thread TraceBinetState& b,
+                                               thread float4& comp,
+                                               float h,
+                                               float ell) {
+    float3 y = float3(b.s, b.sp, b.ue);
+    float3 k1 = trace_binet_rhs(y.x, y.y, ell);
+    float3 y2 = y + 0.5 * h * k1;
+    float3 k2 = trace_binet_rhs(y2.x, y2.y, ell);
+    float3 y3 = y + 0.5 * h * k2;
+    float3 k3 = trace_binet_rhs(y3.x, y3.y, ell);
+    float3 y4 = y + h * k3;
+    float3 k4 = trace_binet_rhs(y4.x, y4.y, ell);
+    float4 inc = float4(h / 6.0 * (k1 + 2.0 * k2 + 2.0 * k3 + k4), h);
+    // Kahan summation of the state and of phi (float32 round-off of a few
+    // hundred steps otherwise moves grazing disk hits, as in H-P3 v4).
+    float4 cur = float4(b.s, b.sp, b.ue, b.phi);
+    float4 yk = inc - comp;
+    float4 t = cur + yk;
+    comp = (t - cur) - yk;
+    b.s = t.x; b.sp = t.y; b.ue = t.z; b.phi = t.w;
+}
+
+static inline SchwarzschildState trace_binet_to_hamiltonian(thread const TraceBinetState& b,
+                                                            float ell) {
+    SchwarzschildState st;
+    float w = 1.0 - 2.0 * b.s;
+    st.u = b.ue;
+    st.r = 1.0 / b.s;
+    st.phi = b.phi;
+    st.pr = (1.0 - ell * b.sp) / w;
+    return st;
+}
+
+static inline TraceBinetState trace_binet_from_hamiltonian(thread const SchwarzschildState& st,
+                                                           float ell) {
+    TraceBinetState b;
+    float w = 1.0 - 2.0 / st.r;
+    b.s = 1.0 / st.r;
+    b.sp = (1.0 - w * st.pr) / ell;
+    b.ue = st.u;
+    b.phi = st.phi;
+    return b;
+}
+
+// Production surface loop (trace_schwarzschild_surface_ray) from a given
+// state, stopping once an accepted non-hit step passes phiStop.
+// Returns 0: passed phiStop without a hit; 1: disk hit committed;
+// 2: terminal (capture / escape / failure, info.terminalStatus set).
+constant uint TraceBinetSegmentContinue = 0u;
+constant uint TraceBinetSegmentHit = 1u;
+constant uint TraceBinetSegmentTerminal = 2u;
+
+static inline uint trace_schwarzschild_surface_segment(constant Params& P,
+                                                       float3 dir,
+                                                       float3 newX,
+                                                       float3 newY,
+                                                       thread SchwarzschildState& state,
+                                                       float backwardQPhiOverE,
+                                                       float affineScale,
+                                                       float diskInner,
+                                                       float diskEmitMin,
+                                                       float rObs,
+                                                       float observerEnergyScale,
+                                                       float escapeRadius,
+                                                       float phiStop,
+                                                       thread int& accepted,
+                                                       thread float& affineSpanM,
+                                                       thread float& maxNullResidual,
+                                                       bool invariantDiagnostic,
+                                                       texture2d<float, access::sample> diskAtlasTex,
+                                                       thread CollisionInfo& info)
+{
+    float massLen = 0.5 * P.rs;
+    float horizonRadiusM = 2.0 * (1.0 + P.eps);
+    float3 world0 = schwarzschild_hamiltonian_world_pos(state, newX, newY, P);
+    float hStep = max(P.h, 1.0e-6);
+    float hMin = max(min(P.h * 0.00125, 6.25e-6), 1.0e-8);
+    float hMax = max(P.h * 2.0, hMin);
+    float tolerance = max(P.kerrTol, 1.0e-6);
+    int guard = 0;
+    SchwarzschildDeriv stateComp = {0.0, 0.0, 0.0, 0.0};
+    info.terminalStatus = RayTerminalStatusStepLimit;
+
+    while (accepted < P.maxSteps && guard < P.maxSteps * 12) {
+        guard += 1;
+        float distH = max(state.r - horizonRadiusM, 0.0);
+        float nearH = clamp(distH / 0.8, 0.0, 1.0);
+        float certifiedHMax = trace_schwarzschild_certified_source_free_hmax(
+            state, backwardQPhiOverE, massLen, P.re, escapeRadius,
+            hMax, tolerance
+        );
+        float hMaxLocal = max(
+            hMin, certifiedHMax * mix(0.08, 1.0, nearH * nearH)
+        );
+        SchwarzschildState trial = state;
+        SchwarzschildDeriv trialComp = stateComp;
+        float hUsed = hStep;
+        float errNorm = 0.0;
+        float nullResidual = 0.0;
+        uint stepResult = trace_schwarzschild_adaptive_step_compensated(
+            state, stateComp, backwardQPhiOverE,
+            hMin, hMaxLocal, tolerance,
+            hStep, trial, trialComp, hUsed, errNorm, nullResidual
+        );
+        if (stepResult == RayTerminalStatusUnset) continue;
+        if (stepResult != RayTerminalStatusDiskHit) {
+            info.terminalStatus = stepResult;
+            return TraceBinetSegmentTerminal;
+        }
+
+        SchwarzschildState statePrev = state;
+        float parentHUsed = hUsed;
+        bool crossedHorizon = trial.r <= horizonRadiusM;
+        if (crossedHorizon) {
+            SchwarzschildState eventState = trial;
+            float eventH = hUsed;
+            float eventNull = nullResidual;
+            if (!trace_schwarzschild_refine_horizon_event(
+                    statePrev, trial, hUsed, backwardQPhiOverE,
+                    horizonRadiusM, eventState, eventH, eventNull)) {
+                info.terminalStatus = RayTerminalStatusInvalidState;
+                return TraceBinetSegmentTerminal;
+            }
+            trial = eventState;
+            hUsed = eventH;
+            nullResidual = eventNull;
+        }
+        float acceptedMaxNull = max(maxNullResidual, abs(nullResidual));
+        float3 worldPos = schwarzschild_hamiltonian_world_pos(trial, newX, newY, P);
+        bool surfaceRootUnresolved = false;
+        if (trace_commit_schwarzschild_surface_hit(
+                P, world0, worldPos, dir, newX, newY,
+                statePrev, trial, hUsed, backwardQPhiOverE, affineScale,
+                diskInner, diskEmitMin, rObs, observerEnergyScale,
+                diskAtlasTex, surfaceRootUnresolved, info)) {
+            accepted += 1;
+            affineSpanM += hUsed;
+            trace_store_schwarzschild_invariant_diagnostic(
+                info, invariantDiagnostic, acceptedMaxNull, backwardQPhiOverE
+            );
+            return TraceBinetSegmentHit;
+        }
+        if (surfaceRootUnresolved) {
+            if (parentHUsed > hMin * 1.01) {
+                hStep = max(hMin, 0.5 * parentHUsed);
+                info.terminalStatus = RayTerminalStatusStepLimit;
+                continue;
+            }
+            info.terminalStatus = RayTerminalStatusInvalidState;
+        }
+        if (info.terminalStatus == RayTerminalStatusInvalidState) {
+            return TraceBinetSegmentTerminal;
+        }
+        state = trial;
+        stateComp = trialComp;
+        accepted += 1;
+        affineSpanM += hUsed;
+        maxNullResidual = acceptedMaxNull;
+        world0 = worldPos;
+
+        if (crossedHorizon) {
+            info.terminalStatus = RayTerminalStatusHorizonCapture;
+            return TraceBinetSegmentTerminal;
+        }
+        if (!schwarzschild_hamiltonian_state_finite(state)) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            return TraceBinetSegmentTerminal;
+        }
+        if (trace_schwarzschild_outer_escape(
+                state, backwardQPhiOverE, massLen, escapeRadius)) {
+            info.terminalStatus = RayTerminalStatusOuterEscape;
+            return TraceBinetSegmentTerminal;
+        }
+        if (state.phi > phiStop) return TraceBinetSegmentContinue;
+    }
+    info.terminalStatus = (accepted < P.maxSteps && guard >= P.maxSteps * 12)
+        ? RayTerminalStatusAdaptiveRejectLimit
+        : RayTerminalStatusStepLimit;
+    return TraceBinetSegmentTerminal;
+}
+
+static inline bool trace_schwarzschild_surface_ray_binet(constant Params& P,
+                                                         float3 dir,
+                                                         float3 newX,
+                                                         float3 newY,
+                                                         float3 newZ,
+                                                         float r0,
+                                                         float observerEnergyScale,
+                                                         bool invariantDiagnostic,
+                                                         float3 exactPlaneLaunch,
+                                                         texture2d<float, access::sample> diskAtlasTex,
+                                                         thread CollisionInfo& info)
+{
+    float3 local = (exactPlaneLaunch.z == 1.0)
+        ? float3(exactPlaneLaunch.xy, 0.0)
+        : float3(dot(newX, dir), dot(newY, dir), dot(newZ, dir));
+    SchwarzschildState state;
+    float ell = 0.0;
+    float affineScale = 0.0;
+    float initialNull = 0.0;
+    if (!schwarzschild_init_backward_hamiltonian(
+            r0, local, P, state, ell, affineScale, initialNull)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        trace_store_schwarzschild_invariant_diagnostic(info, invariantDiagnostic,
+                                                       abs(initialNull), ell);
+        return false;
+    }
+    float massLen = 0.5 * P.rs;
+    float escapeRadius = trace_outer_escape_radius_for_observer_m(P, r0);
+    float diskInner = disk_inner_radius_m(P);
+    float diskEmitMin = disk_emit_min_radius_m(P);
+    float rObs = max(r0, 1.0001 * P.rs);
+    int accepted = 0;
+    float affineSpanM = 0.0;
+    float maxNullResidual = abs(initialNull);
+
+    // Plane angle of the first equatorial crossing, in (0, pi].
+    float zx = newX.z;
+    float zy = newY.z;
+    bool planeOk = (abs(zx) + abs(zy)) > 1.0e-6;
+    float phiC = atan2(-zx, zy);
+    while (phiC <= 0.0) phiC += M_PI_F;
+    while (phiC > M_PI_F) phiC -= M_PI_F;
+    float rMinCandidateM = 0.95 * min(diskEmitMin, diskInner) / massLen;
+    float rMaxCandidateM = 1.05 * P.re / massLen;
+    float sEsc = massLen / escapeRadius;
+    float phiInf = INFINITY;
+
+    // Near-radial or equatorial-plane rays: production route throughout.
+    bool binet = planeOk && ell > 1.0e-3 && exactPlaneLaunch.z == 1.0;
+    TraceBinetState b = trace_binet_from_hamiltonian(state, max(ell, 1.0e-3));
+    float4 comp = float4(0.0);
+    float target = phiC;
+    uint status = TraceBinetSegmentContinue;
+    for (uint it = 0u; binet && it < 200000u; ++it) {
+        if (!(isfinite(b.s) && isfinite(b.sp) && isfinite(b.ue))) { binet = false; break; }
+        if (b.s <= sEsc && b.sp < 0.0) {
+            state = trace_binet_to_hamiltonian(b, ell);
+            info.terminalStatus = RayTerminalStatusOuterEscape;
+            status = TraceBinetSegmentTerminal;
+            break;
+        }
+        if (b.s >= (1.0 / 3.0) && b.sp > 0.0) {
+            // Inside the photon sphere moving inward: production to the end.
+            state = trace_binet_to_hamiltonian(b, ell);
+            status = trace_schwarzschild_surface_segment(
+                P, dir, newX, newY, state, ell, affineScale,
+                diskInner, diskEmitMin, rObs, observerEnergyScale, escapeRadius,
+                phiInf, accepted, affineSpanM, maxNullResidual,
+                invariantDiagnostic, diskAtlasTex, info);
+            break;
+        }
+        float delta = max(0.25 * ell * b.s * b.s * max(P.h, 1.0e-6), 2.0e-6);
+        float phiWin = target - delta;
+        if (b.phi >= phiWin) {
+            float rM = 1.0 / b.s;
+            if (rM >= rMinCandidateM && rM <= rMaxCandidateM) {
+                state = trace_binet_to_hamiltonian(b, ell);
+                status = trace_schwarzschild_surface_segment(
+                    P, dir, newX, newY, state, ell, affineScale,
+                    diskInner, diskEmitMin, rObs, observerEnergyScale, escapeRadius,
+                    target, accepted, affineSpanM, maxNullResidual,
+                    invariantDiagnostic, diskAtlasTex, info);
+                if (status != TraceBinetSegmentContinue) break;
+                b = trace_binet_from_hamiltonian(state, ell);
+                comp = float4(0.0);
+            }
+            target += M_PI_F;
+            continue;
+        }
+        float h = min(0.01, 0.02 * b.s / max(abs(b.sp), 1.0e-12));
+        h = max(min(h, phiWin - b.phi), 0.0);
+        if (!(h > 0.0)) { b.phi = phiWin; continue; }
+        trace_binet_rk4_compensated(b, comp, h, ell);
+    }
+    if (!binet) {
+        return trace_schwarzschild_surface_ray(P, dir, newX, newY, newZ, r0,
+                                               observerEnergyScale, invariantDiagnostic,
+                                               exactPlaneLaunch, diskAtlasTex, info);
+    }
+    if (status == TraceBinetSegmentHit) return true;
+    if (status != TraceBinetSegmentTerminal) {
+        info.terminalStatus = RayTerminalStatusStepLimit;
+    }
+    if (info.terminalStatus == RayTerminalStatusOuterEscape && info.hit == 0u) {
+        info.direct_world.xyz = trace_schwarzschild_escape_sky_dir_v1(
+            state, ell, newX, newY);
+    }
+    trace_record_terminal_diagnostics(info, state.r * massLen,
+                                      escapeRadius, accepted, affineSpanM);
+    trace_store_schwarzschild_invariant_diagnostic(
+        info, invariantDiagnostic, maxNullResidual, ell
+    );
+    return false;
+}
+
 static inline bool trace_schwarzschild_ray(constant Params& P,
                                            constant GRMHDPhysicalUnitsV1& U,
                                            float3 dir,
@@ -392,6 +720,11 @@ static inline bool trace_schwarzschild_ray(constant Params& P,
         return trace_schwarzschild_volume_ray(P, U, dir, newX, newY, newZ, r0,
                                               observerEnergyScale, invariantDiagnostic,
                                               diskVol0Tex, diskVol1Tex, info);
+    }
+    if (FC_TRACE_ROUTE == 1u) {
+        return trace_schwarzschild_surface_ray_binet(P, dir, newX, newY, newZ, r0,
+                                                     observerEnergyScale, invariantDiagnostic,
+                                                     exactPlaneLaunch, diskAtlasTex, info);
     }
     return trace_schwarzschild_surface_ray(P, dir, newX, newY, newZ, r0,
                                            observerEnergyScale, invariantDiagnostic,
