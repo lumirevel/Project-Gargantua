@@ -248,8 +248,37 @@ static __attribute__((noinline)) SchwarzschildSurfaceHitState trace_refine_schwa
     float massLen = 0.5 * P.rs;
     if (!trace_schwarzschild_radial_enclosure_monotone(
             leftState, rootState, rightState, backwardQPhiOverE)) {
-        result.rootUnresolved = true;
-        return result;
+        // doc 21 v2: a radial turn inside the root enclosure is resolved, at
+        // the minimum step only (where it would otherwise end the ray as
+        // invalid), when the crossing sits at the periapsis of a scattering
+        // ray.  Outside the photon sphere a null geodesic turns only at its
+        // periapsis r_p(b), so every radius on the enclosure lies in
+        // [min(r_p, samples), max(samples)]; if that interval is strictly on
+        // one side of every emitting-support boundary the event is not
+        // ambiguous and the support logic below classifies it.
+        float hMinSeg = max(min(P.h * 0.00125, 6.25e-6), 1.0e-8);
+        float bM = backwardQPhiOverE;
+        const float bCritM = 5.196152422706632;  // 3 sqrt(3)
+        bool periapsisResolved = false;
+        if (hUsed <= 1.01 * hMinSeg && bM > 1.001 * bCritM) {
+            float rP = (2.0 * bM / sqrt(3.0)) *
+                cos(acos(clamp(-bCritM / bM, -1.0, 1.0)) / 3.0);
+            float rLo = min(min(rP, rootState.r), min(leftState.r, rightState.r));
+            float rHi = max(rootState.r, max(leftState.r, rightState.r));
+            float emitMinM = diskEmitMin / massLen;
+            float reM = P.re / massLen;
+            bool outsidePhotonSphere = isfinite(rP) && rLo > 3.5;
+            bool insideSupport = rLo > emitMinM * (1.0 + 1.0e-5) &&
+                                 rHi < reM * (1.0 - 1.0e-5);
+            bool belowSupport = rHi < emitMinM * (1.0 - 1.0e-5);
+            bool aboveSupport = rLo > reM * (1.0 + 1.0e-5);
+            periapsisResolved = outsidePhotonSphere &&
+                (insideSupport || belowSupport || aboveSupport);
+        }
+        if (!periapsisResolved) {
+            result.rootUnresolved = true;
+            return result;
+        }
     }
     float leftRadius = leftState.r * massLen;
     float rightRadius = rightState.r * massLen;
