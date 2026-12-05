@@ -10,6 +10,9 @@ final class RenderTraceRuntime {
 
     private let errorLock = NSLock()
     private var storedError: Error?
+    /// Set by RenderTracePhase; drops the trace to one buffer in flight
+    /// after a GPU recovery discard.
+    var inFlightBackoff: TraceInFlightBackoff?
 
     private(set) var linearCloudHistGlobal: [UInt32]
     private(set) var linearCloudSampleCount: UInt64 = 0

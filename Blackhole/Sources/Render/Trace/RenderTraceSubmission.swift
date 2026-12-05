@@ -1,20 +1,81 @@
 import Foundation
 import Metal
 
+/// Yield the GPU after macOS discards a trace buffer.
+///
+/// With two trace command buffers in flight the GPU never idles between
+/// tiles, and while the display is busy macOS discards our buffers
+/// ("impacting interactivity") over and over, whatever their length, until
+/// the retries run out.  On the first such discard the trace drops to one
+/// buffer in flight for the rest of the run: the CPU completion hop between
+/// tiles gives other GPU clients a window.  Tiles and their results are
+/// unchanged; only the submission rate is.
+final class TraceInFlightBackoff {
+    private let lock = NSLock()
+    private let maxInFlight: Int
+    private var engaged = false
+    private var held = 0
+    private let waiter = DispatchGroup()
+
+    init(maxInFlight: Int) {
+        self.maxInFlight = maxInFlight
+    }
+
+    func engage(_ semaphore: DispatchSemaphore) {
+        lock.lock()
+        if engaged || maxInFlight <= 1 {
+            lock.unlock()
+            return
+        }
+        engaged = true
+        lock.unlock()
+        let permits = maxInFlight - 1
+        print("warn: trace in-flight \(maxInFlight) -> 1 after a GPU recovery discard (yielding the GPU between tiles)")
+        waiter.enter()
+        DispatchQueue.global(qos: .userInitiated).async {
+            for _ in 0..<permits {
+                semaphore.wait()
+                self.lock.lock()
+                self.held += 1
+                self.lock.unlock()
+            }
+            self.waiter.leave()
+        }
+    }
+
+    /// Returns the withheld permits; call once no tile is in flight (a
+    /// semaphore must not be released below its initial value).
+    func restore(_ semaphore: DispatchSemaphore) {
+        waiter.wait()
+        lock.lock()
+        let count = held
+        held = 0
+        lock.unlock()
+        for _ in 0..<count { semaphore.signal() }
+    }
+}
+
 enum RenderTraceSubmission {
     // Diagnostic: BH_GPU_TIMING=1 prints each trace command buffer's GPU time.
     static let gpuTimingEnabled = ProcessInfo.processInfo.environment["BH_GPU_TIMING"] == "1"
 
     /// How many times one trace tile is re-submitted after macOS discarded
-    /// its command buffer during a GPU recovery. BH_TRACE_GPU_RETRIES
-    /// overrides it (0 disables).
+    /// its command buffer during a GPU recovery. A discarded buffer is not
+    /// suspended: its work is lost and the tile restarts from scratch, and
+    /// while the display stays busy several discards in a row are normal.
+    /// BH_TRACE_GPU_RETRIES overrides it (0 disables).
     static let maxGPURecoveryRetries: Int = {
         if let raw = ProcessInfo.processInfo.environment["BH_TRACE_GPU_RETRIES"],
            let value = Int(raw), value >= 0 {
-            return min(value, 10)
+            return min(value, 100)
         }
-        return 3
+        return 20
     }()
+
+    /// Wait before retry `attempt` (0-based): 0.25 s doubling, capped at 5 s.
+    static func gpuRecoveryDelay(attempt: Int) -> Double {
+        min(0.25 * pow(2.0, Double(min(attempt, 8))), 5.0)
+    }
 
     /// IOGPU callback reasons that say the command buffer was thrown away by
     /// the system, not that our kernel faulted:
@@ -114,7 +175,8 @@ enum RenderTraceSubmission {
                        attempt < maxGPURecoveryRetries,
                        let reason = gpuRecoveryReason(cmdBuf.error) {
                         finished = false
-                        let delay = 0.25 * Double(attempt + 1)
+                        runtime.inFlightBackoff?.engage(inFlightSemaphore)
+                        let delay = gpuRecoveryDelay(attempt: attempt)
                         print("warn: trace tile \(tile.ordinal) discarded by GPU recovery (\(reason)); retry \(attempt + 1)/\(maxGPURecoveryRetries) in \(delay)s")
                         ioQueue.asyncAfter(deadline: .now() + delay) {
                             commitAttempt(

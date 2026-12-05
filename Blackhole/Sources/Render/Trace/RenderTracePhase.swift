@@ -148,7 +148,14 @@ enum RenderTracePhase {
         emitETAProgress(0, input.totalOps, "swift_trace", "task=trace tile=0/\(input.traceTileTotal)")
 
         let inFlightSemaphore = DispatchSemaphore(value: input.maxInFlight)
+        let inFlightBackoff = TraceInFlightBackoff(maxInFlight: input.maxInFlight)
+        runtime.inFlightBackoff = inFlightBackoff
         let traceDispatchGroup = DispatchGroup()
+        defer {
+            // No tile may still hold a permit when the withheld ones return.
+            traceDispatchGroup.wait()
+            inFlightBackoff.restore(inFlightSemaphore)
+        }
         let ioQueue = DispatchQueue(label: "blackhole.trace.io")
         try RenderTraceTraversal.forEachTile(
             input: input,
