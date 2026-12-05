@@ -1,6 +1,6 @@
 # Adaptive supersampling v1 (observation pipeline)
 
-Status: contract written 2026-12-05, before any adaptive result.
+Status: contract written 2026-12-05, before any adaptive result.  Result: FAILED A4 (see Result v1).
 
 ## What a pixel is
 
@@ -78,6 +78,37 @@ brute-force reference.
 
 A failure is reported as a failure; thresholds are not changed after a
 result.
+
+## Result v1 (2026-12-05): FAILED A4, A3 and A4 jointly infeasible
+
+Flag policy evaluated exactly as fixed above, on the validation frame
+(`base_1920.hdr.f32`, 960 x 540 `--ssaa 2`, against the HERO-1 raw
+`raw_ss2.hdr.f32` as the 2 x 2 reference), before any refine kernel was
+written (prototype `flag_proto.py`, numpy):
+
+| term | raw pixels flagged | share of the disk error sum |
+|---|---|---|
+| 1 terminal boundary | 0.42 % | 20.2 % |
+| 2 disk pattern (rel. std > 0.05) | 32.5 % | 75.6 % |
+| 3 photon-ring window (db_px = 0.0338 M, rho_c = 153.5 px) | 1.49 % | 35.4 % |
+| union | 33.7 % | 75.9 % |
+| union dilated by 1 px | 44.0 % | 91.1 % |
+
+- A3: PASS (flagged share 91.1 % >= 90 %; unflagged p99.9 e/E = 0.22 % <= 2 %).
+- A4: FAIL (refinement rays 176 % of base rays > 50 %).
+- A1, A2: not run (no refine kernel was built after the A4 failure).
+
+Feasibility: an oracle that refines pixels in order of their true error
+reaches 76.4 % of the error sum at 5 % of the pixels, 85.8 % at 10 %,
+88.6 % at 12.5 % (the A4 budget) and 93.7 % at 20 %.  No flag policy can
+meet A3 and A4 together on this frame.  The pixel-integration error of the
+mri-eddy disk is not localised: the eddy texture is finer than the raw pixel
+over most of the far-side disk (disk e/E p50 0.03 %, p90 0.27 %, p99 1.35 %,
+p99.9 53.7 %; 0.26 % of disk pixels have e/E > 10 % and carry 32.8 % of the
+error).  Error-and-flag map: `/private/tmp/bh_ks/assaa/a3_error_flags.png`.
+
+The thresholds above stay as they are.  A follow-up needs a new contract
+version decided before its own validation, not a re-scoring of this one.
 
 ## Known limits
 
