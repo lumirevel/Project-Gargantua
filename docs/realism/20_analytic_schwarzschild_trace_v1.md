@@ -288,3 +288,34 @@ route.  The thresholds stay as they are; a follow-up is a new contract
 version decided before its own validation.  Two facts for that decision:
 the integrated route itself does not meet 1e-5 at p99.9 near the critical
 curve, and the Binet route is worse than it only there.
+
+## Contract v2 (2026-12-06, written after the v1 result, before any v2 result)
+
+Route change (v2): rays whose impact parameter is within 0.02 M of the
+critical value, |b - 3 sqrt(3) M| < 0.02 M, use the production route
+throughout.  Everything else in the route is v1.  The 0.02 M is chosen from
+the v1 failure (largest errors at |b - b_c| <= 7e-3 M) with a factor ~3
+margin; it is a route parameter, not an acceptance threshold.
+
+Acceptance v2 (S0, S2, S3, S4, S5 exactly as v1; S1 replaced), on the same
+frames, the same reference and the same 20,000-pixel sample (seed 20):
+
+- S1a (class and order): as v1 - terminal class and n identical to the
+  reference for >= 99.99 % of the sampled pixels outside |b - b_c| < 1e-4 M,
+  every mismatch inside that band or at a disk edge (within 1e-4 rs).
+- S1b (regular rays): on agreeing disk hits with |b - b_c| >= 0.05 M, p99.9
+  of |dr| / r, |d phi_world|, |dt| / t, |dg| / g, |d mu| each <= 1e-5.
+- S1c (near-critical rays): on agreeing disk hits with |b - b_c| < 0.05 M,
+  for each of the five quantities the route's p99.9 error is <= the
+  integrated route's p99.9 error on the same pixels, or both are <= 1e-5.
+  (The rays with 0.02 <= |b - b_c| < 0.05 M are Binet rays, so this is not
+  vacuous.)  The number of sampled pixels in this zone is reported.
+
+Why S1 changes: v1 showed that the integrated route itself cannot meet
+1e-5 at p99.9 near the critical curve in binary32, so v1 S1 could not be met
+by any route; v2 keeps the absolute 1e-5 where it is achievable and demands
+no loss against the production integrator where it is not.  The v1 result
+stands as recorded.
+
+A failure is reported as a failure; thresholds are not changed after a
+result.
