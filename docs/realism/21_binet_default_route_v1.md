@@ -138,3 +138,35 @@ fails the whole render closed.
 Status: not validated, not merged.  The next step is a fix of the
 periapsis crossing in the integrated segment (it serves both routes) under
 a new contract version fixed before its run.
+
+## Contract v2 (2026-12-06, written after Result v1, before any v2 run)
+
+Route: v1 (be68535, 97d038d) plus 7582601, which resolves a thin crossing
+at the periapsis at the minimum step instead of ending the ray invalid.
+7582601 changes only rays that would otherwise end invalid: the new branch
+is reached only where the old code set the root unresolved at the minimum
+step, which always ended the ray invalid.  Hence every v1 run that ended
+with exit 0 and no invalid ray is byte-identical under v2 (checked on
+HERO-1: both routes' collision frames unchanged).
+
+Frames: v1 frames are reused for A, B, C, E, F (both routes; v1 exit 0)
+and for the D0 4x4 integrated raw.  New frames, fresh build of the v2
+commit: D, G, H (both routes, collisions and 2x2 raws), two scenes not
+looked at before this contract - I: camX 15 camZ 8 fov 50 roll -30; J:
+camX 40 camZ -40 fov 25 roll 45 - (both routes), the HERO-1 2x2 integrated
+raw (D0 re-check), the HERO-1 default 4x4 raw (D4), and D1 (thick) again.
+
+Samples: seed 23 (new), strata as v1 plus a periapsis stratum per scene:
+the reference is evaluated on every 8th pixel in x and y; every 8 x 8
+block whose coarse sample and a neighbour are both n = 0 disk hits with
+opposite signs of s' at the crossing (the periapsis-on-plane curve passes
+between them) contributes all its full-resolution pixels; up to 4,000 of
+these pixels are drawn (seed 23).  The periapsis stratum counts for D2a
+and D2b like the others and its route mismatch count is reported apart.
+
+Acceptance v2: D0 - D5 exactly as v1, on scenes A - J, plus
+- D6 (no fail-closed): every v2 run, both routes, ends with exit 0 and no
+  invalid ray.
+
+A failure is reported as a failure; thresholds are not changed after a
+result.
