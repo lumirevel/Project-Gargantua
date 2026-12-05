@@ -54,6 +54,9 @@ static inline bool trace_schwarzschild_surface_ray(constant Params& P,
     int guard = 0;
     float affineSpanM = 0.0;
     float maxNullResidual = abs(initialNull);
+    // Kahan compensation of the accepted state (H-P3 v4: binary32 round-off
+    // in r drifted the thin-disk hit radius by up to 1e-2 M at r ~ 250 M).
+    SchwarzschildDeriv stateComp = {0.0, 0.0, 0.0, 0.0};
 
     while (accepted < P.maxSteps && guard < P.maxSteps * 12) {
         guard += 1;
@@ -67,13 +70,14 @@ static inline bool trace_schwarzschild_surface_ray(constant Params& P,
             hMin, certifiedHMax * mix(0.08, 1.0, nearH * nearH)
         );
         SchwarzschildState trial = state;
+        SchwarzschildDeriv trialComp = stateComp;
         float hUsed = hStep;
         float errNorm = 0.0;
         float nullResidual = 0.0;
-        uint stepResult = trace_schwarzschild_adaptive_step(
-            state, backwardQPhiOverE,
+        uint stepResult = trace_schwarzschild_adaptive_step_compensated(
+            state, stateComp, backwardQPhiOverE,
             hMin, hMaxLocal, tolerance,
-            hStep, trial, hUsed, errNorm, nullResidual
+            hStep, trial, trialComp, hUsed, errNorm, nullResidual
         );
         if (stepResult == RayTerminalStatusUnset) continue;
         if (stepResult != RayTerminalStatusDiskHit) {
@@ -130,6 +134,7 @@ static inline bool trace_schwarzschild_surface_ray(constant Params& P,
             }
         }
         state = trial;
+        stateComp = trialComp;
         accepted += 1;
         affineSpanM += hUsed;
         maxNullResidual = acceptedMaxNull;

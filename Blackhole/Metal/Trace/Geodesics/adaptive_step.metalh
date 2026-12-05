@@ -79,21 +79,26 @@ static inline uint trace_kerr_adaptive_step(thread const KerrState& state,
     return RayTerminalStatusUnset;
 }
 
-static inline uint trace_schwarzschild_adaptive_step(thread const SchwarzschildState& state,
-                                                      float backwardQPhiOverE,
-                                                      float hMin,
-                                                      float hMaxLocal,
-                                                      float tolerance,
-                                                      thread float& hStep,
-                                                      thread SchwarzschildState& trial,
-                                                      thread float& hUsed,
-                                                      thread float& errNorm,
-                                                      thread float& normalizedNullResidual) {
+// stateComp / trialComp: Kahan compensation of the accumulated state (see
+// schwarzschild_dp45_trial_compensated).  The caller keeps trialComp only when
+// it accepts trial.
+static inline uint trace_schwarzschild_adaptive_step_compensated(thread const SchwarzschildState& state,
+                                                                  SchwarzschildDeriv stateComp,
+                                                                  float backwardQPhiOverE,
+                                                                  float hMin,
+                                                                  float hMaxLocal,
+                                                                  float tolerance,
+                                                                  thread float& hStep,
+                                                                  thread SchwarzschildState& trial,
+                                                                  thread SchwarzschildDeriv& trialComp,
+                                                                  thread float& hUsed,
+                                                                  thread float& errNorm,
+                                                                  thread float& normalizedNullResidual) {
     hStep = clamp(hStep, hMin, hMaxLocal);
     hUsed = hStep;
-    bool finiteTrial = schwarzschild_dp45_trial(
-        state, hStep, backwardQPhiOverE,
-        trial, errNorm, normalizedNullResidual
+    bool finiteTrial = schwarzschild_dp45_trial_compensated(
+        state, stateComp, hStep, backwardQPhiOverE,
+        trial, trialComp, errNorm, normalizedNullResidual
     );
     if (!finiteTrial) {
         if (hStep > hMin * 1.01) {
@@ -125,6 +130,24 @@ static inline uint trace_schwarzschild_adaptive_step(thread const SchwarzschildS
     float shrink = clamp(0.9 * pow(ratio, -0.25), 0.1, 0.5);
     hStep = max(hMin, hStep * shrink);
     return RayTerminalStatusUnset;
+}
+
+static inline uint trace_schwarzschild_adaptive_step(thread const SchwarzschildState& state,
+                                                      float backwardQPhiOverE,
+                                                      float hMin,
+                                                      float hMaxLocal,
+                                                      float tolerance,
+                                                      thread float& hStep,
+                                                      thread SchwarzschildState& trial,
+                                                      thread float& hUsed,
+                                                      thread float& errNorm,
+                                                      thread float& normalizedNullResidual) {
+    SchwarzschildDeriv zeroComp = {0.0, 0.0, 0.0, 0.0};
+    SchwarzschildDeriv unusedComp = zeroComp;
+    return trace_schwarzschild_adaptive_step_compensated(
+        state, zeroComp, backwardQPhiOverE, hMin, hMaxLocal, tolerance,
+        hStep, trial, unusedComp, hUsed, errNorm, normalizedNullResidual
+    );
 }
 
 static inline bool trace_schwarzschild_refine_horizon_event(thread const SchwarzschildState& stateStart,

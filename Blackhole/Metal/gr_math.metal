@@ -601,12 +601,16 @@ static inline float3 schwarzschild_hamiltonian_world_pos(thread const Schwarzsch
 // Dormand-Prince 5(4) trial for the reduced Hamiltonian.  No state component
 // is projected onto H=0 after the trial; the embedded error and independently
 // evaluated null residual are returned to the caller for fail-closed control.
-static inline bool schwarzschild_dp45_trial(SchwarzschildState s,
-                                             float h,
-                                             float backwardQPhiOverE,
-                                             thread SchwarzschildState& outState,
-                                             thread float& errNorm,
-                                             thread float& normalizedNullResidualOut) {
+// Dormand-Prince 5(4) core.  delta5 is the full 5th-order increment
+// h * sum(a7j k_j), kept unrounded by the state so a caller can accumulate it
+// with compensation; y5 = s + delta5 is the plain (rounded) trial.
+static inline bool schwarzschild_dp45_core(SchwarzschildState s,
+                                           float h,
+                                           float backwardQPhiOverE,
+                                           thread SchwarzschildDeriv& delta5,
+                                           thread SchwarzschildState& y5,
+                                           thread float& errNorm,
+                                           thread float& normalizedNullResidualOut) {
     const float a21 = 1.0 / 5.0;
     const float a31 = 3.0 / 40.0, a32 = 9.0 / 40.0;
     const float a41 = 44.0 / 45.0, a42 = -56.0 / 15.0, a43 = 32.0 / 9.0;
@@ -650,11 +654,15 @@ static inline bool schwarzschild_dp45_trial(SchwarzschildState s,
     s6.pr += h * (a61 * k1.pr + a62 * k2.pr + a63 * k3.pr + a64 * k4.pr + a65 * k5.pr);
     if (!schwarzschild_rhs_hamiltonian(s6, backwardQPhiOverE, k6, nr)) return false;
 
-    SchwarzschildState y5 = s;
-    y5.u += h * (a71 * k1.u + a73 * k3.u + a74 * k4.u + a75 * k5.u + a76 * k6.u);
-    y5.r += h * (a71 * k1.r + a73 * k3.r + a74 * k4.r + a75 * k5.r + a76 * k6.r);
-    y5.phi += h * (a71 * k1.phi + a73 * k3.phi + a74 * k4.phi + a75 * k5.phi + a76 * k6.phi);
-    y5.pr += h * (a71 * k1.pr + a73 * k3.pr + a74 * k4.pr + a75 * k5.pr + a76 * k6.pr);
+    delta5.u = h * (a71 * k1.u + a73 * k3.u + a74 * k4.u + a75 * k5.u + a76 * k6.u);
+    delta5.r = h * (a71 * k1.r + a73 * k3.r + a74 * k4.r + a75 * k5.r + a76 * k6.r);
+    delta5.phi = h * (a71 * k1.phi + a73 * k3.phi + a74 * k4.phi + a75 * k5.phi + a76 * k6.phi);
+    delta5.pr = h * (a71 * k1.pr + a73 * k3.pr + a74 * k4.pr + a75 * k5.pr + a76 * k6.pr);
+    y5 = s;
+    y5.u += delta5.u;
+    y5.r += delta5.r;
+    y5.phi += delta5.phi;
+    y5.pr += delta5.pr;
     if (!schwarzschild_rhs_hamiltonian(y5, backwardQPhiOverE, k7,
                                        normalizedNullResidualOut)) return false;
 
@@ -669,8 +677,57 @@ static inline bool schwarzschild_dp45_trial(SchwarzschildState s,
     float ePhi = abs(y5.phi - y4.phi) / max(1.0, max(abs(s.phi), abs(y5.phi)));
     float ePr = abs(y5.pr - y4.pr) / max(1.0, max(abs(s.pr), abs(y5.pr)));
     errNorm = max(max(eU, eR), max(ePhi, ePr));
-    if (!isfinite(errNorm) || !schwarzschild_hamiltonian_state_finite(y5)) return false;
+    return isfinite(errNorm) && schwarzschild_hamiltonian_state_finite(y5);
+}
+
+static inline bool schwarzschild_dp45_trial(SchwarzschildState s,
+                                             float h,
+                                             float backwardQPhiOverE,
+                                             thread SchwarzschildState& outState,
+                                             thread float& errNorm,
+                                             thread float& normalizedNullResidualOut) {
+    SchwarzschildDeriv delta5;
+    SchwarzschildState y5;
+    if (!schwarzschild_dp45_core(s, h, backwardQPhiOverE, delta5, y5,
+                                 errNorm, normalizedNullResidualOut)) return false;
     outState = y5;
+    return true;
+}
+
+// Same step with Kahan-compensated accumulation of the state.  comp is the
+// low-order part lost when the previous accepted increment was added to s;
+// outComp is the part lost now.  In binary32 the plain sum drops up to half
+// an ulp of r per step (ulp(240) = 1.5e-5 M), and a backward ray to r ~ 300 M
+// takes thousands of accepted steps, so the drift reaches 1e-2 M (H-P3 v4).
+// Requires MTL_FAST_MATH = NO (Release), which keeps the compensation exact.
+// comp = 0 reproduces schwarzschild_dp45_trial.
+static inline bool schwarzschild_dp45_trial_compensated(SchwarzschildState s,
+                                                         SchwarzschildDeriv comp,
+                                                         float h,
+                                                         float backwardQPhiOverE,
+                                                         thread SchwarzschildState& outState,
+                                                         thread SchwarzschildDeriv& outComp,
+                                                         thread float& errNorm,
+                                                         thread float& normalizedNullResidualOut) {
+    SchwarzschildDeriv delta5;
+    SchwarzschildState y5;
+    if (!schwarzschild_dp45_core(s, h, backwardQPhiOverE, delta5, y5,
+                                 errNorm, normalizedNullResidualOut)) return false;
+    float yu = delta5.u - comp.u;
+    float yr = delta5.r - comp.r;
+    float yphi = delta5.phi - comp.phi;
+    float ypr = delta5.pr - comp.pr;
+    SchwarzschildState t;
+    t.u = s.u + yu;
+    t.r = s.r + yr;
+    t.phi = s.phi + yphi;
+    t.pr = s.pr + ypr;
+    if (!schwarzschild_hamiltonian_state_finite(t)) return false;
+    outComp.u = (t.u - s.u) - yu;
+    outComp.r = (t.r - s.r) - yr;
+    outComp.phi = (t.phi - s.phi) - yphi;
+    outComp.pr = (t.pr - s.pr) - ypr;
+    outState = t;
     return true;
 }
 
