@@ -344,8 +344,11 @@ static inline bool trace_observer_worldline_sample(
     if (dot(planeNormal, planeNormal) < 1.0e-12) planeNormal = cross(newX, P.planeX);
     float3 newZ = normalize(planeNormal);
     float3 newY = cross(newZ, newX);
+    // Worldline samples move the event off the camera aim axis: keep the
+    // generic world-vector projection.
     return trace_schwarzschild_ray(P, U, physicalBackwardDir, newX, newY, newZ,
                                    sampleRadius, observerEnergyScale, false,
+                                   float3(0.0),
                                    diskAtlasTex, diskVol0Tex, diskVol1Tex, info);
 }
 

@@ -72,8 +72,23 @@ static __attribute__((noinline)) bool trace_single_ray(constant Params& P,
         float r0 = length(P.camPos);
         bool invariantDiagnostic =
             (O.header.w & ObserverFlagSchwarzschildInvariantDiagnostic) != 0u;
+        float3 exactPlaneLaunch =
+            trace_schwarzschild_exact_plane_launch(P, O, x + jx, y + jy);
+        if (exactPlaneLaunch.z == 1.0) {
+            // Same orbital plane, oriented from the screen transverse vector
+            // T = sx planeX + sy planeY (cross(z, dir) = cross(z, T) / N)
+            // instead of cross(newX, dir), whose near-radial dir cancels to
+            // ~1e-6 relative and tilts grazing (mu ~0.01) disk crossings.
+            float3 transverse = (x + jx) * P.planeX + (y + jy) * P.planeY;
+            float3 exactNormal = cross(newX, transverse);
+            if (dot(exactNormal, exactNormal) > 0.0) {
+                newZ = normalize(exactNormal);
+                newY = cross(newZ, newX);
+            }
+        }
         return trace_schwarzschild_ray(P, U, physicalBackwardDir, newX, newY, newZ, r0,
                                        observerEnergyScale, invariantDiagnostic,
+                                       exactPlaneLaunch,
                                        diskAtlasTex, diskVol0Tex, diskVol1Tex, info);
     }
 

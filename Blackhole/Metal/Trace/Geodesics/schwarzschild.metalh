@@ -19,10 +19,16 @@ static inline bool trace_schwarzschild_surface_ray(constant Params& P,
                                                    float r0,
                                                    float observerEnergyScale,
                                                    bool invariantDiagnostic,
+                                                   float3 exactPlaneLaunch,
                                                    texture2d<float, access::sample> diskAtlasTex,
                                                    thread CollisionInfo& info)
 {
-    float3 local = float3(dot(newX, dir), dot(newY, dir), dot(newZ, dir));
+    // exactPlaneLaunch.z == 1 carries the orbital-plane launch direction
+    // (radial, transverse) computed without projecting binary32 unit vectors
+    // onto each other (see trace_schwarzschild_exact_plane_launch).
+    float3 local = (exactPlaneLaunch.z == 1.0)
+        ? float3(exactPlaneLaunch.xy, 0.0)
+        : float3(dot(newX, dir), dot(newY, dir), dot(newZ, dir));
     SchwarzschildState state;
     float backwardQPhiOverE = 0.0;
     float affineScale = 0.0;
@@ -340,6 +346,33 @@ static inline bool trace_schwarzschild_volume_ray(constant Params& P,
     return hit;
 }
 
+// Orbital-plane launch direction for a static Schwarzschild observer whose
+// camera back axis is the radial unit vector (the host always aims the camera
+// at the hole: z = normalize(camPos), and the static tetrad has
+// eBack = e_r / sqrt(g_rr)).  Then the screen ray (x, y, -d) has radial
+// component -d/N and transverse magnitude rho/N with N = |(x, y, d)|, exactly
+// the values the generic path reaches by projecting world unit vectors.  The
+// generic projection loses ~1e-7 rad to binary32 cancellation, which the
+// near-critical (n >= 1) images amplify to ~1e-2 M in the disk hit radius
+// (H-P3 v4).  Returns z = 0 (use the generic path) for any other observer.
+static inline float3 trace_schwarzschild_exact_plane_launch(constant Params& P,
+                                                            ObserverStateV1 O,
+                                                            float sx,
+                                                            float sy)
+{
+    bool staticRadialBack =
+        O.header.z == ObserverModeStatic &&
+        (O.header.w & ObserverFlagExactAxisLimit) == 0u &&
+        O.eBackBL.x == 0.0 && O.eBackBL.y > 0.0 &&
+        O.eBackBL.z == 0.0 && O.eBackBL.w == 0.0;
+    float rho = sqrt(sx * sx + sy * sy);
+    float invN = 1.0 / sqrt(rho * rho + P.d * P.d);
+    if (!staticRadialBack || !(P.d > 0.0) || !isfinite(invN)) {
+        return float3(0.0);
+    }
+    return float3(-P.d * invN, rho * invN, 1.0);
+}
+
 static inline bool trace_schwarzschild_ray(constant Params& P,
                                            constant GRMHDPhysicalUnitsV1& U,
                                            float3 dir,
@@ -349,6 +382,7 @@ static inline bool trace_schwarzschild_ray(constant Params& P,
                                            float r0,
                                            float observerEnergyScale,
                                            bool invariantDiagnostic,
+                                           float3 exactPlaneLaunch,
                                            texture2d<float, access::sample> diskAtlasTex,
                                            texture3d<float, access::sample> diskVol0Tex,
                                            texture3d<float, access::sample> diskVol1Tex,
@@ -361,5 +395,5 @@ static inline bool trace_schwarzschild_ray(constant Params& P,
     }
     return trace_schwarzschild_surface_ray(P, dir, newX, newY, newZ, r0,
                                            observerEnergyScale, invariantDiagnostic,
-                                           diskAtlasTex, info);
+                                           exactPlaneLaunch, diskAtlasTex, info);
 }
