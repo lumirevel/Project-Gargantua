@@ -168,3 +168,32 @@ result.  A follow-up needs a new contract version.
   its own commit and checks.
 - Speed gain moves the bottleneck to compose and the starfield footprint at
   high `--ssaa`; that is reported, not optimised here.
+
+## Exploratory results (2026-12-06, not scored against this draft)
+
+Prototype route `e66870a` (`BH_TRACE_ROUTE=binet`: Binet skip-ahead between
+disk-plane crossings, production loop for each candidate crossing and for
+the plunge inside the photon sphere).  The default route stays
+byte-identical (1080p HERO-1 raw `cmp`-equal).
+
+- Profile first: at 1080p the HERO-1 trace took 26.1 s with the mri-eddy
+  source and 25.2 s with `thin-disk-visible-reference`, so the geodesic
+  integration, not the source, is the cost.
+- HERO-1 `--ssaa 4`: trace 6 min 19 s -> 10.2 s (22 s wall with compose);
+  4 of 33.2 M terminal classes differ; disk luminance relative difference
+  p50 1.1e-6, p99 8.2e-5, p99.9 8.3e-4; disk flux ratio 1.00000012; the
+  composed film differs from H-F5 `d3708821...` by at most 2 LSB (0 pixels
+  > 2 LSB).
+- The 0.09 % of disk pixels above 1e-3 sit in two places:
+  1. the near-side band at r = 294 - 300 M.  Hit radius, phi, ct and g agree
+     between the routes to ~1e-6 there; the luminance difference comes from
+     `disk_thin_outer_flux_taper` (1 - smoothstep over the last 20 % of
+     [r_in, r_out]), whose logarithmic slope is ~200 at r = 297 M and ~1200
+     at 299.5 M, so binary32 hit-radius round-off of ~1e-6 becomes 1e-4 to
+     1e-3 in flux.  A double-precision Binet integration of 400 of these
+     pixels from the exact launch puts both routes within 3.6e-6 of the
+     exact radius (production p50 7.2e-7, Binet p50 8.3e-7; Binet closer on
+     41 %): neither route is wrong; the production frame itself carries this
+     round-off on that band.
+  2. the photon-ring band (n = 0 - 4 near r = 6 M), the near-critical
+     sensitivity already declared for H-P3.
