@@ -319,3 +319,47 @@ stands as recorded.
 
 A failure is reported as a failure; thresholds are not changed after a
 result.
+
+## Result v2 (2026-12-06): FAILED S1b; S0, S1a, S1c, S2 - S5 PASS
+
+Route 8398e48 (v1 route plus the |b - b_c| < 0.02 M production handoff),
+product build dd_an, frames and reference exactly as for v1 (val20b).  Scripts:
+`ref20.py` (S1a/S1b/S1c added before scoring), `score20.py`, film compose as v1.
+
+| Gate | Result | Value |
+| --- | --- | --- |
+| S0 | PASS | default route 2x2 raw == e73d2e3b raw, 4x4 raw == 7267047a raw (byte-identical; the first 4x4 default run hit a GPU hang at tile 25, rerun clean) |
+| S1a | PASS | class and n agree outside the 1e-4 M band, 0 unexplained mismatches |
+| S1b | FAIL | p99.9 on 14,795 regular hits: r 1.20e-4, phi 4.5e-7, t 6.6e-5, g 6.6e-6, mu 5.7e-6 |
+| S1c | PASS | 303 near-critical hits (138 of them Binet rays); p99.9 equal to the integrated route's on every quantity (r 2.7e-3, t 1.1e-3) |
+| S2 | PASS | class agreement 1.0, disk rel p50 1.1e-6, p99 8.2e-5, flux ratio 1.0000001 |
+| S3 | PASS | order count and flux shares identical to the reference (max diff 0) |
+| S4 | PASS | 4x4 trace 10.9 s (limit 37.9 s), 0 discarded buffers; default route 6:09, GPU 717 s vs 18.0 s (40x) |
+| S5 | PASS | film from the Binet raw vs approved d3708821: max 1 LSB, 0 % of pixels > 2 LSB |
+
+Diagnosis of S1b (recorded, not used to re-score):
+
+- The S1b failure is the n = 1 rays.  On regular n = 0 hits every
+  quantity is <= 2.9e-6 for both routes (r: Binet 2.9e-6, integrated
+  2.5e-6).  On regular n = 1 hits (881 samples) both routes miss 1e-5 by
+  the same amount: r 2.09e-4 vs 2.01e-4, t 1.20e-4 vs 1.21e-4, g 1.15e-5 vs
+  1.06e-5.  The production integrator gives r 1.07e-4 at p99.9 over the same
+  regular set.
+- So the Contract v2 premise "keep the absolute 1e-5 where it is achievable"
+  was wrong for n = 1 images: in binary32 the production route cannot meet
+  it either.  The likely cause is shared by both routes (launch direction
+  and impact-parameter round-off amplified by dr/db of the secondary image),
+  not the Binet stepping; this is unverified.
+- S1c weakness found after scoring: the zone p99.9 over 303 pixels is set by
+  the production-routed rays, which are identical in both runs.  On the 138
+  Binet rays alone (0.02 <= |b - b_c| < 0.05 M) the Binet route is worse than
+  the integrated route on r (3.0e-4 vs 1.7e-4), t (1.2e-4 vs 6.6e-5) and g
+  (1.2e-5 vs 1.0e-5), and better on mu.  S1c passes as written; this is
+  recorded so a later contract does not rely on it.
+
+Status: v2 is not validated and is not merged.  The film-level effect is
+nil (S5 max 1 LSB) and the speed gain is ~35-40x.  A v3 would need, fixed
+before its run: a per-order S1 (absolute 1e-5 on n = 0, non-inferiority to
+the integrated route on n >= 1), the S1c comparison restricted to the rays
+the route actually traces, and a fix or wider production handoff for the
+0.02 - 0.05 M zone.
