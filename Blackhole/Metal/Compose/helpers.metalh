@@ -2605,6 +2605,15 @@ static inline float3 comp_mul_rows(float3 v, float4 r0, float4 r1, float4 r2) {
     return float3(dot(v, r0.xyz), dot(v, r1.xyz), dot(v, r2.xyz));
 }
 
+// (phi, theta) hash cells shrink as sin(theta) toward the sky poles, so a
+// constant per-cell star probability piles stars up there (density per
+// steradian ~ 1/sin(theta)).  Thinning each cell by sin(theta) at its centre
+// keeps the density per steradian uniform; equatorial cells are unchanged.
+static inline float comp_star_cell_sin_theta_v1(float cellRow, float cellU, float vAspect) {
+    float v = (cellRow + 0.5) / (cellU * vAspect);
+    return sin(3.141592653589793 * clamp(v, 0.0, 1.0));
+}
+
 // One hash-cell star layer drawn with a pixel-footprint PSF.
 // Each (u, v) cell holds at most one unresolved star. The old fixed angular
 // core was ~0.1 output pixel wide, so a ray almost never landed on it and the
@@ -2633,7 +2642,7 @@ static inline float3 comp_star_layer(float u, float v, float sinTheta,
     for (int oy = -reach; oy <= reach; ++oy) {
         for (int ox = -reach; ox <= reach; ++ox) {
             float2 cid = id + float2(float(ox), float(oy));
-            if (comp_hash13(float3(cid, salt)) >= pStar) continue;
+            if (comp_hash13(float3(cid, salt)) >= pStar * comp_star_cell_sin_theta_v1(cid.y, cellU, vAspect)) continue;
             float h1 = comp_hash13(float3(cid, salt + 72.18));
             float h2 = comp_hash13(float3(cid, salt + 120.34));
             float h3 = comp_hash13(float3(cid, salt + 204.64));
@@ -2711,6 +2720,199 @@ static inline float3 comp_background_linear(float3 dir, constant ComposeParams& 
     // Background is authored in post-exposure-like domain for stable tuning.
     float invExposure = min(1.0 / max(C.exposure, 1e-30), 5.0e18);
     return displayLike * invExposure;
+}
+
+// ---------------------------------------------------------------------------
+// Lensed sky footprint (deferred-sky pixels with escaping neighbours).
+//
+// A strongly lensed pixel sees a sky patch far larger or smaller than its
+// pinhole footprint.  The point-sampled star layer above ignores that: it
+// draws every star whose centre falls on the pixel's single escape direction
+// at full brightness, so a demagnified region (the gap between the disk and
+// the shadow, magnification ~4e-4 on HERO-1) looked like an unlensed
+// starfield.  Unresolved stars keep their screen PSF under lensing; a star's
+// image is placed at J^-1 (s_star - s_pixel) and carries mu = Omega_pixel /
+// Omega_sky times the unlensed flux.  When the PSF footprint covers more
+// sky cells than are summed, the expectation of that sum (the starfield's
+// mean surface brightness, which lensing conserves) is used instead.
+// J is measured from the neighbouring pixels' escape directions.
+// ---------------------------------------------------------------------------
+struct CompSkyFootprintV1 {
+    float2 jx;   // sky tangent (e_phi, e_theta) radians per source pixel along screen x
+    float2 jy;   // ... along screen y
+    bool valid;
+};
+
+static inline float2 comp_sky_tangent_v1(float3 n, float3 delta) {
+    float s = sqrt(max(1.0 - n.z * n.z, 0.0));
+    float3 ePhi = (s > 1e-6) ? float3(-n.y, n.x, 0.0) / s : float3(0.0, 1.0, 0.0);
+    float3 eTheta = (s > 1e-6) ? float3(n.z * n.x / s, n.z * n.y / s, -s) : float3(1.0, 0.0, 0.0);
+    return float2(dot(delta, ePhi), dot(delta, eTheta));
+}
+
+static inline bool comp_deferred_sky_dir_v1(float4 rgbw, thread float3& n) {
+    if (!(rgbw.w <= -2.5)) return false;
+    float d2 = dot(rgbw.xyz, rgbw.xyz);
+    if (!(d2 > 1e-20) || !isfinite(d2)) return false;
+    n = rgbw.xyz * rsqrt(d2);
+    return true;
+}
+
+static inline CompSkyFootprintV1 comp_sky_footprint_from_neighbours_v1(
+    float3 n,
+    bool hasL, float3 nL, bool hasR, float3 nR,
+    bool hasD, float3 nD, bool hasU, float3 nU)
+{
+    CompSkyFootprintV1 fp;
+    fp.valid = false;
+    fp.jx = float2(0.0);
+    fp.jy = float2(0.0);
+    float3 dx, dy;
+    if (hasL && hasR) dx = 0.5 * (nR - nL);
+    else if (hasR) dx = nR - n;
+    else if (hasL) dx = n - nL;
+    else return fp;
+    if (hasD && hasU) dy = 0.5 * (nU - nD);
+    else if (hasU) dy = nU - n;
+    else if (hasD) dy = n - nD;
+    else return fp;
+    fp.jx = comp_sky_tangent_v1(n, dx);
+    fp.jy = comp_sky_tangent_v1(n, dy);
+    fp.valid = all(isfinite(fp.jx)) && all(isfinite(fp.jy));
+    return fp;
+}
+
+static inline float3 comp_star_layer_footprint_v1(float u, float v, float sinTheta,
+                                                  float cellU, float vAspect, float pStar,
+                                                  CompSkyFootprintV1 fp, float pixRadSrc, float ds,
+                                                  float sigmaPx, float haloSigmaPx,
+                                                  float coreGain, float haloGain,
+                                                  float brightBase, float brightSpan, float brightPow,
+                                                  float salt, float3 colWarm, float3 colCool)
+{
+    float a = 6.283185307179586 * max(sinTheta, 0.02) / cellU;   // radians per cell, e_phi
+    float b = 3.141592653589793 / (cellU * vAspect);              // radians per cell, e_theta
+    float pixRad = pixRadSrc * ds;                                // one output pixel
+    float psfFlux = 6.283185307179586 * (coreGain * sigmaPx * sigmaPx
+                                         + haloGain * haloSigmaPx * haloSigmaPx);
+    float3 meanStar = (brightBase + brightSpan / (brightPow + 1.0)) * 0.5 * (colWarm + colCool);
+    // Stars per steradian: pStar sin(theta) / (a b) (cells thinned by sin(theta)).
+    float3 expectation = pStar * sinTheta * pixRad * pixRad / (a * b) * psfFlux * meanStar;
+
+    float det = fp.jx.x * fp.jy.y - fp.jy.x * fp.jx.y;
+    float absDet = abs(det);
+    // Sky extent of the 3-sigma halo footprint along the cell axes, in cells.
+    float rSrc = 3.0 * haloSigmaPx * ds;
+    float extU = rSrc * length(float2(fp.jx.x, fp.jy.x)) / a;
+    float extV = rSrc * length(float2(fp.jx.y, fp.jy.y)) / b;
+    float ext = max(extU, extV);
+    float tMean = smoothstep(2.0, 3.0, ext);
+    if (!(absDet > 1e-30) || !isfinite(ext)) return expectation;
+    if (tMean >= 1.0) return expectation;
+
+    float mu = min(pixRadSrc * pixRadSrc / absDet, 1.0e3);
+    float invDet = 1.0 / det;
+    float invDs = 1.0 / ds;
+    int reachU = clamp(int(ceil(extU)), 1, 3);
+    int reachV = clamp(int(ceil(extV)), 1, 3);
+    float2 pp = float2(u * cellU, v * cellU * vAspect);
+    float2 id = floor(pp);
+    float inv2s2 = 0.5 / max(sigmaPx * sigmaPx, 1e-6);
+    float inv2h2 = 0.5 / max(haloSigmaPx * haloSigmaPx, 1e-6);
+    float3 sum = float3(0.0);
+    for (int oy = -reachV; oy <= reachV; ++oy) {
+        for (int ox = -reachU; ox <= reachU; ++ox) {
+            float2 cid = id + float2(float(ox), float(oy));
+            if (comp_hash13(float3(cid, salt)) >= pStar * comp_star_cell_sin_theta_v1(cid.y, cellU, vAspect)) continue;
+            float h1 = comp_hash13(float3(cid, salt + 72.18));
+            float h2 = comp_hash13(float3(cid, salt + 120.34));
+            float h3 = comp_hash13(float3(cid, salt + 204.64));
+            float h4 = comp_hash13(float3(cid, salt + 294.10));
+            float2 dCell = (cid + float2(h1, h2)) - pp;
+            float2 dSky = float2(a * dCell.x, b * dCell.y);
+            float2 xOut = float2(fp.jy.y * dSky.x - fp.jy.x * dSky.y,
+                                 -fp.jx.y * dSky.x + fp.jx.x * dSky.y) * (invDet * invDs);
+            float r2 = dot(xOut, xOut);
+            float prof = coreGain * exp(-r2 * inv2s2) + haloGain * exp(-r2 * inv2h2);
+            float bright = brightBase + brightSpan * pow(h3, brightPow);
+            sum += mu * prof * bright * mix(colWarm, colCool, h4);
+        }
+    }
+    return mix(sum, expectation, tMean);
+}
+
+static inline float3 comp_background_starfield_footprint_display_v1(float3 n,
+                                                                   CompSkyFootprintV1 fp,
+                                                                   constant ComposeParams& C) {
+    if (C.backgroundMode == 0u) return float3(0.0);
+    if (!fp.valid) return comp_background_starfield_display(n, C);
+    float density = clamp(C.backgroundStarDensity, 0.0, 4.0);
+    float strength = max(C.backgroundStarStrength, 0.0);
+    float nebula = clamp(C.backgroundNebulaStrength, 0.0, 2.0);
+    if (!(strength > 1e-6) && !(nebula > 1e-6)) return float3(0.0);
+
+    float phi = atan2(n.y, n.x);
+    float u = fract(phi * (0.5 / M_PI));
+    float v = acos(clamp(n.z, -1.0, 1.0)) * (1.0 / M_PI);
+    float3 sky = float3(0.0);
+
+    // The diffuse band is smooth on the sky; lensing conserves its surface
+    // brightness, so point sampling stays correct for it.
+    float bandWidth = mix(0.22, 0.08, clamp(0.55 * nebula, 0.0, 1.0));
+    float band = exp(-pow(abs(n.z) / max(bandWidth, 1e-4), 1.45));
+    float dustA = fbm(n * 14.0 + float3(1.7, -2.4, 0.8));
+    float dustB = fbm(n * 31.0 + float3(-4.2, 3.5, -1.9));
+    float lane = smoothstep(0.40, 0.82, 0.62 * dustA + 0.38 * dustB);
+    float neb = nebula * (0.02 + 0.30 * band * lane);
+    sky += neb * float3(1.0, 0.93, 0.84);
+
+    float sinTheta = sqrt(max(1.0 - n.z * n.z, 0.0));
+    float pixDegIn = (C.cameraGlareParams.x > 1e-6)
+        ? C.cameraGlareParams.x
+        : (60.0 / max(float(C.fullInputWidth), 1.0));
+    float pixRadSrc = pixDegIn * 0.017453292519943295;
+    float ds = float(max(C.downsample, 1u));
+
+    float cellA = mix(540.0, 2200.0, clamp(density * 0.25, 0.0, 1.0));
+    float pStarA = clamp(0.0010 + 0.0038 * density, 0.0, 0.03);
+    sky += strength * comp_star_layer_footprint_v1(u, v, sinTheta, cellA, 0.62, pStarA, fp,
+                                                   pixRadSrc, ds,
+                                                   0.60, 1.8, 1.8, 0.12, 0.08, 2.7, 9.0, 17.13,
+                                                   float3(1.08, 0.86, 0.68), float3(0.70, 0.82, 1.10));
+    float cellB = mix(150.0, 540.0, clamp(density * 0.25, 0.0, 1.0));
+    float pStarB = clamp(0.00020 + 0.00090 * density, 0.0, 0.01);
+    sky += strength * comp_star_layer_footprint_v1(u, v, sinTheta, cellB, 0.85, pStarB, fp,
+                                                   pixRadSrc, ds,
+                                                   0.70, 2.4, 2.8, 0.09, 0.4, 5.5, 12.0, 12.71,
+                                                   float3(1.10, 0.90, 0.74), float3(0.68, 0.80, 1.12));
+    return clamp(sky, 0.0, 4.0);
+}
+
+static inline float3 comp_background_linear_footprint_v1(float3 n,
+                                                         CompSkyFootprintV1 fp,
+                                                         constant ComposeParams& C) {
+    if (C.backgroundMode == 0u) return float3(0.0);
+    float3 displayLike = comp_background_starfield_footprint_display_v1(n, fp, C);
+    float invExposure = min(1.0 / max(C.exposure, 1e-30), 5.0e18);
+    return displayLike * invExposure;
+}
+
+// Deferred sky at (x, y) of a W x H float4 buffer, with its lensed footprint.
+static inline float3 comp_deferred_sky_linear_v1(device const float4* buf,
+                                                 uint x, uint y, uint W, uint H,
+                                                 float4 rgbw,
+                                                 constant ComposeParams& C) {
+    if (C.backgroundMode == 0u) return float3(0.0);
+    float3 n;
+    if (!comp_deferred_sky_dir_v1(rgbw, n)) return comp_background_linear(rgbw.xyz, C);
+    float3 nL = n, nR = n, nD = n, nU = n;
+    bool hasL = x > 0u && comp_deferred_sky_dir_v1(buf[y * W + (x - 1u)], nL);
+    bool hasR = x + 1u < W && comp_deferred_sky_dir_v1(buf[y * W + (x + 1u)], nR);
+    bool hasD = y > 0u && comp_deferred_sky_dir_v1(buf[(y - 1u) * W + x], nD);
+    bool hasU = y + 1u < H && comp_deferred_sky_dir_v1(buf[(y + 1u) * W + x], nU);
+    CompSkyFootprintV1 fp = comp_sky_footprint_from_neighbours_v1(n, hasL, nL, hasR, nR,
+                                                                  hasD, nD, hasU, nU);
+    return comp_background_linear_footprint_v1(n, fp, C);
 }
 
 // Photon-statistics sensor noise, applied to the linear scene value at the
@@ -2987,7 +3189,10 @@ static inline float3 comp_linear_full_rgb(device const float4* inLinear,
 {
     uint gidx = srcY * C.fullInputWidth + srcX;
     float4 rgbw = inLinear[gidx];
-    if (rgbw.w <= -2.5) return comp_background_linear(rgbw.xyz, C); // deferred sky: final exposure
+    if (rgbw.w <= -2.5) { // deferred sky: final exposure, lensed footprint
+        return comp_deferred_sky_linear_v1(inLinear, srcX, srcY, C.fullInputWidth,
+                                           C.fullInputHeight, rgbw, C);
+    }
     if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0); // background sky sentinel
     if (rgbw.w < 0.0) return float3(0.0);
     if (comp_linear_rgb_is_final_sentinel(rgbw.w)) return max(rgbw.xyz, 0.0);
@@ -3411,7 +3616,9 @@ static inline float3 comp_linear_tile_rgb(device const float4* inLinear,
 {
     uint lidx = ly * C.tileWidth + lx;
     float4 rgbw = inLinear[lidx];
-    if (rgbw.w <= -2.5) return comp_background_linear(rgbw.xyz, C); // deferred sky: final exposure
+    if (rgbw.w <= -2.5) { // deferred sky: final exposure, lensed footprint within the tile
+        return comp_deferred_sky_linear_v1(inLinear, lx, ly, C.tileWidth, C.tileHeight, rgbw, C);
+    }
     if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0); // background sky sentinel
     if (rgbw.w < 0.0) return float3(0.0);
     if (comp_linear_rgb_is_final_sentinel(rgbw.w)) return max(rgbw.xyz, 0.0);
