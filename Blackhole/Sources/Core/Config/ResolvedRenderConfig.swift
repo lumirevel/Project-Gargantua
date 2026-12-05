@@ -388,6 +388,11 @@ struct ResolvedRenderConfig {
     var backgroundStarDensityArg: Float = 0.0
     var backgroundStarStrengthArg: Float = 0.0
     var backgroundNebulaStrengthArg: Float = 0.0
+    // Catalog starfield (sky-star-catalog-v1 .bin, interpreter only); empty
+    // keeps the hash starfield. Gain = display-like integrated flux of a
+    // V = 0 star at --bg-star-strength 1.
+    var skyCatalogPath: String = ""
+    var skyCatalogGainArg: Float = 0.0
 
     var c: Double = 0.0
     var G: Double = 0.0

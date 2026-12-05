@@ -1630,6 +1630,16 @@ enum ParamsBuilder {
         config.backgroundStarDensityArg = backgroundStarDensityArg
         config.backgroundStarStrengthArg = backgroundStarStrengthArg
         config.backgroundNebulaStrengthArg = backgroundNebulaStrengthArg
+        config.skyCatalogPath = stringArg("--sky-catalog", default: "")
+        config.skyCatalogGainArg = Float(doubleArg("--sky-catalog-gain", default: 20.0))
+        if !config.skyCatalogPath.isEmpty {
+            if backgroundModeID == 0 {
+                fail("--sky-catalog requires --background stars")
+            }
+            if !(config.skyCatalogGainArg > 0.0) || !config.skyCatalogGainArg.isFinite {
+                fail("--sky-catalog-gain must be a positive finite number")
+            }
+        }
         config.c = c
         config.G = G
         config.k = k

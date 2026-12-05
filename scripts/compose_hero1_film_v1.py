@@ -101,6 +101,9 @@ def main() -> int:
     ap.add_argument("--bg-star-density", type=float, default=None)
     ap.add_argument("--bg-star-strength", type=float, default=None)
     ap.add_argument("--bg-nebula-strength", type=float, default=None)
+    ap.add_argument("--sky-catalog", type=Path, default=None,
+                    help="sky-star-catalog-v1 .bin (catalog starfield instead of the hash starfield)")
+    ap.add_argument("--sky-catalog-gain", type=float, default=None)
     a = ap.parse_args()
     if not os.environ.get("BH_DERIVED_DATA_PATH"):
         raise SystemExit("set BH_DERIVED_DATA_PATH to an isolated build")
@@ -121,6 +124,10 @@ def main() -> int:
                       ("--bg-nebula-strength", a.bg_nebula_strength)):
         if val is not None:
             look += [flag, repr(val)]
+    if a.sky_catalog is not None:
+        look += ["--sky-catalog", str(a.sky_catalog)]
+        if a.sky_catalog_gain is not None:
+            look += ["--sky-catalog-gain", repr(a.sky_catalog_gain)]
     glare = ["--camera-flare", repr(a.camera_flare), "--camera-psf-sigma", repr(a.camera_psf_sigma * S),
              "--camera-diffraction", repr(a.camera_diffraction)]
     if S > 1:
@@ -202,6 +209,8 @@ def main() -> int:
                 "identity": {k: raw_meta.get(k) for k in RAW_IDENTITY_KEYS},
                 "terminalCounts": {str(float(k)): int(c) for k, c in zip(*np.unique(term, return_counts=True))},
                 "pngRowsFlippedRelativeToRaw": bool(flip), "orientationAgreement": agree},
+        "skyCatalog": None if a.sky_catalog is None else {
+            "path": str(a.sky_catalog), "sha256": sha256(a.sky_catalog), "gain": a.sky_catalog_gain},
         "H-F1": {"pass": hf1},
         "H-F2": {"final": final, "toneMappedNoGlare": no_glare,
                  "sameResolvedExposure": final["exposure"]["resolvedExposure"]

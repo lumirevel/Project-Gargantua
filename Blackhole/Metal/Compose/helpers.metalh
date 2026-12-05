@@ -2665,6 +2665,157 @@ static inline bool comp_ray_captured_v1(const CollisionInfo rec) {
     return rec.hit == 0u && rec.terminalStatus == RayTerminalStatusHorizonCapture;
 }
 
+// ---------------------------------------------------------------------------
+// Catalog starfield (sky-star-catalog-v1, interpreter).
+//
+// Real stars (Hipparcos, galactic frame: world z = north galactic pole,
+// x = galactic centre) replace the hash starfield when the host attaches a
+// catalog. Stars are point sources: each keeps a fixed screen PSF (sigma in
+// OUTPUT pixels, unit integral), is placed at J^-1 (s_star - s_pixel) and
+// carries mu = Omega_pixel / Omega_sky times its flux, exactly like the hash
+// footprint layer. J (sky radians per source pixel along screen x / y, in the
+// (e_phi, e_theta) basis) comes from the neighbouring escape directions; an
+// isolated pixel uses the unlensed J, whose result is orientation free.
+//
+// Stars that can reach the pixel lie in the sky footprint of the 3-sigma
+// screen disk. Its cube-map cells are found by probing a screen-space grid
+// mapped through J, spaced at most half the smallest cell, which is possible
+// with <= 5 x 5 probes while the footprint radius is <= one cell. Larger
+// footprints (strong demagnification) use the PSF-weighted mean surface
+// brightness of the probed cells (cellSum / cell solid angle), the
+// expectation of the star sum, which lensing conserves. The two are blended
+// over footprint radius 0.5 .. 1 cell.
+//
+// Flux: display-like integrated flux = skyCatalogGain * strength * F * mu,
+// F = 10^(-0.4 V). The gain is a declared presentation setting.
+// ---------------------------------------------------------------------------
+static inline bool comp_skycat_active_v1(constant ComposeParams& C) {
+    return C.skyCatalog != nullptr && C.skyCatalogGain > 0.0 && C.skyCatalogLayout.y > 0u;
+}
+
+static inline void comp_sky_basis_v1(float3 n, thread float3& ePhi, thread float3& eTheta) {
+    float s = sqrt(max(1.0 - n.z * n.z, 0.0));
+    ePhi = (s > 1e-6) ? float3(-n.y, n.x, 0.0) / s : float3(0.0, 1.0, 0.0);
+    eTheta = (s > 1e-6) ? float3(n.z * n.x / s, n.z * n.y / s, -s) : float3(1.0, 0.0, 0.0);
+}
+
+// Equal-angle cube-map cell, identical to cube_cell() in
+// scripts/build_sky_star_catalog_v1.py.
+static inline uint comp_skycat_cell_v1(float3 d, uint nFace) {
+    float3 a = abs(d);
+    uint axis;
+    float major, u, v;
+    if (a.x >= a.y && a.x >= a.z) { axis = 0u; major = d.x; u = d.y / a.x; v = d.z / a.x; }
+    else if (a.y >= a.z)          { axis = 1u; major = d.y; u = d.x / a.y; v = d.z / a.y; }
+    else                          { axis = 2u; major = d.z; u = d.x / a.z; v = d.y / a.z; }
+    uint face = 2u * axis + ((major < 0.0) ? 1u : 0u);
+    float fn = float(nFace);
+    uint ix = uint(clamp(floor((1.2732395447351628 * atan(u) + 1.0) * 0.5 * fn), 0.0, fn - 1.0));
+    uint iy = uint(clamp(floor((1.2732395447351628 * atan(v) + 1.0) * 0.5 * fn), 0.0, fn - 1.0));
+    return (face * nFace + iy) * nFace + ix;
+}
+
+static inline float comp_skycat_corner_v1(float u, float v) {
+    return atan(u * v / sqrt(1.0 + u * u + v * v));
+}
+
+// Solid angle of a cube-map cell (exact for the gnomonic face patch).
+static inline float comp_skycat_cell_solid_angle_v1(uint cell, uint nFace) {
+    uint ix = cell % nFace;
+    uint iy = (cell / nFace) % nFace;
+    float k = 1.5707963267948966 / float(nFace);
+    float u0 = tan(k * float(ix) - 0.7853981633974483);
+    float u1 = tan(k * float(ix + 1u) - 0.7853981633974483);
+    float v0 = tan(k * float(iy) - 0.7853981633974483);
+    float v1 = tan(k * float(iy + 1u) - 0.7853981633974483);
+    float omega = comp_skycat_corner_v1(u1, v1) - comp_skycat_corner_v1(u0, v1)
+                - comp_skycat_corner_v1(u1, v0) + comp_skycat_corner_v1(u0, v0);
+    return max(omega, 1e-12);
+}
+
+static inline float3 comp_skycat_display_v1(float3 n, float2 jx, float2 jy, bool jValid,
+                                            float pixRadSrc, float ds,
+                                            constant ComposeParams& C)
+{
+    float gain = C.skyCatalogGain * max(C.backgroundStarStrength, 0.0);
+    if (!(gain > 0.0) || !(pixRadSrc > 0.0)) return float3(0.0);
+    device const float4* cat = C.skyCatalog;
+    device const uint* cellStart = reinterpret_cast<device const uint*>(cat + 4); // after the 64-byte header
+    device const float4* cellSum = cat + C.skyCatalogLayout.z;
+    device const float4* starDirFlux = cat + C.skyCatalogLayout.w;
+    device const float4* starColor = cat + C.skyCatalogStarColorOffset;
+    uint nFace = C.skyCatalogLayout.y;
+    uint starCount = C.skyCatalogLayout.x;
+
+    float det = jx.x * jy.y - jy.x * jx.y;
+    if (!jValid || !(abs(det) > 1e-30) || !isfinite(det) ||
+        !all(isfinite(jx)) || !all(isfinite(jy))) {
+        jx = float2(pixRadSrc, 0.0);
+        jy = float2(0.0, pixRadSrc);
+        det = pixRadSrc * pixRadSrc;
+    }
+    float frob = dot(jx, jx) + dot(jy, jy);
+    float sMax = sqrt(0.5 * (frob + sqrt(max(frob * frob - 4.0 * det * det, 0.0))));
+
+    const float sigmaPx = 0.6;            // output pixels
+    const float rPx = 3.0 * sigmaPx;
+    const float inv2s2 = 0.5 / (sigmaPx * sigmaPx);
+    const float psfNorm = 1.0 / (6.283185307179586 * sigmaPx * sigmaPx);
+    float rSky = rPx * ds * sMax;
+    float minCell = 0.6 * 1.5707963267948966 / float(nFace);
+    float tMean = smoothstep(0.5 * minCell, minCell, rSky);
+
+    float3 ePhi, eTheta;
+    comp_sky_basis_v1(n, ePhi, eTheta);
+    int m = (tMean > 0.0) ? 5 : clamp(int(ceil(4.0 * rSky / minCell)) + 1, 2, 5);
+    uint cells[25];
+    int cellN = 0;
+    float3 meanSB = float3(0.0);
+    float wSum = 0.0;
+    float step = 2.0 * rPx / float(m - 1);
+    for (int py = 0; py < m; ++py) {
+        for (int px = 0; px < m; ++px) {
+            float2 x = float2(-rPx + step * float(px), -rPx + step * float(py));
+            float2 t = ds * (jx * x.x + jy * x.y);
+            float3 d = normalize(n + t.x * ePhi + t.y * eTheta);
+            uint c = comp_skycat_cell_v1(d, nFace);
+            if (tMean < 1.0) {
+                bool seen = false;
+                for (int k = 0; k < cellN; ++k) seen = seen || (cells[k] == c);
+                if (!seen) cells[cellN++] = c;
+            }
+            if (tMean > 0.0) {
+                float w = exp(-dot(x, x) * inv2s2);
+                meanSB += w * cellSum[c].rgb / comp_skycat_cell_solid_angle_v1(c, nFace);
+                wSum += w;
+            }
+        }
+    }
+    float pixSolid = (pixRadSrc * ds) * (pixRadSrc * ds);
+    float3 expectation = (wSum > 0.0) ? gain * pixSolid * meanSB / wSum : float3(0.0);
+    if (tMean >= 1.0) return expectation;
+
+    float mu = min(pixRadSrc * pixRadSrc / abs(det), 1.0e3);
+    float invDetDs = 1.0 / (det * ds);
+    float3 sum = float3(0.0);
+    for (int k = 0; k < cellN; ++k) {
+        uint s0 = cellStart[cells[k]];
+        uint s1 = min(cellStart[cells[k] + 1u], starCount);
+        for (uint s = s0; s < s1; ++s) {
+            float4 df = starDirFlux[s];
+            float cosA = dot(df.xyz, n);
+            if (!(cosA > 0.0)) continue;
+            float2 tS = float2(dot(df.xyz, ePhi), dot(df.xyz, eTheta)) / cosA;
+            float2 xOut = float2(jy.y * tS.x - jy.x * tS.y, -jx.y * tS.x + jx.x * tS.y) * invDetDs;
+            float r2 = dot(xOut, xOut);
+            if (r2 > rPx * rPx) continue;
+            sum += (df.w * exp(-r2 * inv2s2)) * starColor[s].rgb;
+        }
+    }
+    sum *= gain * mu * psfNorm;
+    return mix(sum, expectation, tMean);
+}
+
 static inline float3 comp_background_starfield_display(float3 dir, constant ComposeParams& C) {
     if (C.backgroundMode == 0u) return float3(0.0);
 
@@ -2694,6 +2845,12 @@ static inline float3 comp_background_starfield_display(float3 dir, constant Comp
     float pixDegIn = (C.cameraGlareParams.x > 1e-6)
         ? C.cameraGlareParams.x
         : (60.0 / max(float(C.fullInputWidth), 1.0));
+    if (comp_skycat_active_v1(C)) {
+        sky += comp_skycat_display_v1(n, float2(0.0), float2(0.0), false,
+                                      pixDegIn * 0.017453292519943295,
+                                      float(max(C.downsample, 1u)), C);
+        return clamp(sky, 0.0, 1.0e3);
+    }
     float pixRad = pixDegIn * float(max(C.downsample, 1u)) * 0.017453292519943295; // one output pixel
 
     // Star layer A: dense faint stars.
@@ -2744,9 +2901,8 @@ struct CompSkyFootprintV1 {
 };
 
 static inline float2 comp_sky_tangent_v1(float3 n, float3 delta) {
-    float s = sqrt(max(1.0 - n.z * n.z, 0.0));
-    float3 ePhi = (s > 1e-6) ? float3(-n.y, n.x, 0.0) / s : float3(0.0, 1.0, 0.0);
-    float3 eTheta = (s > 1e-6) ? float3(n.z * n.x / s, n.z * n.y / s, -s) : float3(1.0, 0.0, 0.0);
+    float3 ePhi, eTheta;
+    comp_sky_basis_v1(n, ePhi, eTheta);
     return float2(dot(delta, ePhi), dot(delta, eTheta));
 }
 
@@ -2872,6 +3028,10 @@ static inline float3 comp_background_starfield_footprint_display_v1(float3 n,
         : (60.0 / max(float(C.fullInputWidth), 1.0));
     float pixRadSrc = pixDegIn * 0.017453292519943295;
     float ds = float(max(C.downsample, 1u));
+    if (comp_skycat_active_v1(C)) {
+        sky += comp_skycat_display_v1(n, fp.jx, fp.jy, true, pixRadSrc, ds, C);
+        return clamp(sky, 0.0, 1.0e3);
+    }
 
     float cellA = mix(540.0, 2200.0, clamp(density * 0.25, 0.0, 1.0));
     float pStarA = clamp(0.0010 + 0.0038 * density, 0.0, 0.03);

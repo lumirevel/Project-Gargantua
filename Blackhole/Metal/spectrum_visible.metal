@@ -66,6 +66,14 @@ struct ComposeParams {
     // z = spike rotation in radians, w = core falloff scale d0 in pixels
     // (grows with f-number: lobe spacing is proportional to lambda * N).
     float4 cameraDiffractionParams;
+    // Catalog starfield (sky-star-catalog-v1, interpreter). skyCatalog is the
+    // GPU address of the whole catalog file (nullptr = hash starfield).
+    // Layout x = star count, y = cube-map cells per face edge, z = cellSum
+    // offset, w = starDirFlux offset (both in float4 units from the file start).
+    uint4 skyCatalogLayout;
+    device const float4* skyCatalog;
+    uint  skyCatalogStarColorOffset; // float4 units from the file start
+    float skyCatalogGain; // display-like integrated flux of a V = 0 star at unit strength
 };
 
 struct ComposeSolveParams {

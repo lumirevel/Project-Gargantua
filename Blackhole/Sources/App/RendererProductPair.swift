@@ -1816,7 +1816,8 @@ enum ScientificAdmissionVerifier {
                 config.backgroundModeName == "off" &&
                 zero(config.backgroundStarDensityArg) &&
                 zero(config.backgroundStarStrengthArg) &&
-                zero(config.backgroundNebulaStrengthArg),
+                zero(config.backgroundNebulaStrengthArg) &&
+                config.skyCatalogPath.isEmpty,
             "background off"
         )
         require(config.composeHDRInputPath.isEmpty, "compose input off")

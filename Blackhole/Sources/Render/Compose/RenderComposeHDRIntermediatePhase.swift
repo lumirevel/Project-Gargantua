@@ -117,6 +117,17 @@ enum RenderComposeHDRIntermediatePhase {
             cameraDiffractionParams: config.cameraDiffractionParams
         )
 
+        // Catalog starfield (interpreter): the deferred sky reads it through
+        // the compose parameters; resident on this queue for the phase.
+        var skyCatalog: RenderSkyCatalogV1?
+        if !config.skyCatalogPath.isEmpty {
+            let catalog = try RenderSkyCatalogV1.attach(path: config.skyCatalogPath, device: device, queue: queue)
+            catalog.apply(to: &composeParamsTemplate, gain: config.skyCatalogGainArg)
+            print("\(catalog.summary) gain=\(config.skyCatalogGainArg)")
+            skyCatalog = catalog
+        }
+        defer { skyCatalog?.detach() }
+
         let rawComposeRows = max(1, composeChunkArg / max(width, 1))
         var composeRows = max(downsampleArg, (rawComposeRows / downsampleArg) * downsampleArg)
         if composeRows <= 0 { composeRows = downsampleArg }

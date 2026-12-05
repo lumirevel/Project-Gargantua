@@ -99,6 +99,7 @@ $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposeFullGPUPhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposeHDRIntermediatePhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposeLegacyPhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposePhase.swift
+$(SRCROOT)/Blackhole/Sources/Render/Compose/RenderSkyCatalogV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderThreadgroups.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MetalPipelines.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MriEddyVolumeLedgerV2.swift

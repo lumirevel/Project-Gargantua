@@ -63,6 +63,10 @@ enum RenderComposePhase {
         var nextProgressMark = input.traceResult.nextProgressMark
         var lastProgressPrint = input.traceResult.lastProgressPrint
 
+        if !config.skyCatalogPath.isEmpty && !(composeGPU && !gpuFullCompose && useLinear32Intermediate) {
+            fail("--sky-catalog is wired into the hdr32 file-intermediate compose only (composeGPU=\(composeGPU), gpuFullCompose=\(gpuFullCompose), hdr32=\(useLinear32Intermediate))")
+        }
+
         if composeGPU {
             if useLinear32Intermediate {
                 if let linearInputHandle = input.linearInputHandle {

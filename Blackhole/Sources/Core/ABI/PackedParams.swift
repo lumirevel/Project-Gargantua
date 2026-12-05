@@ -667,6 +667,14 @@ struct ComposeParams {
     // x = spike energy fraction, y = spike count, z = rotation radians,
     // w = core falloff scale in pixels.
     var cameraDiffractionParams: SIMD4<Float> = .zero
+    // Catalog starfield (sky-star-catalog-v1). skyCatalogAddress is the GPU
+    // address of the resident catalog buffer (0 = hash starfield); layout
+    // x = star count, y = cells per cube face edge, z = cellSum offset,
+    // w = starDirFlux offset (float4 units from the file start).
+    var skyCatalogLayout: SIMD4<UInt32> = .zero
+    var skyCatalogAddress: UInt64 = 0
+    var skyCatalogStarColorOffset: UInt32 = 0
+    var skyCatalogGain: Float = 0
 }
 
 struct ComposeSolveParams {
@@ -728,8 +736,8 @@ func validatePackedParamsABIOrThrow() throws {
     let expectedSize = 768
     let expectedStride = 768
     let expectedAlignment = 16
-    let expectedComposeSize = 368
-    let expectedComposeStride = 368
+    let expectedComposeSize = 400
+    let expectedComposeStride = 400
     let expectedComposeAlignment = 16
     let expectedObserverSize = 128
     let expectedObserverStride = 128
@@ -812,6 +820,10 @@ func validatePackedParamsABIOrThrow() throws {
         "eyeParams": 320,
         "cameraPhotonParams": 336,
         "cameraDiffractionParams": 352,
+        "skyCatalogLayout": 368,
+        "skyCatalogAddress": 384,
+        "skyCatalogStarColorOffset": 392,
+        "skyCatalogGain": 396,
     ]
     for (name, expected) in expectedComposeOffsets {
         guard composeOffsets[name] == expected else {
@@ -1035,5 +1047,9 @@ private func composeParamsCriticalOffsets() -> [String: Int] {
         "eyeParams": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.eyeParams) ?? -1,
         "cameraPhotonParams": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.cameraPhotonParams) ?? -1,
         "cameraDiffractionParams": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.cameraDiffractionParams) ?? -1,
+        "skyCatalogLayout": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.skyCatalogLayout) ?? -1,
+        "skyCatalogAddress": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.skyCatalogAddress) ?? -1,
+        "skyCatalogStarColorOffset": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.skyCatalogStarColorOffset) ?? -1,
+        "skyCatalogGain": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.skyCatalogGain) ?? -1,
     ]
 }
