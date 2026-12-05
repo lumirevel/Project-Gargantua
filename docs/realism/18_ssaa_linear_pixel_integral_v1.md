@@ -78,3 +78,15 @@ result.
 - `--ssaa 4` at a 7680 x 4320 raw ran into a GPU hang with 1024-pixel tiles
   and one invalid ray with 512-pixel tiles before (doc 16); the trace for
   this change reports its terminal ledger.
+- 2026-12-05: the HERO-1 `--ssaa 4` raw (7680 x 4320, product dd_hero2) did
+  not complete: 1024 and 128-pixel tiles were discarded by the macOS GPU
+  watchdog ("impacting interactivity") and then failed with a GPU hang
+  error at a different tile each time (185, 246, 674); 256-pixel tiles near
+  the hole took 1.7-2.1 s of GPU time each.  The same scene at 960 x 540
+  `--ssaa 2` (one 2M-ray dispatch, 26 s) completed in the same session and
+  reproduced its earlier raw byte-for-byte; a 3840 x 2160 fov-15 crop at the
+  4 x 4 pixel scale failed the same way.  Not a single bad ray: the cost per
+  ray grows at finer pixel scale near the hole, and the watchdog ends long
+  command buffers while the display is busy.  The uniform 4 x 4 HERO-1 frame
+  therefore waits on a trace-scheduling fix (time-sliced dispatch), which is
+  a separate change.
