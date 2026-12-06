@@ -48,6 +48,7 @@ $(SRCROOT)/Blackhole/Metal/Trace/Transport/volume_segment.metalh
 $(SRCROOT)/Blackhole/Metal/Validation/covariant_dense_output.metalh
 $(SRCROOT)/Blackhole/Metal/Validation/covariant_transfer.metalh
 $(SRCROOT)/Blackhole/Metal/Validation/kerr_reference.metalh
+$(SRCROOT)/Blackhole/Metal/Validation/ks_cert_core.metalh
 $(SRCROOT)/Blackhole/Metal/Validation/ks_certified_events.metalh
 $(SRCROOT)/Blackhole/Metal/Validation/ks_coordinate_bridge.metalh
 $(SRCROOT)/Blackhole/Metal/Validation/ks_native_rt.metalh

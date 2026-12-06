@@ -1,0 +1,2386 @@
+// Probe-only Kerr-Schild certified-event core (moved out of gr_math.metal).
+// Compiled only with BH_ENABLE_KS_CERTIFIED_EVENT_CORE or
+// BH_ENABLE_KS_CERTIFIED_EVENT_PROBE (validate_kerr_ks_hermite_event_metal.py);
+// the production KS route uses Trace/KerrSchild/ks_certified_events.metalh.
+// Included from gr_math.metal at the same point, so the preprocessed
+// source is unchanged.
+
+// KS-GEO-4A0 earliest-event certificate core.  The dedicated probe owns its
+// large diagnostic ABI; the opt-in Cartesian-KS primary candidate reuses only
+// this fail-closed root certificate.  It proves roots of the declared
+// binary32 cubic-Hermite position interpolant, not the unknown continuum
+// geodesic.  Direct fractional DP5 remains a separate commit check.
+constant uint KerrKSCertStatusInvalidV1 = 0u;
+constant uint KerrKSCertStatusNoneV1 = 1u;
+constant uint KerrKSCertStatusEventV1 = 2u;
+constant uint KerrKSCertStatusAmbiguousV1 = 3u;
+constant uint KerrKSCertEventNoneV1 = 0u;
+constant uint KerrKSCertEventHorizonV1 = 1u;
+constant uint KerrKSCertEventEscapeV1 = 2u;
+constant uint KerrKSCertEventDiskV1 = 3u;
+constant uint KerrKSCertMaximumDepthV1 = 48u;
+constant uint KerrKSCertStackCapacityV1 = 64u;
+constant uint KerrKSCertMaximumRootsV1 = 6u;
+
+struct KerrKSCertIntervalV1 {
+    // Each endpoint is a normalized float-float expansion (hi, lo).  The
+    // represented interval is [lo.x + lo.y, hi.x + hi.y].  Binary32 alone
+    // cannot resolve a 2^-42 affine bracket; the error-free transforms below
+    // retain roughly 48 significant bits and widen every rounded low limb.
+    float2 lo;
+    float2 hi;
+};
+
+struct KerrKSCertPolynomialV1 {
+    KerrKSCertIntervalV1 coefficient[7];
+    uint degree;
+};
+
+struct KerrKSCertNodeV1 {
+    KerrKSCertIntervalV1 coefficient[7];
+    ulong numerator;
+    uint depth;
+    uint degree;
+};
+
+struct KerrKSCertBracketV1 {
+    ulong loNumerator;
+    ulong hiNumerator;
+    uint depth;
+    uint valid;
+};
+
+struct KerrKSCertHermiteScalarV1 {
+    float value0;
+    float value1;
+    float derivative0;
+    float derivative1;
+    uint valid;
+};
+
+struct KerrKSCertFixedSurfaceV1 {
+    float3 position0;
+    float3 position1;
+    float3 derivative0;
+    float3 derivative1;
+    float spin;
+    float radius;
+    uint valid;
+};
+
+struct KerrKSCertRootSetV1 {
+    uint status;
+    uint count;
+    uint visited;
+    uint maximumDepth;
+    uint uncertainNodes;
+    uint endpointRoots;
+    uint _reserved0;
+    uint _reserved1;
+    float4 terminalDebug;
+    KerrKSCertBracketV1 root[KerrKSCertMaximumRootsV1];
+};
+
+struct KerrKSCertThinResultV1 {
+    uint status;
+    uint eventKind;
+    uint candidateMask;
+    uint reasonMask;
+    uint visited;
+    uint maximumDepth;
+    uint uncertainNodes;
+    uint diskRootCount;
+    float4 terminalDebug;
+    KerrKSCertBracketV1 horizon;
+    KerrKSCertBracketV1 escape;
+    KerrKSCertBracketV1 selected;
+    KerrKSCertBracketV1 disk[3];
+};
+
+static inline KerrKSCertIntervalV1
+kerr_ks_cert_exact_interval_v1(float value) {
+    KerrKSCertIntervalV1 result;
+    result.lo = float2(value, 0.0);
+    result.hi = float2(value, 0.0);
+    return result;
+}
+
+static inline bool kerr_ks_cert_dd_component_v1(float value) {
+    return isfinite(value) &&
+           (value == 0.0 || abs(value) >= FLT_MIN);
+}
+
+static inline bool kerr_ks_cert_dd_finite_v1(float2 value) {
+    return kerr_ks_cert_dd_component_v1(value.x) &&
+           kerr_ks_cert_dd_component_v1(value.y);
+}
+
+static inline int kerr_ks_cert_dd_compare_v1(
+    float2 first,
+    float2 second) {
+    if (first.x < second.x) return -1;
+    if (first.x > second.x) return 1;
+    if (first.y < second.y) return -1;
+    if (first.y > second.y) return 1;
+    return 0;
+}
+
+static inline bool kerr_ks_cert_dd_exact_zero_v1(float2 value) {
+    return value.x == 0.0 && value.y == 0.0;
+}
+
+static inline bool kerr_ks_cert_flush_subnormal_v1(
+    thread float& value) {
+    if (!isfinite(value)) return false;
+    if (value != 0.0 && abs(value) < FLT_MIN) value = 0.0;
+    return true;
+}
+
+static inline bool kerr_ks_cert_two_sum_v1(
+    float a,
+    float b,
+    thread float2& out) {
+    float sum = a + b;
+    if (!isfinite(sum)) return false;
+    // Apple GPU FTZ can erase a subnormal sum or EFT residual.  The caller's
+    // outward normal-quantum reserve accounts for each erased subordinate
+    // quantity.  A leading multiplication underflow remains separately
+    // forbidden by product_representable_v1.
+    if ((sum == 0.0 && a != -b) ||
+        (sum != 0.0 && abs(sum) < FLT_MIN)) {
+        out = float2(0.0);
+        return true;
+    }
+    float virtualB = sum - a;
+    float error = (a - (sum - virtualB)) + (b - virtualB);
+    if (!kerr_ks_cert_flush_subnormal_v1(virtualB) ||
+        !kerr_ks_cert_flush_subnormal_v1(error) ||
+        !kerr_ks_cert_dd_component_v1(sum)) return false;
+    out = float2(sum, error);
+    return true;
+}
+
+static inline bool kerr_ks_cert_product_representable_v1(
+    float a,
+    float b,
+    float product) {
+    if (!isfinite(product)) return false;
+    if (a != 0.0 && b != 0.0 &&
+        (product == 0.0 || abs(product) < FLT_MIN)) return false;
+    return product == 0.0 || abs(product) >= FLT_MIN;
+}
+
+// The QD-style operation returns a normalized two-limb approximation.  The
+// caller widens the low limb; no approximate endpoint is used as a proof
+// before that outward step.
+static inline bool kerr_ks_cert_dd_add_raw_v1(
+    float2 a,
+    float2 b,
+    thread float2& out) {
+    if (!kerr_ks_cert_dd_finite_v1(a) ||
+        !kerr_ks_cert_dd_finite_v1(b)) return false;
+    float2 highSum;
+    float2 lowSum;
+    if (!kerr_ks_cert_two_sum_v1(a.x, b.x, highSum) ||
+        !kerr_ks_cert_two_sum_v1(a.y, b.y, lowSum)) return false;
+    float carry = highSum.y + lowSum.x;
+    if (!kerr_ks_cert_flush_subnormal_v1(carry)) return false;
+    float2 first;
+    if (!kerr_ks_cert_two_sum_v1(
+            highSum.x, carry, first)) return false;
+    float remainder = first.y + lowSum.y;
+    if (!kerr_ks_cert_flush_subnormal_v1(remainder)) return false;
+    return kerr_ks_cert_two_sum_v1(first.x, remainder, out);
+}
+
+static inline bool kerr_ks_cert_dd_mul_raw_v1(
+    float2 a,
+    float2 b,
+    thread float2& out) {
+    if (!kerr_ks_cert_dd_finite_v1(a) ||
+        !kerr_ks_cert_dd_finite_v1(b)) return false;
+    float product = a.x * b.x;
+    float error = fma(a.x, b.x, -product);
+    float cross0 = a.x * b.y;
+    float cross1 = a.y * b.x;
+    float lowProduct = a.y * b.y;
+    // The leading product must be a finite normal (unless one leading limb is
+    // exactly zero).  Up to four subordinate contributions can fall below
+    // FLT_MIN under device FTZ: the FMA residual, two cross terms, and the
+    // low-low term.  They are replaced by zero here and charged individually
+    // to dd_widen's four normal-quantum outward reserve.
+    if (!kerr_ks_cert_product_representable_v1(
+            a.x, b.x, product) ||
+        !kerr_ks_cert_dd_component_v1(product) ||
+        !isfinite(error) || !isfinite(cross0) ||
+        !isfinite(cross1) || !isfinite(lowProduct)) return false;
+    if (error != 0.0 && abs(error) < FLT_MIN) error = 0.0;
+    if (cross0 != 0.0 && abs(cross0) < FLT_MIN) cross0 = 0.0;
+    if (cross1 != 0.0 && abs(cross1) < FLT_MIN) cross1 = 0.0;
+    if (lowProduct != 0.0 && abs(lowProduct) < FLT_MIN) {
+        lowProduct = 0.0;
+    }
+    if (!kerr_ks_cert_dd_component_v1(error) ||
+        !kerr_ks_cert_dd_component_v1(cross0) ||
+        !kerr_ks_cert_dd_component_v1(cross1) ||
+        !kerr_ks_cert_dd_component_v1(lowProduct)) return false;
+    float2 cross;
+    if (!kerr_ks_cert_two_sum_v1(cross0, cross1, cross)) return false;
+    float correction = error + cross.x;
+    if (!kerr_ks_cert_flush_subnormal_v1(correction)) return false;
+    float2 first;
+    if (!kerr_ks_cert_two_sum_v1(
+            product, correction, first)) return false;
+    float remainder = first.y + cross.y;
+    if (!kerr_ks_cert_flush_subnormal_v1(remainder)) return false;
+    remainder += lowProduct;
+    if (!kerr_ks_cert_flush_subnormal_v1(remainder)) return false;
+    return kerr_ks_cert_two_sum_v1(first.x, remainder, out);
+}
+
+static inline bool kerr_ks_cert_dd_dyadic_v1(
+    ulong numerator,
+    uint depth,
+    thread float2& out) {
+    if (depth > KerrKSCertMaximumDepthV1 ||
+        numerator > (1ul << depth)) return false;
+    if (numerator == 0ul) {
+        out = float2(0.0);
+        return true;
+    }
+    if (numerator == (1ul << depth)) {
+        out = float2(1.0, 0.0);
+        return true;
+    }
+    uint low = uint(numerator & 0xfffffful);
+    uint high = uint(numerator >> 24u);
+    float highPart = ldexp(float(high), int(24u) - int(depth));
+    float lowPart = ldexp(float(low), -int(depth));
+    if (!kerr_ks_cert_dd_component_v1(highPart) ||
+        !kerr_ks_cert_dd_component_v1(lowPart)) return false;
+    return kerr_ks_cert_two_sum_v1(highPart, lowPart, out);
+}
+
+static inline bool kerr_ks_cert_dd_scale_float_raw_v1(
+    float2 value,
+    float scale,
+    thread float2& out) {
+    return kerr_ks_cert_dd_mul_raw_v1(
+        value, float2(scale, 0.0), out
+    );
+}
+
+static inline bool kerr_ks_cert_hermite_dyadic_value_v1(
+    KerrKSCertHermiteScalarV1 hermite,
+    ulong numerator,
+    uint depth,
+    thread float2& valueOut) {
+    valueOut = float2(0.0);
+    if (hermite.valid == 0u ||
+        !isfinite(hermite.value0) || !isfinite(hermite.value1) ||
+        !isfinite(hermite.derivative0) ||
+        !isfinite(hermite.derivative1)) return false;
+    const float factors2[4] = {-3.0, -2.0, 3.0, -1.0};
+    const float factors3[4] = {2.0, 1.0, -2.0, 1.0};
+    const float values[4] = {
+        hermite.value0, hermite.derivative0,
+        hermite.value1, hermite.derivative1
+    };
+    float2 coefficient[4] = {
+        float2(hermite.value0, 0.0),
+        float2(hermite.derivative0, 0.0),
+        float2(0.0), float2(0.0)
+    };
+    for (uint index = 0u; index < 4u; ++index) {
+        float2 term2;
+        float2 term3;
+        float2 sum2;
+        float2 sum3;
+        if (!kerr_ks_cert_dd_scale_float_raw_v1(
+                float2(values[index], 0.0),
+                factors2[index], term2) ||
+            !kerr_ks_cert_dd_scale_float_raw_v1(
+                float2(values[index], 0.0),
+                factors3[index], term3) ||
+            !kerr_ks_cert_dd_add_raw_v1(
+                coefficient[2], term2, sum2) ||
+            !kerr_ks_cert_dd_add_raw_v1(
+                coefficient[3], term3, sum3)) return false;
+        coefficient[2] = sum2;
+        coefficient[3] = sum3;
+    }
+    float2 fraction;
+    if (!kerr_ks_cert_dd_dyadic_v1(
+            numerator, depth, fraction)) return false;
+    float2 value = coefficient[3];
+    for (int index = 2; index >= 0; --index) {
+        float2 product;
+        float2 sum;
+        if (!kerr_ks_cert_dd_mul_raw_v1(
+                value, fraction, product) ||
+            !kerr_ks_cert_dd_add_raw_v1(
+                product, coefficient[index], sum)) return false;
+        value = sum;
+    }
+    valueOut = value;
+    return true;
+}
+
+static inline bool kerr_ks_cert_binary32_integer_v1(
+    float value,
+    thread long& significand,
+    thread int& exponent) {
+    uint bits = as_type<uint>(value);
+    uint exponentBits = (bits >> 23u) & 0xffu;
+    uint fractionBits = bits & 0x7fffffu;
+    if (exponentBits == 0xffu) return false;
+    if (exponentBits == 0u) {
+        if (fractionBits != 0u) return false;
+        significand = 0l;
+        exponent = 0;
+        return true;
+    }
+    long magnitude = long(0x800000u | fractionBits);
+    significand = (bits & 0x80000000u) != 0u
+        ? -magnitude : magnitude;
+    // binary32 normal: significand * 2^(unbiasedExponent - 23).
+    exponent = int(exponentBits) - 150;
+    return true;
+}
+
+static inline bool kerr_ks_cert_binary32_weighted_sum_zero_v1(
+    thread const float* values,
+    thread const int* weights,
+    uint count) {
+    if (count == 0u || count > 8u) return false;
+    long significands[8];
+    int exponents[8];
+    int minimumExponent = 0;
+    bool haveNonzero = false;
+    for (uint index = 0u; index < count; ++index) {
+        if (!kerr_ks_cert_binary32_integer_v1(
+                values[index], significands[index],
+                exponents[index])) return false;
+        if (weights[index] == 0 || significands[index] == 0l) continue;
+        if (!haveNonzero || exponents[index] < minimumExponent) {
+            minimumExponent = exponents[index];
+        }
+        haveNonzero = true;
+    }
+    if (!haveNonzero) return true;
+
+    long total = 0l;
+    const ulong signedMaximum = 0x7ffffffffffffffful;
+    for (uint index = 0u; index < count; ++index) {
+        if (weights[index] == 0 || significands[index] == 0l) continue;
+        int shift = exponents[index] - minimumExponent;
+        if (shift < 0 || shift > 38) return false;
+        long signedWeight = long(weights[index]);
+        ulong significandMagnitude = ulong(
+            significands[index] < 0l
+                ? -significands[index] : significands[index]
+        );
+        ulong weightMagnitude = ulong(
+            signedWeight < 0l ? -signedWeight : signedWeight
+        );
+        if (weightMagnitude == 0ul ||
+            significandMagnitude >
+                (signedMaximum >> uint(shift)) / weightMagnitude) {
+            return false;
+        }
+        long term = significands[index] * signedWeight;
+        term *= long(1ul << uint(shift));
+        if ((term > 0l && total > long(signedMaximum) - term) ||
+            (term < 0l && total < -long(signedMaximum) - term)) {
+            return false;
+        }
+        total += term;
+    }
+    return total == 0l;
+}
+
+static inline bool kerr_ks_cert_hermite_proven_linear_v1(
+    KerrKSCertHermiteScalarV1 hermite) {
+    if (hermite.valid == 0u ||
+        !isfinite(hermite.value0) || !isfinite(hermite.value1) ||
+        !isfinite(hermite.derivative0) ||
+        !isfinite(hermite.derivative1)) return false;
+    const float equalDerivativeValues[2] = {
+        hermite.derivative0, hermite.derivative1
+    };
+    const int equalDerivativeWeights[2] = {1, -1};
+    const float secantValues[3] = {
+        hermite.derivative0, hermite.value1, hermite.value0
+    };
+    const int secantWeights[3] = {1, -1, 1};
+    return kerr_ks_cert_binary32_weighted_sum_zero_v1(
+               equalDerivativeValues, equalDerivativeWeights, 2u
+           ) &&
+           kerr_ks_cert_binary32_weighted_sum_zero_v1(
+               secantValues, secantWeights, 3u
+           );
+}
+
+static inline bool kerr_ks_cert_hermite_exact_dyadic_zero_v1(
+    KerrKSCertHermiteScalarV1 hermite,
+    ulong numerator,
+    uint depth,
+    thread bool& exactZero) {
+    exactZero = false;
+    if (hermite.valid == 0u || depth > KerrKSCertMaximumDepthV1 ||
+        numerator > (1ul << depth)) return false;
+    if (numerator == 0ul) {
+        exactZero = hermite.value0 == 0.0;
+        return true;
+    }
+    if (numerator == (1ul << depth)) {
+        exactZero = hermite.value1 == 0.0;
+        return true;
+    }
+
+    // Reduce the dyadic before recognizing the sole interior point for which
+    // this v1 certificate carries a compact, exact binary32 proof.  At s=1/2,
+    //
+    //   8 H(s) = 4 value0 + 4 value1 + derivative0 - derivative1.
+    //
+    // The helper below decomposes every binary32 operand into an integer
+    // significand times a power of two and performs the aligned signed sum in
+    // checked int64 arithmetic.  A two-limb floating result of (0,0) is never
+    // used as exact-zero provenance.
+    ulong reducedNumerator = numerator;
+    uint reducedDepth = depth;
+    while ((reducedNumerator & 1ul) == 0ul && reducedDepth > 0u) {
+        reducedNumerator >>= 1u;
+        reducedDepth -= 1u;
+    }
+    if (reducedDepth != 1u || reducedNumerator != 1ul) return true;
+
+    const float values[4] = {
+        hermite.value0, hermite.value1,
+        hermite.derivative0, hermite.derivative1
+    };
+    const int weights[4] = {4, 4, 1, -1};
+    exactZero = kerr_ks_cert_binary32_weighted_sum_zero_v1(
+        values, weights, 4u
+    );
+    return true;
+}
+
+static inline bool
+kerr_ks_cert_hermite_exact_dyadic_derivative_zero_v1(
+    KerrKSCertHermiteScalarV1 hermite,
+    ulong numerator,
+    uint depth,
+    thread bool& exactDerivativeZero) {
+    exactDerivativeZero = false;
+    if (hermite.valid == 0u || depth > KerrKSCertMaximumDepthV1 ||
+        numerator > (1ul << depth)) return false;
+    if (numerator == 0ul) {
+        exactDerivativeZero = hermite.derivative0 == 0.0;
+        return true;
+    }
+    if (numerator == (1ul << depth)) {
+        exactDerivativeZero = hermite.derivative1 == 0.0;
+        return true;
+    }
+    ulong reducedNumerator = numerator;
+    uint reducedDepth = depth;
+    while ((reducedNumerator & 1ul) == 0ul && reducedDepth > 0u) {
+        reducedNumerator >>= 1u;
+        reducedDepth -= 1u;
+    }
+    if (reducedDepth != 1u || reducedNumerator != 1ul) return true;
+
+    // At s=1/2:
+    //   4 H'(s) = -6 value0 + 6 value1 - derivative0 - derivative1.
+    // As with value provenance, this is checked by aligned signed-integer
+    // arithmetic over the uploaded binary32 bit patterns.
+    const float values[4] = {
+        hermite.value0, hermite.value1,
+        hermite.derivative0, hermite.derivative1
+    };
+    const int weights[4] = {-6, 6, -1, -1};
+    exactDerivativeZero =
+        kerr_ks_cert_binary32_weighted_sum_zero_v1(
+            values, weights, 4u
+        );
+    return true;
+}
+
+static inline bool kerr_ks_cert_fixed_surface_dyadic_value_v1(
+    KerrKSCertFixedSurfaceV1 surface,
+    ulong numerator,
+    uint depth,
+    thread float2& valueOut) {
+    valueOut = float2(0.0);
+    if (surface.valid == 0u || !all(isfinite(surface.position0)) ||
+        !all(isfinite(surface.position1)) ||
+        !all(isfinite(surface.derivative0)) ||
+        !all(isfinite(surface.derivative1)) ||
+        !isfinite(surface.spin) || !(surface.radius > 0.0) ||
+        !isfinite(surface.radius)) return false;
+    float2 position[3];
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        KerrKSCertHermiteScalarV1 component;
+        component.value0 = surface.position0[axis];
+        component.value1 = surface.position1[axis];
+        component.derivative0 = surface.derivative0[axis];
+        component.derivative1 = surface.derivative1[axis];
+        component.valid = 1u;
+        if (!kerr_ks_cert_hermite_dyadic_value_v1(
+                component, numerator, depth, position[axis])) return false;
+    }
+    float2 radius = float2(surface.radius, 0.0);
+    float2 spin = float2(surface.spin, 0.0);
+    float2 radius2;
+    float2 spin2;
+    float2 radius4;
+    float2 spin2Radius2;
+    float2 value;
+    if (!kerr_ks_cert_dd_mul_raw_v1(radius, radius, radius2) ||
+        !kerr_ks_cert_dd_mul_raw_v1(spin, spin, spin2) ||
+        !kerr_ks_cert_dd_mul_raw_v1(radius2, radius2, radius4) ||
+        !kerr_ks_cert_dd_mul_raw_v1(
+            spin2, radius2, spin2Radius2) ||
+        !kerr_ks_cert_dd_add_raw_v1(
+            radius4, spin2Radius2, value)) return false;
+#if defined(BH_KS_CERT_EVENT_MUTATE_SPHERICAL_RADIUS) && \
+    (BH_KS_CERT_EVENT_MUTATE_SPHERICAL_RADIUS)
+    value = radius2;
+    radius2 = float2(1.0, 0.0);
+    spin2 = float2(0.0);
+#endif
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        float2 square;
+        float2 scaled;
+        float2 next;
+        if (!kerr_ks_cert_dd_mul_raw_v1(
+                position[axis], position[axis], square) ||
+            !kerr_ks_cert_dd_mul_raw_v1(
+                radius2, square, scaled) ||
+            !kerr_ks_cert_dd_add_raw_v1(
+                value, -scaled, next)) return false;
+        value = next;
+        if (axis == 2u) {
+            if (!kerr_ks_cert_dd_mul_raw_v1(
+                    spin2, square, scaled) ||
+                !kerr_ks_cert_dd_add_raw_v1(
+                    value, -scaled, next)) return false;
+            value = next;
+        }
+    }
+    valueOut = value;
+    return true;
+}
+
+static inline bool kerr_ks_cert_fixed_surface_exact_dyadic_zero_v1(
+    KerrKSCertFixedSurfaceV1 surface,
+    ulong numerator,
+    uint depth,
+    thread bool& exactZero) {
+    exactZero = false;
+    if (surface.valid == 0u || depth > KerrKSCertMaximumDepthV1 ||
+        numerator > (1ul << depth) ||
+        !(surface.radius > 0.0) || !isfinite(surface.radius)) return false;
+    if (surface.spin != 0.0) return true;
+
+    // This validation-only v1 proof deliberately recognizes only
+    // axis-aligned Schwarzschild surface points.  It is sufficient for the
+    // endpoint-ownership fixtures while remaining a real exact proof:
+    // two coordinates are proven zero and the remaining coordinate is proven
+    // exactly +/-radius from binary32 integer significands.  General oblate
+    // Kerr equality is left ambiguous rather than inferred from float-float
+    // cancellation.
+    ulong reducedNumerator = numerator;
+    uint reducedDepth = depth;
+    while ((reducedNumerator & 1ul) == 0ul && reducedDepth > 0u) {
+        reducedNumerator >>= 1u;
+        reducedDepth -= 1u;
+    }
+    bool endpoint0 = numerator == 0ul;
+    bool endpoint1 = numerator == (1ul << depth);
+    bool midpoint = reducedDepth == 1u && reducedNumerator == 1ul;
+    if (!endpoint0 && !endpoint1 && !midpoint) return true;
+
+    const float value0[3] = {
+        surface.position0.x, surface.position0.y, surface.position0.z
+    };
+    const float value1[3] = {
+        surface.position1.x, surface.position1.y, surface.position1.z
+    };
+    const float derivative0[3] = {
+        surface.derivative0.x,
+        surface.derivative0.y,
+        surface.derivative0.z
+    };
+    const float derivative1[3] = {
+        surface.derivative1.x,
+        surface.derivative1.y,
+        surface.derivative1.z
+    };
+    bool coordinateZero[3] = {false, false, false};
+    bool coordinatePositiveRadius[3] = {false, false, false};
+    bool coordinateNegativeRadius[3] = {false, false, false};
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        if (endpoint0 || endpoint1) {
+            float coordinate = endpoint0 ? value0[axis] : value1[axis];
+            coordinateZero[axis] = coordinate == 0.0;
+            coordinatePositiveRadius[axis] =
+                coordinate == surface.radius;
+            coordinateNegativeRadius[axis] =
+                coordinate == -surface.radius;
+        } else {
+            const float zeroValues[4] = {
+                value0[axis], value1[axis],
+                derivative0[axis], derivative1[axis]
+            };
+            const int zeroWeights[4] = {4, 4, 1, -1};
+            coordinateZero[axis] =
+                kerr_ks_cert_binary32_weighted_sum_zero_v1(
+                    zeroValues, zeroWeights, 4u
+                );
+            const float radiusValues[5] = {
+                value0[axis], value1[axis],
+                derivative0[axis], derivative1[axis],
+                surface.radius
+            };
+            const int positiveWeights[5] = {4, 4, 1, -1, -8};
+            const int negativeWeights[5] = {4, 4, 1, -1, 8};
+            coordinatePositiveRadius[axis] =
+                kerr_ks_cert_binary32_weighted_sum_zero_v1(
+                    radiusValues, positiveWeights, 5u
+                );
+            coordinateNegativeRadius[axis] =
+                kerr_ks_cert_binary32_weighted_sum_zero_v1(
+                    radiusValues, negativeWeights, 5u
+                );
+        }
+    }
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        uint firstOther = (axis + 1u) % 3u;
+        uint secondOther = (axis + 2u) % 3u;
+        if ((coordinatePositiveRadius[axis] ||
+             coordinateNegativeRadius[axis]) &&
+            coordinateZero[firstOther] &&
+            coordinateZero[secondOther]) {
+            exactZero = true;
+            break;
+        }
+    }
+    return true;
+}
+
+static inline bool kerr_ks_cert_dd_widen_v1(
+    float2 value,
+    bool upward,
+    thread float2& out);
+static inline bool kerr_ks_cert_interval_finite_v1(
+    KerrKSCertIntervalV1 value);
+static __attribute__((noinline)) bool
+kerr_ks_cert_interval_add_v1(
+    KerrKSCertIntervalV1 a,
+    KerrKSCertIntervalV1 b,
+    thread KerrKSCertIntervalV1& out);
+static __attribute__((noinline)) bool
+kerr_ks_cert_interval_sub_v1(
+    KerrKSCertIntervalV1 a,
+    KerrKSCertIntervalV1 b,
+    thread KerrKSCertIntervalV1& out);
+static __attribute__((noinline)) bool
+kerr_ks_cert_interval_mul_v1(
+    KerrKSCertIntervalV1 a,
+    KerrKSCertIntervalV1 b,
+    thread KerrKSCertIntervalV1& out);
+static inline bool kerr_ks_cert_interval_ratio_v1(
+    uint numerator,
+    uint denominator,
+    thread KerrKSCertIntervalV1& out);
+static inline bool kerr_ks_cert_hermite_power_v1(
+    float value0,
+    float value1,
+    float derivative0,
+    float derivative1,
+    thread KerrKSCertPolynomialV1& out);
+static __attribute__((noinline)) bool
+kerr_ks_cert_hermite_dyadic_interval_v1(
+    KerrKSCertHermiteScalarV1 hermite,
+    ulong numerator,
+    uint depth,
+    thread KerrKSCertIntervalV1& out);
+static __attribute__((noinline)) bool
+kerr_ks_cert_hermite_dyadic_interval_evidence_v1(
+    KerrKSCertHermiteScalarV1 hermite,
+    ulong numerator,
+    uint depth,
+    thread bool& usedLinear,
+    thread KerrKSCertIntervalV1& out);
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_fixed_surface_dyadic_interval_v1(
+    KerrKSCertFixedSurfaceV1 surface,
+    ulong numerator,
+    uint depth,
+    thread KerrKSCertIntervalV1& out) {
+    if (surface.valid == 0u || !all(isfinite(surface.position0)) ||
+        !all(isfinite(surface.position1)) ||
+        !all(isfinite(surface.derivative0)) ||
+        !all(isfinite(surface.derivative1)) ||
+        !isfinite(surface.spin) || !(surface.radius > 0.0) ||
+        !isfinite(surface.radius)) return false;
+    KerrKSCertIntervalV1 position[3];
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        KerrKSCertHermiteScalarV1 component;
+        component.value0 = surface.position0[axis];
+        component.value1 = surface.position1[axis];
+        component.derivative0 = surface.derivative0[axis];
+        component.derivative1 = surface.derivative1[axis];
+        component.valid = 1u;
+        if (!kerr_ks_cert_hermite_dyadic_interval_v1(
+                component, numerator, depth, position[axis])) return false;
+    }
+    KerrKSCertIntervalV1 radius =
+        kerr_ks_cert_exact_interval_v1(surface.radius);
+    KerrKSCertIntervalV1 spin =
+        kerr_ks_cert_exact_interval_v1(surface.spin);
+    KerrKSCertIntervalV1 radius2;
+    KerrKSCertIntervalV1 spin2;
+    KerrKSCertIntervalV1 radialTerm;
+    if (!kerr_ks_cert_interval_mul_v1(radius, radius, radius2) ||
+        !kerr_ks_cert_interval_mul_v1(spin, spin, spin2) ||
+        !kerr_ks_cert_interval_add_v1(
+            radius2, spin2, radialTerm)) return false;
+#if defined(BH_KS_CERT_EVENT_MUTATE_SPHERICAL_RADIUS) && \
+    (BH_KS_CERT_EVENT_MUTATE_SPHERICAL_RADIUS)
+    radialTerm = radius2;
+    spin2 = kerr_ks_cert_exact_interval_v1(0.0);
+#endif
+    KerrKSCertIntervalV1 zSquare =
+        kerr_ks_cert_exact_interval_v1(0.0);
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        KerrKSCertIntervalV1 square;
+        KerrKSCertIntervalV1 next;
+        if (!kerr_ks_cert_interval_mul_v1(
+                position[axis], position[axis], square) ||
+            !kerr_ks_cert_interval_sub_v1(
+                radialTerm, square, next)) return false;
+        radialTerm = next;
+        if (axis == 2u) zSquare = square;
+    }
+#if defined(BH_KS_CERT_EVENT_MUTATE_SPHERICAL_RADIUS) && \
+    (BH_KS_CERT_EVENT_MUTATE_SPHERICAL_RADIUS)
+    out = radialTerm;
+#else
+    KerrKSCertIntervalV1 value;
+    KerrKSCertIntervalV1 zScaled;
+    if (!kerr_ks_cert_interval_mul_v1(
+            radius2, radialTerm, value) ||
+        !kerr_ks_cert_interval_mul_v1(
+            spin2, zSquare, zScaled) ||
+        !kerr_ks_cert_interval_sub_v1(
+            value, zScaled, out)) return false;
+#endif
+    return kerr_ks_cert_interval_finite_v1(out);
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_hermite_dyadic_interval_evidence_v1(
+    KerrKSCertHermiteScalarV1 hermite,
+    ulong numerator,
+    uint depth,
+    thread bool& usedLinear,
+    thread KerrKSCertIntervalV1& out) {
+    usedLinear = false;
+    if (hermite.valid == 0u || depth > KerrKSCertMaximumDepthV1 ||
+        numerator > (1ul << depth) ||
+        !isfinite(hermite.value0) || !isfinite(hermite.value1) ||
+        !isfinite(hermite.derivative0) ||
+        !isfinite(hermite.derivative1)) return false;
+    if (numerator == 0ul) {
+        out = kerr_ks_cert_exact_interval_v1(hermite.value0);
+        return true;
+    }
+    if (numerator == (1ul << depth)) {
+        out = kerr_ks_cert_exact_interval_v1(hermite.value1);
+        return true;
+    }
+    float2 fractionRaw;
+    KerrKSCertIntervalV1 fraction;
+    if (!kerr_ks_cert_dd_dyadic_v1(
+            numerator, depth, fractionRaw)) return false;
+    // depth<=48 splits the numerator into two <=24-bit integers scaled only
+    // by powers of two.  Both products and their TwoSum are exact normal
+    // binary32 quantities, so the normalized float2 is an exact dyadic point,
+    // not an approximation requiring outward widening.
+    fraction.lo = fractionRaw;
+    fraction.hi = fractionRaw;
+    if (!kerr_ks_cert_interval_finite_v1(fraction)) return false;
+
+    bool provenLinear = kerr_ks_cert_hermite_proven_linear_v1(hermite);
+    if (provenLinear) {
+        usedLinear = true;
+        KerrKSCertIntervalV1 delta;
+        KerrKSCertIntervalV1 product;
+        if (!kerr_ks_cert_interval_sub_v1(
+                kerr_ks_cert_exact_interval_v1(hermite.value1),
+                kerr_ks_cert_exact_interval_v1(hermite.value0),
+                delta) ||
+            !kerr_ks_cert_interval_mul_v1(
+                delta, fraction, product) ||
+            !kerr_ks_cert_interval_add_v1(
+                kerr_ks_cert_exact_interval_v1(hermite.value0),
+                product, out)) return false;
+        return kerr_ks_cert_interval_finite_v1(out);
+    }
+
+    // Evaluate the equivalent cubic Bezier form by de Casteljau.  This avoids
+    // manufacturing cancellation-wide power coefficients before evaluating
+    // a tiny terminal cell.  The controls are exact Hermite identities:
+    // P0=v0, P1=v0+d0/3, P2=v1-d1/3, P3=v1.
+    KerrKSCertIntervalV1 one =
+        kerr_ks_cert_exact_interval_v1(1.0);
+    KerrKSCertIntervalV1 oneMinus;
+    KerrKSCertIntervalV1 third;
+    KerrKSCertIntervalV1 derivative0Third;
+    KerrKSCertIntervalV1 derivative1Third;
+    if (!kerr_ks_cert_interval_sub_v1(
+            one, fraction, oneMinus) ||
+        !kerr_ks_cert_interval_ratio_v1(1u, 3u, third) ||
+        !kerr_ks_cert_interval_mul_v1(
+            kerr_ks_cert_exact_interval_v1(hermite.derivative0),
+            third, derivative0Third) ||
+        !kerr_ks_cert_interval_mul_v1(
+            kerr_ks_cert_exact_interval_v1(hermite.derivative1),
+            third, derivative1Third)) return false;
+    KerrKSCertIntervalV1 level[4] = {
+        kerr_ks_cert_exact_interval_v1(hermite.value0),
+        kerr_ks_cert_exact_interval_v1(hermite.value0),
+        kerr_ks_cert_exact_interval_v1(hermite.value1),
+        kerr_ks_cert_exact_interval_v1(hermite.value1)
+    };
+    if (!kerr_ks_cert_interval_add_v1(
+            level[1], derivative0Third, level[1]) ||
+        !kerr_ks_cert_interval_sub_v1(
+            level[2], derivative1Third, level[2])) return false;
+    for (uint row = 1u; row <= 3u; ++row) {
+        uint count = 4u - row;
+        for (uint index = 0u; index < count; ++index) {
+            KerrKSCertIntervalV1 leftTerm;
+            KerrKSCertIntervalV1 rightTerm;
+            KerrKSCertIntervalV1 sum;
+            if (!kerr_ks_cert_interval_mul_v1(
+                    oneMinus, level[index], leftTerm) ||
+                !kerr_ks_cert_interval_mul_v1(
+                    fraction, level[index + 1u], rightTerm) ||
+                !kerr_ks_cert_interval_add_v1(
+                    leftTerm, rightTerm, sum)) return false;
+            level[index] = sum;
+        }
+    }
+    out = level[0];
+    return kerr_ks_cert_interval_finite_v1(out);
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_hermite_dyadic_interval_v1(
+    KerrKSCertHermiteScalarV1 hermite,
+    ulong numerator,
+    uint depth,
+    thread KerrKSCertIntervalV1& out) {
+    bool usedLinear = false;
+    return kerr_ks_cert_hermite_dyadic_interval_evidence_v1(
+        hermite, numerator, depth, usedLinear, out
+    );
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_direct_endpoint_intervals_v1(
+    KerrKSCertHermiteScalarV1 hermite,
+    KerrKSCertFixedSurfaceV1 fixedSurface,
+    ulong numerator,
+    uint depth,
+    thread KerrKSCertIntervalV1& left,
+    thread KerrKSCertIntervalV1& right) {
+    if (hermite.valid != 0u) {
+        return kerr_ks_cert_hermite_dyadic_interval_v1(
+                   hermite, numerator, depth, left) &&
+               kerr_ks_cert_hermite_dyadic_interval_v1(
+                   hermite, numerator + 1ul, depth, right);
+    }
+    if (fixedSurface.valid != 0u) {
+        return kerr_ks_cert_fixed_surface_dyadic_interval_v1(
+                   fixedSurface, numerator, depth, left) &&
+               kerr_ks_cert_fixed_surface_dyadic_interval_v1(
+                   fixedSurface, numerator + 1ul, depth, right);
+    }
+    return false;
+}
+
+static inline bool kerr_ks_cert_dd_widen_v1(
+    float2 value,
+    bool upward,
+    thread float2& out) {
+    if (!kerr_ks_cert_dd_finite_v1(value)) return false;
+    out = value;
+#if defined(BH_KS_CERT_EVENT_MUTATE_NO_OUTWARD_WIDEN) && \
+    (BH_KS_CERT_EVENT_MUTATE_NO_OUTWARD_WIDEN)
+    return true;
+#else
+    // Assumptions: finite normal operands, round-to-nearest binary32, fused
+    // FMA, general TwoSum EFT, and no accepted underflow of the leading
+    // product.  Add has two low sums plus carry/remainder renormalization.
+    // Mul has the exact FMA leading residual, two rounded cross products,
+    // their TwoSum, correction/remainder renormalization, and the low-low
+    // add.  Four low-limb ULPs cover those rounded low combinations.  In
+    // addition, each of the four steps reserves two FLT_MIN quanta.  The
+    // resulting eight-normal-quantum reserve covers the six subordinate add
+    // combinations or four subordinate mul contributions that may be erased
+    // by FTZ, independently of the four-ULP rounding reserve.
+    // Every public interval primitive widens immediately; direct polynomial
+    // endpoint evaluation is itself interval Horner, not a deferred raw DD.
+    float direction = upward ? FLT_MAX : -FLT_MAX;
+    float quantum = upward ? 2.0 * FLT_MIN : -2.0 * FLT_MIN;
+    for (uint index = 0u; index < 4u; ++index) {
+        float byULP = nextafter(out.y, direction);
+        float byQuantum = out.y + quantum;
+        bool ulpMoved = isfinite(byULP) &&
+            (upward ? byULP > out.y : byULP < out.y);
+        bool quantumMoved = isfinite(byQuantum) &&
+            (upward ? byQuantum > out.y : byQuantum < out.y);
+        if (!ulpMoved && !quantumMoved) return false;
+        if (upward) {
+            float widened = quantumMoved ? byQuantum : byULP;
+            float beyondQuantum = quantumMoved
+                ? nextafter(byQuantum, direction) : byQuantum;
+            if (isfinite(beyondQuantum) && beyondQuantum > widened) {
+                widened = beyondQuantum;
+            }
+            if (ulpMoved) widened = max(widened, byULP);
+            out.y = widened;
+        } else {
+            float widened = quantumMoved ? byQuantum : byULP;
+            float beyondQuantum = quantumMoved
+                ? nextafter(byQuantum, direction) : byQuantum;
+            if (isfinite(beyondQuantum) && beyondQuantum < widened) {
+                widened = beyondQuantum;
+            }
+            if (ulpMoved) widened = min(widened, byULP);
+            out.y = widened;
+        }
+    }
+    float2 normalized;
+    if (!kerr_ks_cert_two_sum_v1(out.x, out.y, normalized)) return false;
+    out = normalized;
+    return kerr_ks_cert_dd_finite_v1(out);
+#endif
+}
+
+static inline bool kerr_ks_cert_interval_exact_zero_v1(
+    KerrKSCertIntervalV1 value) {
+    return kerr_ks_cert_dd_exact_zero_v1(value.lo) &&
+           kerr_ks_cert_dd_exact_zero_v1(value.hi);
+}
+
+static inline bool kerr_ks_cert_interval_finite_v1(
+    KerrKSCertIntervalV1 value) {
+    return kerr_ks_cert_dd_finite_v1(value.lo) &&
+           kerr_ks_cert_dd_finite_v1(value.hi) &&
+           kerr_ks_cert_dd_compare_v1(value.lo, value.hi) <= 0;
+}
+
+static inline bool kerr_ks_cert_interval_strict_positive_v1(
+    KerrKSCertIntervalV1 value) {
+    return kerr_ks_cert_interval_finite_v1(value) &&
+           kerr_ks_cert_dd_compare_v1(value.lo, float2(0.0)) > 0;
+}
+
+static inline bool kerr_ks_cert_interval_strict_negative_v1(
+    KerrKSCertIntervalV1 value) {
+    return kerr_ks_cert_interval_finite_v1(value) &&
+           kerr_ks_cert_dd_compare_v1(value.hi, float2(0.0)) < 0;
+}
+
+static inline bool kerr_ks_cert_interval_contains_zero_v1(
+    KerrKSCertIntervalV1 value) {
+    return !kerr_ks_cert_interval_finite_v1(value) ||
+           (kerr_ks_cert_dd_compare_v1(
+                value.lo, float2(0.0)) <= 0 &&
+            kerr_ks_cert_dd_compare_v1(
+                value.hi, float2(0.0)) >= 0);
+}
+
+static inline bool kerr_ks_cert_interval_add_v1(
+    KerrKSCertIntervalV1 a,
+    KerrKSCertIntervalV1 b,
+    thread KerrKSCertIntervalV1& out) {
+    if (!kerr_ks_cert_interval_finite_v1(a) ||
+        !kerr_ks_cert_interval_finite_v1(b)) return false;
+    if (kerr_ks_cert_interval_exact_zero_v1(a)) {
+        out = b;
+        return true;
+    }
+    if (kerr_ks_cert_interval_exact_zero_v1(b)) {
+        out = a;
+        return true;
+    }
+    float2 lo;
+    float2 hi;
+    if (!kerr_ks_cert_dd_add_raw_v1(a.lo, b.lo, lo) ||
+        !kerr_ks_cert_dd_add_raw_v1(a.hi, b.hi, hi) ||
+        !kerr_ks_cert_dd_widen_v1(lo, false, out.lo) ||
+        !kerr_ks_cert_dd_widen_v1(hi, true, out.hi)) return false;
+    return kerr_ks_cert_interval_finite_v1(out);
+}
+
+static inline bool kerr_ks_cert_interval_negate_v1(
+    KerrKSCertIntervalV1 value,
+    thread KerrKSCertIntervalV1& out) {
+    if (!kerr_ks_cert_interval_finite_v1(value)) return false;
+    out.lo = -value.hi;
+    out.hi = -value.lo;
+    return kerr_ks_cert_interval_finite_v1(out);
+}
+
+static inline bool kerr_ks_cert_interval_sub_v1(
+    KerrKSCertIntervalV1 a,
+    KerrKSCertIntervalV1 b,
+    thread KerrKSCertIntervalV1& out) {
+    KerrKSCertIntervalV1 negative;
+    return kerr_ks_cert_interval_negate_v1(b, negative) &&
+           kerr_ks_cert_interval_add_v1(a, negative, out);
+}
+
+static inline bool kerr_ks_cert_interval_mul_v1(
+    KerrKSCertIntervalV1 a,
+    KerrKSCertIntervalV1 b,
+    thread KerrKSCertIntervalV1& out) {
+    if (!kerr_ks_cert_interval_finite_v1(a) ||
+        !kerr_ks_cert_interval_finite_v1(b)) return false;
+    if (kerr_ks_cert_interval_exact_zero_v1(a) ||
+        kerr_ks_cert_interval_exact_zero_v1(b)) {
+        out = kerr_ks_cert_exact_interval_v1(0.0);
+        return true;
+    }
+    // A cancellation enclosure may straddle zero with normal endpoints whose
+    // complete product lies below FLT_MIN.  This is not the exact-point FTZ
+    // case (which remains fail-closed): zero membership supplies the sign
+    // enclosure, and the eight-normal-quantum reserve dominates the complete
+    // subnormal product range.
+    bool aContainsZero = kerr_ks_cert_interval_contains_zero_v1(a);
+    bool bContainsZero = kerr_ks_cert_interval_contains_zero_v1(b);
+    float aMagnitude = max(
+        abs(a.lo.x) + abs(a.lo.y),
+        abs(a.hi.x) + abs(a.hi.y)
+    );
+    float bMagnitude = max(
+        abs(b.lo.x) + abs(b.lo.y),
+        abs(b.hi.x) + abs(b.hi.y)
+    );
+    float aMagnitudeOut = nextafter(aMagnitude, FLT_MAX);
+    float bMagnitudeOut = nextafter(bMagnitude, FLT_MAX);
+    if (isfinite(aMagnitudeOut) && aMagnitudeOut > aMagnitude) {
+        aMagnitude = aMagnitudeOut;
+    }
+    if (isfinite(bMagnitudeOut) && bMagnitudeOut > bMagnitude) {
+        bMagnitude = bMagnitudeOut;
+    }
+    bool subnormalRange = false;
+    if (isfinite(aMagnitude) && isfinite(bMagnitude) &&
+        aMagnitude > 0.0 && bMagnitude > 0.0) {
+        float rangeProduct = aMagnitude * bMagnitude;
+        subnormalRange = isfinite(rangeProduct) &&
+            (rangeProduct == 0.0 || abs(rangeProduct) < FLT_MIN);
+    }
+    if ((aContainsZero || bContainsZero) && subnormalRange) {
+        float2 zero = float2(0.0);
+        return kerr_ks_cert_dd_widen_v1(zero, false, out.lo) &&
+               kerr_ks_cert_dd_widen_v1(zero, true, out.hi) &&
+               kerr_ks_cert_interval_finite_v1(out);
+    }
+    float2 product[4];
+    if (!kerr_ks_cert_dd_mul_raw_v1(a.lo, b.lo, product[0]) ||
+        !kerr_ks_cert_dd_mul_raw_v1(a.lo, b.hi, product[1]) ||
+        !kerr_ks_cert_dd_mul_raw_v1(a.hi, b.lo, product[2]) ||
+        !kerr_ks_cert_dd_mul_raw_v1(a.hi, b.hi, product[3])) return false;
+    float2 lo = product[0];
+    float2 hi = product[0];
+    for (uint index = 1u; index < 4u; ++index) {
+        if (kerr_ks_cert_dd_compare_v1(product[index], lo) < 0) {
+            lo = product[index];
+        }
+        if (kerr_ks_cert_dd_compare_v1(product[index], hi) > 0) {
+            hi = product[index];
+        }
+    }
+    if (!kerr_ks_cert_dd_widen_v1(lo, false, out.lo) ||
+        !kerr_ks_cert_dd_widen_v1(hi, true, out.hi)) return false;
+    return kerr_ks_cert_interval_finite_v1(out);
+}
+
+static inline bool kerr_ks_cert_interval_ratio_v1(
+    uint numerator,
+    uint denominator,
+    thread KerrKSCertIntervalV1& out) {
+    // Integer-to-binary32 conversion is exact only through 2^24.
+    if (denominator == 0u || denominator > (1u << 24u) ||
+        numerator > denominator) return false;
+    if (numerator == 0u) {
+        out = kerr_ks_cert_exact_interval_v1(0.0);
+        return true;
+    }
+    if (numerator == denominator) {
+        out = kerr_ks_cert_exact_interval_v1(1.0);
+        return true;
+    }
+    float denominatorFloat = float(denominator);
+    float numeratorFloat = float(numerator);
+    float quotient = numeratorFloat / denominatorFloat;
+    float remainder = fma(
+        -quotient, denominatorFloat, numeratorFloat
+    );
+    float correction = remainder / denominatorFloat;
+    float2 value;
+    if (!(quotient > 0.0) || !isfinite(quotient) ||
+        !kerr_ks_cert_dd_component_v1(remainder) ||
+        !kerr_ks_cert_dd_component_v1(correction) ||
+        !kerr_ks_cert_two_sum_v1(
+            quotient, correction, value) ||
+        !kerr_ks_cert_dd_widen_v1(value, false, out.lo) ||
+        !kerr_ks_cert_dd_widen_v1(value, true, out.hi)) return false;
+    return kerr_ks_cert_interval_finite_v1(out);
+}
+
+static inline void kerr_ks_cert_polynomial_zero_v1(
+    uint degree,
+    thread KerrKSCertPolynomialV1& out) {
+    out.degree = degree;
+    for (uint index = 0u; index < 7u; ++index) {
+        out.coefficient[index] = kerr_ks_cert_exact_interval_v1(0.0);
+    }
+}
+
+static inline bool kerr_ks_cert_polynomial_add_term_v1(
+    thread KerrKSCertPolynomialV1& polynomial,
+    uint index,
+    KerrKSCertIntervalV1 term) {
+    if (index > 6u) return false;
+    KerrKSCertIntervalV1 sum;
+    if (!kerr_ks_cert_interval_add_v1(
+            polynomial.coefficient[index], term, sum)) return false;
+    polynomial.coefficient[index] = sum;
+    return true;
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_hermite_power_v1(
+    float value0,
+    float value1,
+    float derivative0,
+    float derivative1,
+    thread KerrKSCertPolynomialV1& out) {
+    if (!isfinite(value0) || !isfinite(value1) ||
+        !isfinite(derivative0) || !isfinite(derivative1)) return false;
+    kerr_ks_cert_polynomial_zero_v1(3u, out);
+    out.coefficient[0] = kerr_ks_cert_exact_interval_v1(value0);
+    out.coefficient[1] = kerr_ks_cert_exact_interval_v1(derivative0);
+    const float factors2[4] = {-3.0, -2.0, 3.0, -1.0};
+    const float factors3[4] = {2.0, 1.0, -2.0, 1.0};
+    const float values[4] = {value0, derivative0, value1, derivative1};
+    for (uint index = 0u; index < 4u; ++index) {
+        KerrKSCertIntervalV1 term2;
+        KerrKSCertIntervalV1 term3;
+        if (!kerr_ks_cert_interval_mul_v1(
+                kerr_ks_cert_exact_interval_v1(values[index]),
+                kerr_ks_cert_exact_interval_v1(factors2[index]),
+                term2) ||
+            !kerr_ks_cert_interval_mul_v1(
+                kerr_ks_cert_exact_interval_v1(values[index]),
+                kerr_ks_cert_exact_interval_v1(factors3[index]),
+                term3) ||
+            !kerr_ks_cert_polynomial_add_term_v1(out, 2u, term2) ||
+            !kerr_ks_cert_polynomial_add_term_v1(out, 3u, term3)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static inline uint kerr_ks_cert_binomial_v1(uint n, uint k) {
+    if (k > n) return 0u;
+    if (k == 0u || k == n) return 1u;
+    if (n == 2u) return 2u;
+    if (n == 3u) return k == 1u || k == 2u ? 3u : 1u;
+    if (n == 4u) {
+        const uint row[5] = {1u, 4u, 6u, 4u, 1u};
+        return row[k];
+    }
+    if (n == 5u) {
+        const uint row[6] = {1u, 5u, 10u, 10u, 5u, 1u};
+        return row[k];
+    }
+    if (n == 6u) {
+        const uint row[7] = {1u, 6u, 15u, 20u, 15u, 6u, 1u};
+        return row[k];
+    }
+    return 0u;
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_power_to_bernstein_v1(
+    KerrKSCertPolynomialV1 power,
+    uint degree,
+    thread KerrKSCertNodeV1& out) {
+    if (degree > 6u || power.degree > degree) return false;
+    out.numerator = 0ul;
+    out.depth = 0u;
+    out.degree = degree;
+    for (uint j = 0u; j < 7u; ++j) {
+        out.coefficient[j] = kerr_ks_cert_exact_interval_v1(0.0);
+    }
+    for (uint j = 0u; j <= degree; ++j) {
+        KerrKSCertIntervalV1 value =
+            kerr_ks_cert_exact_interval_v1(0.0);
+        for (uint k = 0u; k <= j; ++k) {
+            KerrKSCertIntervalV1 ratio;
+            KerrKSCertIntervalV1 term;
+            KerrKSCertIntervalV1 sum;
+            if (!kerr_ks_cert_interval_ratio_v1(
+                    kerr_ks_cert_binomial_v1(j, k),
+                    kerr_ks_cert_binomial_v1(degree, k), ratio) ||
+                !kerr_ks_cert_interval_mul_v1(
+                    power.coefficient[k], ratio, term) ||
+                !kerr_ks_cert_interval_add_v1(value, term, sum)) {
+                return false;
+            }
+            value = sum;
+        }
+        out.coefficient[j] = value;
+    }
+    return true;
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_power_derivative_v1(
+    KerrKSCertPolynomialV1 power,
+    thread KerrKSCertPolynomialV1& out) {
+    if (power.degree == 0u || power.degree > 6u) return false;
+    kerr_ks_cert_polynomial_zero_v1(power.degree - 1u, out);
+    for (uint index = 1u; index <= power.degree; ++index) {
+        if (!kerr_ks_cert_interval_mul_v1(
+                power.coefficient[index],
+                kerr_ks_cert_exact_interval_v1(float(index)),
+                out.coefficient[index - 1u])) return false;
+    }
+    return true;
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_fixed_radius_power_v1(
+    thread const KerrKSCertPolynomialV1* position,
+    float spin,
+    float radius,
+    bool supportSurface,
+    thread KerrKSCertPolynomialV1& out) {
+    if (!(radius > 0.0) || !isfinite(radius) || !isfinite(spin)) {
+        return false;
+    }
+#if defined(BH_KS_CERT_EVENT_MUTATE_CYLINDRICAL_DISK_RADIUS) && \
+    (BH_KS_CERT_EVENT_MUTATE_CYLINDRICAL_DISK_RADIUS)
+    float effectiveSpin = supportSurface ? 0.0 : spin;
+#else
+    float effectiveSpin = spin;
+#endif
+    KerrKSCertIntervalV1 a = kerr_ks_cert_exact_interval_v1(effectiveSpin);
+    KerrKSCertIntervalV1 r = kerr_ks_cert_exact_interval_v1(radius);
+    KerrKSCertIntervalV1 a2, r2, r4, a2r2, constantTerm;
+    if (!kerr_ks_cert_interval_mul_v1(a, a, a2) ||
+        !kerr_ks_cert_interval_mul_v1(r, r, r2) ||
+        !kerr_ks_cert_interval_mul_v1(r2, r2, r4) ||
+        !kerr_ks_cert_interval_mul_v1(a2, r2, a2r2) ||
+        !kerr_ks_cert_interval_add_v1(r4, a2r2, constantTerm)) {
+        return false;
+    }
+#if defined(BH_KS_CERT_EVENT_MUTATE_SPHERICAL_RADIUS) && \
+    (BH_KS_CERT_EVENT_MUTATE_SPHERICAL_RADIUS)
+    constantTerm = r2;
+    r2 = kerr_ks_cert_exact_interval_v1(1.0);
+    a2 = kerr_ks_cert_exact_interval_v1(0.0);
+#endif
+    kerr_ks_cert_polynomial_zero_v1(6u, out);
+    out.coefficient[0] = constantTerm;
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        for (uint left = 0u; left <= 3u; ++left) {
+            for (uint right = 0u; right <= 3u; ++right) {
+                KerrKSCertIntervalV1 product;
+                KerrKSCertIntervalV1 scaled;
+                KerrKSCertIntervalV1 negative;
+                if (!kerr_ks_cert_interval_mul_v1(
+                        position[axis].coefficient[left],
+                        position[axis].coefficient[right], product) ||
+                    !kerr_ks_cert_interval_mul_v1(r2, product, scaled) ||
+                    !kerr_ks_cert_interval_negate_v1(scaled, negative) ||
+                    !kerr_ks_cert_polynomial_add_term_v1(
+                        out, left + right, negative)) {
+                    return false;
+                }
+                if (axis == 2u) {
+                    KerrKSCertIntervalV1 zScaled;
+                    KerrKSCertIntervalV1 zNegative;
+                    if (!kerr_ks_cert_interval_mul_v1(a2, product, zScaled) ||
+                        !kerr_ks_cert_interval_negate_v1(
+                            zScaled, zNegative) ||
+                        !kerr_ks_cert_polynomial_add_term_v1(
+                            out, left + right, zNegative)) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+static inline void kerr_ks_cert_copy_node_v1(
+    KerrKSCertNodeV1 source,
+    thread KerrKSCertNodeV1& destination) {
+    destination.numerator = source.numerator;
+    destination.depth = source.depth;
+    destination.degree = source.degree;
+    for (uint index = 0u; index < 7u; ++index) {
+        destination.coefficient[index] = source.coefficient[index];
+    }
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_split_node_v1(
+    KerrKSCertNodeV1 source,
+    thread KerrKSCertNodeV1& left,
+    thread KerrKSCertNodeV1& right) {
+    if (source.degree > 6u || source.depth >= KerrKSCertMaximumDepthV1) {
+        return false;
+    }
+    KerrKSCertIntervalV1 levels[7][7];
+    for (uint row = 0u; row < 7u; ++row) {
+        for (uint column = 0u; column < 7u; ++column) {
+            levels[row][column] = kerr_ks_cert_exact_interval_v1(0.0);
+        }
+    }
+    for (uint index = 0u; index <= source.degree; ++index) {
+        levels[0][index] = source.coefficient[index];
+    }
+    KerrKSCertIntervalV1 halfInterval =
+        kerr_ks_cert_exact_interval_v1(0.5);
+    for (uint row = 1u; row <= source.degree; ++row) {
+        uint count = source.degree + 1u - row;
+        for (uint column = 0u; column < count; ++column) {
+            KerrKSCertIntervalV1 sum;
+            if (!kerr_ks_cert_interval_add_v1(
+                    levels[row - 1u][column],
+                    levels[row - 1u][column + 1u], sum) ||
+                !kerr_ks_cert_interval_mul_v1(
+                    sum, halfInterval, levels[row][column])) {
+                return false;
+            }
+        }
+    }
+    left.numerator = source.numerator * 2ul;
+    right.numerator = source.numerator * 2ul + 1ul;
+    left.depth = source.depth + 1u;
+    right.depth = source.depth + 1u;
+    left.degree = source.degree;
+    right.degree = source.degree;
+    for (uint index = 0u; index < 7u; ++index) {
+        left.coefficient[index] = kerr_ks_cert_exact_interval_v1(0.0);
+        right.coefficient[index] = kerr_ks_cert_exact_interval_v1(0.0);
+    }
+    for (uint index = 0u; index <= source.degree; ++index) {
+        left.coefficient[index] = levels[index][0];
+        right.coefficient[index] =
+            levels[source.degree - index][index];
+    }
+    return true;
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cert_restrict_cell_v1(
+    KerrKSCertNodeV1 rootNode,
+    ulong numerator,
+    uint depth,
+    thread KerrKSCertNodeV1& out) {
+    if (depth > KerrKSCertMaximumDepthV1 ||
+        numerator >= (1ul << depth)) return false;
+    KerrKSCertNodeV1 current;
+    kerr_ks_cert_copy_node_v1(rootNode, current);
+    for (uint level = 0u; level < depth; ++level) {
+        KerrKSCertNodeV1 left;
+        KerrKSCertNodeV1 right;
+        if (!kerr_ks_cert_split_node_v1(
+                current, left, right)) return false;
+        uint shift = depth - level - 1u;
+        bool chooseRight = ((numerator >> shift) & 1ul) != 0ul;
+        kerr_ks_cert_copy_node_v1(
+            chooseRight ? right : left, current
+        );
+    }
+    kerr_ks_cert_copy_node_v1(current, out);
+    return true;
+}
+
+static inline bool kerr_ks_cert_derivative_node_orientation_v1(
+    KerrKSCertNodeV1 derivativeNode,
+    uint eventKind) {
+    bool allPositive = true;
+    bool allNegative = true;
+    for (uint index = 0u; index <= derivativeNode.degree; ++index) {
+        allPositive &= kerr_ks_cert_interval_strict_positive_v1(
+            derivativeNode.coefficient[index]
+        );
+        allNegative &= kerr_ks_cert_interval_strict_negative_v1(
+            derivativeNode.coefficient[index]
+        );
+    }
+    if (eventKind == KerrKSCertEventHorizonV1) return allPositive;
+    if (eventKind == KerrKSCertEventEscapeV1) return allNegative;
+    return eventKind == KerrKSCertEventDiskV1 &&
+           (allPositive || allNegative);
+}
+
+static inline bool kerr_ks_cert_node_identically_zero_v1(
+    KerrKSCertNodeV1 node) {
+    for (uint index = 0u; index <= node.degree; ++index) {
+        if (!kerr_ks_cert_interval_exact_zero_v1(
+                node.coefficient[index])) return false;
+    }
+    return true;
+}
+
+static inline int kerr_ks_cert_sign_variation_v1(
+    KerrKSCertNodeV1 node) {
+    int previous = 0;
+    int count = 0;
+    for (uint index = 0u; index <= node.degree; ++index) {
+        KerrKSCertIntervalV1 value = node.coefficient[index];
+        int current = 0;
+        if (kerr_ks_cert_interval_exact_zero_v1(value)) {
+            continue;
+        } else if (kerr_ks_cert_interval_strict_positive_v1(value)) {
+            current = 1;
+        } else if (kerr_ks_cert_interval_strict_negative_v1(value)) {
+            current = -1;
+        } else {
+            return -1;
+        }
+        if (previous != 0 && current != previous) count += 1;
+        previous = current;
+    }
+#if defined(BH_KS_CERT_EVENT_MUTATE_WRONG_SIGN_VARIATION) && \
+    (BH_KS_CERT_EVENT_MUTATE_WRONG_SIGN_VARIATION)
+    if (count > 0) count -= 1;
+#endif
+    return count;
+}
+
+static inline bool kerr_ks_cert_orientation_v1(
+    uint eventKind,
+    KerrKSCertIntervalV1 left,
+    KerrKSCertIntervalV1 right) {
+    if (eventKind == KerrKSCertEventHorizonV1) {
+        return kerr_ks_cert_interval_strict_negative_v1(left) &&
+               kerr_ks_cert_interval_strict_positive_v1(right);
+    }
+    if (eventKind == KerrKSCertEventEscapeV1) {
+        return kerr_ks_cert_interval_strict_positive_v1(left) &&
+               kerr_ks_cert_interval_strict_negative_v1(right);
+    }
+    if (eventKind == KerrKSCertEventDiskV1) {
+        return (kerr_ks_cert_interval_strict_negative_v1(left) &&
+                kerr_ks_cert_interval_strict_positive_v1(right)) ||
+               (kerr_ks_cert_interval_strict_positive_v1(left) &&
+                kerr_ks_cert_interval_strict_negative_v1(right));
+    }
+    return false;
+}
+
+static inline bool kerr_ks_cert_derivative_orientation_v1(
+    uint eventKind,
+    KerrKSCertIntervalV1 derivative) {
+#if defined(BH_KS_CERT_EVENT_MUTATE_SKIP_DERIVATIVE_ORIENTATION) && \
+    (BH_KS_CERT_EVENT_MUTATE_SKIP_DERIVATIVE_ORIENTATION)
+    return kerr_ks_cert_interval_finite_v1(derivative);
+#else
+    if (eventKind == KerrKSCertEventHorizonV1) {
+        return kerr_ks_cert_interval_strict_positive_v1(derivative);
+    }
+    if (eventKind == KerrKSCertEventEscapeV1) {
+        return kerr_ks_cert_interval_strict_negative_v1(derivative);
+    }
+    return kerr_ks_cert_interval_strict_positive_v1(derivative) ||
+           kerr_ks_cert_interval_strict_negative_v1(derivative);
+#endif
+}
+
+static inline bool kerr_ks_cert_node_monotone_orientation_v1(
+    KerrKSCertNodeV1 node,
+    uint eventKind) {
+#if defined(BH_KS_CERT_EVENT_MUTATE_SKIP_DERIVATIVE_ORIENTATION) && \
+    (BH_KS_CERT_EVENT_MUTATE_SKIP_DERIVATIVE_ORIENTATION)
+    return node.degree > 0u &&
+           eventKind >= KerrKSCertEventHorizonV1 &&
+           eventKind <= KerrKSCertEventDiskV1;
+#else
+    bool allPositive = true;
+    bool allNegative = true;
+    KerrKSCertIntervalV1 degree =
+        kerr_ks_cert_exact_interval_v1(float(node.degree));
+    for (uint index = 0u; index < node.degree; ++index) {
+        KerrKSCertIntervalV1 difference;
+        KerrKSCertIntervalV1 derivative;
+        if (!kerr_ks_cert_interval_sub_v1(
+                node.coefficient[index + 1u],
+                node.coefficient[index], difference) ||
+            !kerr_ks_cert_interval_mul_v1(
+                difference, degree, derivative)) return false;
+        allPositive &= kerr_ks_cert_interval_strict_positive_v1(derivative);
+        allNegative &= kerr_ks_cert_interval_strict_negative_v1(derivative);
+    }
+    if (eventKind == KerrKSCertEventHorizonV1) return allPositive;
+    if (eventKind == KerrKSCertEventEscapeV1) return allNegative;
+    return eventKind == KerrKSCertEventDiskV1 &&
+           (allPositive || allNegative);
+#endif
+}
+
+static inline KerrKSCertBracketV1
+kerr_ks_cert_empty_bracket_v1() {
+    KerrKSCertBracketV1 result;
+    result.loNumerator = 0ul;
+    result.hiNumerator = 0ul;
+    result.depth = 0u;
+    result.valid = 0u;
+    return result;
+}
+
+static inline void kerr_ks_cert_root_set_init_v1(
+    thread KerrKSCertRootSetV1& out) {
+    out.status = KerrKSCertStatusInvalidV1;
+    out.count = 0u;
+    out.visited = 0u;
+    out.maximumDepth = 0u;
+    out.uncertainNodes = 0u;
+    out.endpointRoots = 0u;
+    out._reserved0 = 0u;
+    out._reserved1 = 0u;
+    out.terminalDebug = float4(0.0);
+    for (uint index = 0u; index < KerrKSCertMaximumRootsV1; ++index) {
+        out.root[index] = kerr_ks_cert_empty_bracket_v1();
+    }
+}
+
+static inline bool kerr_ks_cert_append_root_v1(
+    KerrKSCertBracketV1 bracket,
+    thread KerrKSCertRootSetV1& out) {
+    if (out.count >= KerrKSCertMaximumRootsV1) return false;
+    out.root[out.count] = bracket;
+    out.count += 1u;
+    return true;
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cartesian_certify_polynomial_roots_v1(
+    KerrKSCertNodeV1 rootNode,
+    KerrKSCertNodeV1 derivativeRootNode,
+    bool derivativeRootValid,
+    KerrKSCertHermiteScalarV1 exactHermite,
+    KerrKSCertFixedSurfaceV1 exactFixedSurface,
+    uint eventKind,
+    uint targetDepth,
+    uint maximumDepth,
+    uint nodeBudget,
+    uint stackBudget,
+    bool stopAfterFirst,
+    thread KerrKSCertRootSetV1& out) {
+    kerr_ks_cert_root_set_init_v1(out);
+    if (rootNode.degree == 0u || rootNode.degree > 6u ||
+        targetDepth == 0u || targetDepth > maximumDepth ||
+        maximumDepth > KerrKSCertMaximumDepthV1 ||
+        nodeBudget == 0u || stackBudget == 0u ||
+        stackBudget > KerrKSCertStackCapacityV1 ||
+        eventKind == KerrKSCertEventNoneV1 ||
+        eventKind > KerrKSCertEventDiskV1) {
+        return false;
+    }
+    if (kerr_ks_cert_node_identically_zero_v1(rootNode)) {
+        out.status = KerrKSCertStatusAmbiguousV1;
+        return true;
+    }
+
+    KerrKSCertNodeV1 stack[KerrKSCertStackCapacityV1];
+    uint stackCount = 1u;
+    kerr_ks_cert_copy_node_v1(rootNode, stack[0]);
+    bool ambiguous = false;
+    while (stackCount > 0u) {
+        KerrKSCertNodeV1 node = stack[--stackCount];
+        out.visited += 1u;
+        out.maximumDepth = max(out.maximumDepth, node.depth);
+        if (out.visited > nodeBudget ||
+            kerr_ks_cert_node_identically_zero_v1(node)) {
+            ambiguous = true;
+            break;
+        }
+
+        int variation = kerr_ks_cert_sign_variation_v1(node);
+        if (variation < 0) out.uncertainNodes += 1u;
+        KerrKSCertIntervalV1 leftEndpoint = node.coefficient[0];
+        KerrKSCertIntervalV1 right =
+            node.coefficient[node.degree];
+        bool monotoneOrientation =
+            kerr_ks_cert_node_monotone_orientation_v1(
+                node, eventKind);
+        if (!monotoneOrientation && derivativeRootValid &&
+            (variation < 0 || node.depth >= targetDepth)) {
+            KerrKSCertNodeV1 derivativeCell;
+            if (!kerr_ks_cert_restrict_cell_v1(
+                    derivativeRootNode, node.numerator,
+                    node.depth, derivativeCell)) return false;
+            monotoneOrientation =
+                kerr_ks_cert_derivative_node_orientation_v1(
+                    derivativeCell, eventKind);
+        }
+        bool leftExactlyZero =
+            kerr_ks_cert_interval_exact_zero_v1(leftEndpoint);
+        if (!leftExactlyZero && exactHermite.valid != 0u &&
+            kerr_ks_cert_interval_contains_zero_v1(leftEndpoint)) {
+            if (!kerr_ks_cert_hermite_exact_dyadic_zero_v1(
+                    exactHermite, node.numerator,
+                    node.depth, leftExactlyZero)) return false;
+        }
+        if (!leftExactlyZero && exactFixedSurface.valid != 0u &&
+            kerr_ks_cert_interval_contains_zero_v1(leftEndpoint)) {
+            if (!kerr_ks_cert_fixed_surface_exact_dyadic_zero_v1(
+                    exactFixedSurface, node.numerator,
+                    node.depth, leftExactlyZero)) return false;
+        }
+#if defined(BH_KS_CERT_EVENT_MUTATE_TANGENT_AS_MISS) && \
+    (BH_KS_CERT_EVENT_MUTATE_TANGENT_AS_MISS)
+        // Mutation-only negative control: a tangent owned by the affine-right
+        // cell sits at that cell's open left endpoint.  Discard it here as
+        // well as the closed-right tangent below so the compiled mutation
+        // truly changes the canonical tangent's semantic status.
+        if (leftExactlyZero && exactHermite.valid != 0u) {
+            bool exactDerivativeZero = false;
+            if (!kerr_ks_cert_hermite_exact_dyadic_derivative_zero_v1(
+                    exactHermite, node.numerator,
+                    node.depth, exactDerivativeZero)) return false;
+            if (exactDerivativeZero) continue;
+        }
+#endif
+        bool rightExactlyZero =
+            kerr_ks_cert_interval_exact_zero_v1(right);
+        if (!rightExactlyZero && exactHermite.valid != 0u &&
+            kerr_ks_cert_interval_contains_zero_v1(right)) {
+            if (!kerr_ks_cert_hermite_exact_dyadic_zero_v1(
+                    exactHermite, node.numerator + 1ul,
+                    node.depth, rightExactlyZero)) return false;
+        }
+        if (!rightExactlyZero && exactFixedSurface.valid != 0u &&
+            kerr_ks_cert_interval_contains_zero_v1(right)) {
+            if (!kerr_ks_cert_fixed_surface_exact_dyadic_zero_v1(
+                    exactFixedSurface, node.numerator + 1ul,
+                    node.depth, rightExactlyZero)) return false;
+        }
+#if !defined(BH_KS_CERT_EVENT_MUTATE_SKIP_DERIVATIVE_ORIENTATION) || \
+    !(BH_KS_CERT_EVENT_MUTATE_SKIP_DERIVATIVE_ORIENTATION)
+        if (rightExactlyZero && exactHermite.valid != 0u) {
+            bool exactDerivativeZero = false;
+            if (!kerr_ks_cert_hermite_exact_dyadic_derivative_zero_v1(
+                    exactHermite, node.numerator + 1ul,
+                    node.depth, exactDerivativeZero)) return false;
+            if (exactDerivativeZero) {
+#if defined(BH_KS_CERT_EVENT_MUTATE_TANGENT_AS_MISS) && \
+    (BH_KS_CERT_EVENT_MUTATE_TANGENT_AS_MISS)
+                continue;
+#else
+                ambiguous = true;
+                break;
+#endif
+            }
+        }
+#endif
+        // Dyadic cells own (lo,hi].  A simple root proven exactly at lo was
+        // already owned by the affine-left neighbour; strict monotonicity
+        // proves that the current open-left cell contains no second root.
+        if (leftExactlyZero && monotoneOrientation &&
+            !kerr_ks_cert_interval_contains_zero_v1(right)) {
+            continue;
+        }
+        if (variation == 0 &&
+            !kerr_ks_cert_interval_contains_zero_v1(right)) {
+            continue;
+        }
+        if (rightExactlyZero && monotoneOrientation) {
+            KerrKSCertIntervalV1 difference;
+            KerrKSCertIntervalV1 derivative;
+            if (!kerr_ks_cert_interval_sub_v1(
+                    node.coefficient[node.degree],
+                    node.coefficient[node.degree - 1u], difference) ||
+                !kerr_ks_cert_interval_mul_v1(
+                    difference,
+                    kerr_ks_cert_exact_interval_v1(float(node.degree)),
+                    derivative)) {
+                return false;
+            }
+            if (!kerr_ks_cert_derivative_orientation_v1(
+                    eventKind, derivative)) {
+                ambiguous = true;
+                break;
+            }
+            KerrKSCertBracketV1 bracket;
+            bracket.loNumerator = node.numerator + 1ul;
+            bracket.hiNumerator = node.numerator + 1ul;
+            bracket.depth = node.depth;
+            bracket.valid = 1u;
+            if (!kerr_ks_cert_append_root_v1(bracket, out)) return false;
+            out.endpointRoots += 1u;
+            if (stopAfterFirst) break;
+            continue;
+        }
+
+        KerrKSCertIntervalV1 orientationLeft = node.coefficient[0];
+        KerrKSCertIntervalV1 orientationRight = right;
+        if (node.depth >= targetDepth &&
+            (exactHermite.valid != 0u ||
+             exactFixedSurface.valid != 0u)) {
+            if (!kerr_ks_cert_direct_endpoint_intervals_v1(
+                    exactHermite, exactFixedSurface,
+                    node.numerator, node.depth,
+                    orientationLeft, orientationRight)) return false;
+            out.terminalDebug = float4(
+                orientationLeft.lo.x + orientationLeft.lo.y,
+                orientationLeft.hi.x + orientationLeft.hi.y,
+                orientationRight.lo.x + orientationRight.lo.y,
+                orientationRight.hi.x + orientationRight.hi.y
+            );
+        }
+        if (monotoneOrientation &&
+            ((kerr_ks_cert_interval_strict_positive_v1(
+                  orientationLeft) &&
+              kerr_ks_cert_interval_strict_positive_v1(
+                  orientationRight)) ||
+             (kerr_ks_cert_interval_strict_negative_v1(
+                  orientationLeft) &&
+              kerr_ks_cert_interval_strict_negative_v1(
+                  orientationRight)))) {
+            continue;
+        }
+        bool endpointOrientation = kerr_ks_cert_orientation_v1(
+            eventKind, orientationLeft, orientationRight
+        );
+        bool uniqueRoot = variation == 1 ||
+            (variation < 0 && monotoneOrientation);
+        if (uniqueRoot && node.depth >= targetDepth &&
+            endpointOrientation) {
+            KerrKSCertBracketV1 bracket;
+            bracket.loNumerator = node.numerator;
+            bracket.hiNumerator = node.numerator + 1ul;
+            bracket.depth = node.depth;
+            bracket.valid = 1u;
+            if (!kerr_ks_cert_append_root_v1(bracket, out)) return false;
+            if (stopAfterFirst) break;
+            continue;
+        }
+        if (node.depth >= maximumDepth) {
+#if defined(BH_KS_CERT_EVENT_MUTATE_TANGENT_AS_MISS) && \
+    (BH_KS_CERT_EVENT_MUTATE_TANGENT_AS_MISS)
+            continue;
+#else
+            ambiguous = true;
+            break;
+#endif
+        }
+
+        KerrKSCertNodeV1 left;
+        KerrKSCertNodeV1 rightNode;
+        if (!kerr_ks_cert_split_node_v1(node, left, rightNode)) {
+            return false;
+        }
+        if (stackCount + 2u > stackBudget) {
+            ambiguous = true;
+            break;
+        }
+#if defined(BH_KS_CERT_EVENT_MUTATE_RIGHT_FIRST) && \
+    (BH_KS_CERT_EVENT_MUTATE_RIGHT_FIRST)
+        kerr_ks_cert_copy_node_v1(left, stack[stackCount++]);
+        kerr_ks_cert_copy_node_v1(rightNode, stack[stackCount++]);
+#else
+        // LIFO: right is pushed first so affine-left is visited first.
+        kerr_ks_cert_copy_node_v1(rightNode, stack[stackCount++]);
+        kerr_ks_cert_copy_node_v1(left, stack[stackCount++]);
+#endif
+    }
+    out.status = ambiguous
+        ? KerrKSCertStatusAmbiguousV1
+        : (out.count > 0u
+            ? KerrKSCertStatusEventV1 : KerrKSCertStatusNoneV1);
+    return true;
+}
+
+static inline bool kerr_ks_cert_restrict_node_v1(
+    KerrKSCertNodeV1 rootNode,
+    KerrKSCertBracketV1 bracket,
+    thread KerrKSCertNodeV1& out) {
+    if (bracket.valid == 0u || bracket.depth > KerrKSCertMaximumDepthV1) {
+        return false;
+    }
+    // A point root at a right endpoint is enclosed by its affine-left cell.
+    ulong cell = bracket.loNumerator;
+    if (bracket.loNumerator == bracket.hiNumerator) {
+        if (cell == 0ul) return false;
+        cell -= 1ul;
+    }
+    KerrKSCertNodeV1 current;
+    kerr_ks_cert_copy_node_v1(rootNode, current);
+    for (uint level = 0u; level < bracket.depth; ++level) {
+        KerrKSCertNodeV1 left;
+        KerrKSCertNodeV1 right;
+        if (!kerr_ks_cert_split_node_v1(current, left, right)) return false;
+        uint shift = bracket.depth - level - 1u;
+        bool chooseRight = ((cell >> shift) & 1ul) != 0ul;
+        kerr_ks_cert_copy_node_v1(
+            chooseRight ? right : left, current
+        );
+    }
+    kerr_ks_cert_copy_node_v1(current, out);
+    return true;
+}
+
+static inline bool kerr_ks_cert_node_all_sign_v1(
+    KerrKSCertNodeV1 node,
+    int wantedSign) {
+    for (uint index = 0u; index <= node.degree; ++index) {
+        if (wantedSign > 0) {
+            if (!kerr_ks_cert_interval_strict_positive_v1(
+                    node.coefficient[index])) return false;
+        } else {
+            if (!kerr_ks_cert_interval_strict_negative_v1(
+                    node.coefficient[index])) return false;
+        }
+    }
+    return true;
+}
+
+static inline bool kerr_ks_cert_point_value_v1(
+    KerrKSCertNodeV1 rootNode,
+    KerrKSCertBracketV1 bracket,
+    thread KerrKSCertIntervalV1& out) {
+    if (bracket.valid == 0u ||
+        bracket.loNumerator != bracket.hiNumerator ||
+        bracket.depth > KerrKSCertMaximumDepthV1) return false;
+    if (bracket.depth == 0u) {
+        if (bracket.loNumerator != 1ul) return false;
+        out = rootNode.coefficient[rootNode.degree];
+        return kerr_ks_cert_interval_finite_v1(out);
+    }
+    ulong leftCell = bracket.loNumerator - 1ul;
+    KerrKSCertNodeV1 current;
+    kerr_ks_cert_copy_node_v1(rootNode, current);
+    for (uint level = 0u; level < bracket.depth; ++level) {
+        KerrKSCertNodeV1 left;
+        KerrKSCertNodeV1 right;
+        if (!kerr_ks_cert_split_node_v1(
+                current, left, right)) return false;
+        uint shift = bracket.depth - level - 1u;
+        bool chooseRight = ((leftCell >> shift) & 1ul) != 0ul;
+        kerr_ks_cert_copy_node_v1(
+            chooseRight ? right : left, current
+        );
+    }
+    out = current.coefficient[current.degree];
+    return kerr_ks_cert_interval_finite_v1(out);
+}
+
+// 1=inside emitting annulus, 0=certified outside, -1=ambiguous/invalid.
+static inline int kerr_ks_cert_disk_support_v1(
+    KerrKSCertNodeV1 innerRoot,
+    KerrKSCertNodeV1 outerRoot,
+    KerrKSCertBracketV1 bracket) {
+    if (bracket.loNumerator == bracket.hiNumerator) {
+        KerrKSCertIntervalV1 innerPoint;
+        KerrKSCertIntervalV1 outerPoint;
+        if (!kerr_ks_cert_point_value_v1(
+                innerRoot, bracket, innerPoint) ||
+            !kerr_ks_cert_point_value_v1(
+                outerRoot, bracket, outerPoint)) return -1;
+        if (kerr_ks_cert_interval_strict_negative_v1(innerPoint) &&
+            kerr_ks_cert_interval_strict_positive_v1(outerPoint)) return 1;
+        if (kerr_ks_cert_interval_strict_positive_v1(innerPoint) ||
+            kerr_ks_cert_interval_strict_negative_v1(outerPoint)) return 0;
+        return -1;
+    }
+    KerrKSCertNodeV1 inner;
+    KerrKSCertNodeV1 outer;
+    if (!kerr_ks_cert_restrict_node_v1(innerRoot, bracket, inner) ||
+        !kerr_ks_cert_restrict_node_v1(outerRoot, bracket, outer)) {
+        return -1;
+    }
+    bool inside = kerr_ks_cert_node_all_sign_v1(inner, -1) &&
+                  kerr_ks_cert_node_all_sign_v1(outer, 1);
+    if (inside) return 1;
+    bool innerHole = kerr_ks_cert_node_all_sign_v1(inner, 1);
+    bool outerExterior = kerr_ks_cert_node_all_sign_v1(outer, -1);
+    if (innerHole || outerExterior) return 0;
+    return -1;
+}
+
+static inline bool kerr_ks_cert_bracket_before_v1(
+    KerrKSCertBracketV1 first,
+    KerrKSCertBracketV1 second) {
+    if (first.valid == 0u || second.valid == 0u) return false;
+    uint depth = max(first.depth, second.depth);
+    ulong firstHi = first.hiNumerator << (depth - first.depth);
+    ulong secondLo = second.loNumerator << (depth - second.depth);
+    return firstHi < secondLo;
+}
+
+static inline void kerr_ks_cert_thin_result_init_v1(
+    thread KerrKSCertThinResultV1& out) {
+    out.status = KerrKSCertStatusInvalidV1;
+    out.eventKind = KerrKSCertEventNoneV1;
+    out.candidateMask = 0u;
+    out.reasonMask = 0u;
+    out.visited = 0u;
+    out.maximumDepth = 0u;
+    out.uncertainNodes = 0u;
+    out.diskRootCount = 0u;
+    out.terminalDebug = float4(0.0);
+    out.horizon = kerr_ks_cert_empty_bracket_v1();
+    out.escape = kerr_ks_cert_empty_bracket_v1();
+    out.selected = kerr_ks_cert_empty_bracket_v1();
+    for (uint index = 0u; index < 3u; ++index) {
+        out.disk[index] = kerr_ks_cert_empty_bracket_v1();
+    }
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cartesian_certify_thin_events_v1(
+    float3 position0,
+    float3 position1,
+    float3 derivative0,
+    float3 derivative1,
+    float spin,
+    float horizonRadius,
+    float escapeRadius,
+    float diskInner,
+    float diskOuter,
+    uint enabledMask,
+    uint targetDepth,
+    uint maximumDepth,
+    uint nodeBudget,
+    uint stackBudget,
+    thread KerrKSCertThinResultV1& out) {
+    kerr_ks_cert_thin_result_init_v1(out);
+    bool horizonEnabled = (enabledMask & 1u) != 0u;
+    bool escapeEnabled = (enabledMask & 2u) != 0u;
+    bool diskEnabled = (enabledMask & 4u) != 0u;
+    if ((enabledMask & ~7u) != 0u ||
+        !horizonEnabled && !escapeEnabled && !diskEnabled ||
+        !all(isfinite(position0)) || !all(isfinite(position1)) ||
+        !all(isfinite(derivative0)) || !all(isfinite(derivative1)) ||
+        !isfinite(spin) ||
+        targetDepth == 0u || targetDepth > maximumDepth ||
+        maximumDepth > KerrKSCertMaximumDepthV1 ||
+        nodeBudget == 0u || stackBudget == 0u ||
+        stackBudget > KerrKSCertStackCapacityV1 ||
+        (horizonEnabled && (!(horizonRadius > 0.0) ||
+                            !isfinite(horizonRadius))) ||
+        (escapeEnabled && (!(escapeRadius > 0.0) ||
+                           !isfinite(escapeRadius))) ||
+        (diskEnabled && (!(diskInner > 0.0) ||
+                         !(diskOuter > diskInner) ||
+                         !isfinite(diskInner) ||
+                         !isfinite(diskOuter)))) {
+        return false;
+    }
+
+    KerrKSCertPolynomialV1 position[3];
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        if (!kerr_ks_cert_hermite_power_v1(
+                position0[axis], position1[axis],
+                derivative0[axis], derivative1[axis],
+                position[axis])) return false;
+    }
+
+    KerrKSCertNodeV1 horizonNode;
+    KerrKSCertNodeV1 escapeNode;
+    KerrKSCertNodeV1 diskNode;
+    KerrKSCertNodeV1 innerNode;
+    KerrKSCertNodeV1 outerNode;
+    if (horizonEnabled) {
+        KerrKSCertPolynomialV1 power;
+        if (!kerr_ks_cert_fixed_radius_power_v1(
+                position, spin, horizonRadius, false, power) ||
+            !kerr_ks_cert_power_to_bernstein_v1(
+                power, 6u, horizonNode)) return false;
+        if (!kerr_ks_cert_interval_strict_negative_v1(
+                horizonNode.coefficient[0])) {
+            out.reasonMask |= 1u << 0;
+            return true;
+        }
+    }
+    if (escapeEnabled) {
+        KerrKSCertPolynomialV1 power;
+        if (!kerr_ks_cert_fixed_radius_power_v1(
+                position, spin, escapeRadius, false, power) ||
+            !kerr_ks_cert_power_to_bernstein_v1(
+                power, 6u, escapeNode)) return false;
+        if (!kerr_ks_cert_interval_strict_positive_v1(
+                escapeNode.coefficient[0])) {
+            out.reasonMask |= 1u << 1;
+            return true;
+        }
+    }
+    if (diskEnabled) {
+        if (!kerr_ks_cert_power_to_bernstein_v1(
+                position[2], 3u, diskNode)) return false;
+        // The cubic-Hermite endpoint controls are represented input values,
+        // not rounded power-to-Bernstein reconstructions.  Restoring them
+        // preserves exact (0,1] endpoint ownership.
+        diskNode.coefficient[0] =
+            kerr_ks_cert_exact_interval_v1(position0.z);
+        diskNode.coefficient[3] =
+            kerr_ks_cert_exact_interval_v1(position1.z);
+        KerrKSCertPolynomialV1 innerPower;
+        KerrKSCertPolynomialV1 outerPower;
+        if (!kerr_ks_cert_fixed_radius_power_v1(
+                position, spin, diskInner, true, innerPower) ||
+            !kerr_ks_cert_fixed_radius_power_v1(
+                position, spin, diskOuter, true, outerPower) ||
+            !kerr_ks_cert_power_to_bernstein_v1(
+                innerPower, 6u, innerNode) ||
+            !kerr_ks_cert_power_to_bernstein_v1(
+                outerPower, 6u, outerNode)) return false;
+        if (kerr_ks_cert_interval_contains_zero_v1(
+                diskNode.coefficient[0])) {
+            bool pointOutside =
+                kerr_ks_cert_interval_strict_positive_v1(
+                    innerNode.coefficient[0]) ||
+                kerr_ks_cert_interval_strict_negative_v1(
+                    outerNode.coefficient[0]);
+            if (!pointOutside) {
+                out.reasonMask |= 1u << 2;
+                return true;
+            }
+        }
+    }
+
+    KerrKSCertRootSetV1 horizonRoots;
+    KerrKSCertRootSetV1 escapeRoots;
+    KerrKSCertRootSetV1 diskRoots;
+    kerr_ks_cert_root_set_init_v1(horizonRoots);
+    kerr_ks_cert_root_set_init_v1(escapeRoots);
+    kerr_ks_cert_root_set_init_v1(diskRoots);
+    KerrKSCertHermiteScalarV1 noExactHermite;
+    noExactHermite.value0 = 0.0;
+    noExactHermite.value1 = 0.0;
+    noExactHermite.derivative0 = 0.0;
+    noExactHermite.derivative1 = 0.0;
+    noExactHermite.valid = 0u;
+    KerrKSCertFixedSurfaceV1 noExactFixedSurface;
+    noExactFixedSurface.position0 = float3(0.0);
+    noExactFixedSurface.position1 = float3(0.0);
+    noExactFixedSurface.derivative0 = float3(0.0);
+    noExactFixedSurface.derivative1 = float3(0.0);
+    noExactFixedSurface.spin = 0.0;
+    noExactFixedSurface.radius = 1.0;
+    noExactFixedSurface.valid = 0u;
+    KerrKSCertFixedSurfaceV1 horizonExactSurface =
+        noExactFixedSurface;
+    horizonExactSurface.position0 = position0;
+    horizonExactSurface.position1 = position1;
+    horizonExactSurface.derivative0 = derivative0;
+    horizonExactSurface.derivative1 = derivative1;
+    horizonExactSurface.spin = spin;
+    horizonExactSurface.radius = horizonRadius;
+    horizonExactSurface.valid = horizonEnabled ? 1u : 0u;
+    KerrKSCertFixedSurfaceV1 escapeExactSurface =
+        horizonExactSurface;
+    escapeExactSurface.radius = escapeRadius;
+    escapeExactSurface.valid = escapeEnabled ? 1u : 0u;
+    KerrKSCertHermiteScalarV1 diskExactHermite;
+    diskExactHermite.value0 = position0.z;
+    diskExactHermite.value1 = position1.z;
+    diskExactHermite.derivative0 = derivative0.z;
+    diskExactHermite.derivative1 = derivative1.z;
+    diskExactHermite.valid = 1u;
+    KerrKSCertNodeV1 horizonDerivativeNode;
+    KerrKSCertNodeV1 escapeDerivativeNode;
+    KerrKSCertNodeV1 diskDerivativeNode;
+    if (horizonEnabled) {
+        KerrKSCertPolynomialV1 power;
+        KerrKSCertPolynomialV1 derivativePower;
+        if (!kerr_ks_cert_fixed_radius_power_v1(
+                position, spin, horizonRadius, false, power) ||
+            !kerr_ks_cert_power_derivative_v1(
+                power, derivativePower) ||
+            !kerr_ks_cert_power_to_bernstein_v1(
+                derivativePower, 5u,
+                horizonDerivativeNode)) return false;
+    }
+    if (escapeEnabled) {
+        KerrKSCertPolynomialV1 power;
+        KerrKSCertPolynomialV1 derivativePower;
+        if (!kerr_ks_cert_fixed_radius_power_v1(
+                position, spin, escapeRadius, false, power) ||
+            !kerr_ks_cert_power_derivative_v1(
+                power, derivativePower) ||
+            !kerr_ks_cert_power_to_bernstein_v1(
+                derivativePower, 5u,
+                escapeDerivativeNode)) return false;
+    }
+    if (diskEnabled) {
+        KerrKSCertPolynomialV1 derivativePower;
+        if (!kerr_ks_cert_power_derivative_v1(
+                position[2], derivativePower) ||
+            !kerr_ks_cert_power_to_bernstein_v1(
+                derivativePower, 2u,
+                diskDerivativeNode)) return false;
+    }
+    if (horizonEnabled &&
+        !kerr_ks_cartesian_certify_polynomial_roots_v1(
+            horizonNode, horizonDerivativeNode, true,
+            noExactHermite, horizonExactSurface,
+            KerrKSCertEventHorizonV1,
+            targetDepth, maximumDepth, nodeBudget, stackBudget,
+            true, horizonRoots)) {
+        return false;
+    }
+    if (escapeEnabled &&
+        !kerr_ks_cartesian_certify_polynomial_roots_v1(
+            escapeNode, escapeDerivativeNode, true,
+            noExactHermite, escapeExactSurface,
+            KerrKSCertEventEscapeV1,
+            targetDepth, maximumDepth, nodeBudget, stackBudget,
+            true, escapeRoots)) {
+        return false;
+    }
+    if (diskEnabled &&
+        !kerr_ks_cartesian_certify_polynomial_roots_v1(
+            diskNode, diskDerivativeNode, true,
+            diskExactHermite, noExactFixedSurface,
+            KerrKSCertEventDiskV1,
+            targetDepth, maximumDepth, nodeBudget, stackBudget,
+            false, diskRoots)) {
+        return false;
+    }
+    out.visited = horizonRoots.visited + escapeRoots.visited +
+                  diskRoots.visited;
+    out.maximumDepth = max(horizonRoots.maximumDepth,
+                           max(escapeRoots.maximumDepth,
+                               diskRoots.maximumDepth));
+    out.uncertainNodes = horizonRoots.uncertainNodes +
+                         escapeRoots.uncertainNodes +
+                         diskRoots.uncertainNodes;
+    out.diskRootCount = diskRoots.count;
+    if ((horizonEnabled &&
+         horizonRoots.status == KerrKSCertStatusAmbiguousV1) ||
+        (escapeEnabled &&
+         escapeRoots.status == KerrKSCertStatusAmbiguousV1) ||
+        (diskEnabled &&
+         diskRoots.status == KerrKSCertStatusAmbiguousV1)) {
+        out.status = KerrKSCertStatusAmbiguousV1;
+        out.reasonMask |= 1u << 3;
+        out.terminalDebug =
+            horizonRoots.status == KerrKSCertStatusAmbiguousV1
+                ? horizonRoots.terminalDebug
+                : escapeRoots.status == KerrKSCertStatusAmbiguousV1
+                    ? escapeRoots.terminalDebug
+                    : diskRoots.terminalDebug;
+        return true;
+    }
+
+    KerrKSCertBracketV1 candidate[5];
+    uint candidateKind[5];
+    uint candidateCount = 0u;
+    if (horizonEnabled && horizonRoots.count > 0u) {
+        out.horizon = horizonRoots.root[0];
+        candidate[candidateCount] = out.horizon;
+        candidateKind[candidateCount++] = KerrKSCertEventHorizonV1;
+        out.candidateMask |= 1u;
+    }
+    if (escapeEnabled && escapeRoots.count > 0u) {
+        out.escape = escapeRoots.root[0];
+        candidate[candidateCount] = out.escape;
+        candidateKind[candidateCount++] = KerrKSCertEventEscapeV1;
+        out.candidateMask |= 2u;
+    }
+    for (uint index = 0u; index < min(diskRoots.count, 3u); ++index) {
+        out.disk[index] = diskRoots.root[index];
+        int support = kerr_ks_cert_disk_support_v1(
+            innerNode, outerNode, diskRoots.root[index]
+        );
+        if (support < 0) {
+            out.status = KerrKSCertStatusAmbiguousV1;
+            out.reasonMask |= 1u << 4;
+            return true;
+        }
+        if (support > 0) {
+            if (candidateCount >= 5u) return false;
+            candidate[candidateCount] = diskRoots.root[index];
+            candidateKind[candidateCount++] = KerrKSCertEventDiskV1;
+            out.candidateMask |= 4u;
+        }
+    }
+    if (diskRoots.count > 3u) {
+        out.status = KerrKSCertStatusAmbiguousV1;
+        out.reasonMask |= 1u << 5;
+        return true;
+    }
+    if (candidateCount == 0u) {
+        out.status = KerrKSCertStatusNoneV1;
+        return true;
+    }
+
+#if defined(BH_KS_CERT_EVENT_MUTATE_FIXED_PRIORITY) && \
+    (BH_KS_CERT_EVENT_MUTATE_FIXED_PRIORITY)
+    uint selectedIndex = 0u;
+    for (uint index = 0u; index < candidateCount; ++index) {
+        if (candidateKind[index] == KerrKSCertEventHorizonV1) {
+            selectedIndex = index;
+            break;
+        }
+    }
+#else
+    uint selectedIndex = 0u;
+    for (uint index = 1u; index < candidateCount; ++index) {
+        if (kerr_ks_cert_bracket_before_v1(
+                candidate[index], candidate[selectedIndex])) {
+            selectedIndex = index;
+        }
+    }
+#endif
+    for (uint index = 0u; index < candidateCount; ++index) {
+        if (index == selectedIndex) continue;
+        if (!kerr_ks_cert_bracket_before_v1(
+                candidate[selectedIndex], candidate[index])) {
+            out.status = KerrKSCertStatusAmbiguousV1;
+            out.reasonMask |= 1u << 6;
+            return true;
+        }
+    }
+    out.selected = candidate[selectedIndex];
+    out.eventKind = candidateKind[selectedIndex];
+    out.status = KerrKSCertStatusEventV1;
+    return true;
+}
+
+static inline float kerr_ks_cartesian_hamiltonian_scale_v2(
+    KerrKSCartState state,
+    KerrKSCartGeometry geometry) {
+    float3 spatialP = state.P.yzw;
+    float lDotP = -state.P.x + dot(geometry.n, spatialP);
+    float canonicalMagnitude = state.P.x * state.P.x +
+                               dot(spatialP, spatialP);
+    float interactionMagnitude = abs(geometry.f * lDotP * lDotP);
+    float scale = canonicalMagnitude + interactionMagnitude;
+    return isfinite(scale) && scale > 0.0 ? scale : 0.0;
+}
+
+static inline bool kerr_ks_cartesian_invariants_v2(
+    KerrKSCartState state,
+    float spin,
+    float mass,
+    thread float& normalizedHamiltonian,
+    thread float& pT,
+    thread float& pPhi) {
+    KerrKSCartGeometry geometry;
+    if (!kerr_ks_cartesian_geometry(
+            state.X.yzw, spin, mass, geometry)) return false;
+    float scale = kerr_ks_cartesian_hamiltonian_scale_v2(state, geometry);
+    float twoH = kerr_ks_cartesian_two_hamiltonian(state, geometry);
+    pT = state.P.x;
+    pPhi = kerr_ks_cartesian_p_phi(state);
+    if (!(scale > 0.0) || !isfinite(twoH) ||
+        !isfinite(pT) || !isfinite(pPhi)) return false;
+    normalizedHamiltonian = abs(twoH) / scale;
+    return isfinite(normalizedHamiltonian);
+}
+
+static __attribute__((noinline)) bool
+kerr_ks_cartesian_direct_fractional_dp5_v2(
+    KerrKSCartState parentStart,
+    float parentStep,
+    float fraction,
+    float spin,
+    float mass,
+    float absoluteToleranceX,
+    float absoluteToleranceP,
+    float relativeTolerance,
+    float normalizedHamiltonianCap,
+    float killingTolerance,
+    float initialPT,
+    float initialPPhi,
+    thread KerrKSCartState& stateOut,
+    thread float& trialErrorOut,
+    thread float& normalizedHamiltonianOut,
+    thread float& pTDriftOut,
+    thread float& pPhiDriftOut) {
+    if (!isfinite(fraction) || fraction < 0.0 || fraction > 1.0 ||
+        !(normalizedHamiltonianCap > 0.0) ||
+        !(killingTolerance > 0.0) ||
+        !isfinite(normalizedHamiltonianCap) ||
+        !isfinite(killingTolerance)) return false;
+    if (fraction == 0.0) {
+        stateOut = parentStart;
+        trialErrorOut = 0.0;
+    } else {
+        KerrKSCartDP5Trial trial;
+        if (!kerr_ks_cartesian_dp5_trial(
+                parentStart, parentStep * fraction, spin, mass,
+                absoluteToleranceX, absoluteToleranceP,
+                relativeTolerance, trial)) return false;
+#if !defined(BH_KS_CERT_EVENT_MUTATE_FRACTION_ERROR_BYPASS) || \
+    !(BH_KS_CERT_EVENT_MUTATE_FRACTION_ERROR_BYPASS)
+        if (trial.errorNorm > 1.0) return false;
+#endif
+        stateOut = trial.state5;
+        trialErrorOut = trial.errorNorm;
+    }
+    float pT = 0.0;
+    float pPhi = 0.0;
+    if (!kerr_ks_cartesian_invariants_v2(
+            stateOut, spin, mass, normalizedHamiltonianOut, pT, pPhi)) {
+        return false;
+    }
+    pTDriftOut = abs(pT - initialPT);
+    pPhiDriftOut = abs(pPhi - initialPPhi);
+    float momentumScale = max(max(abs(initialPT), abs(initialPPhi)),
+                              length(parentStart.P));
+    float driftCap = killingTolerance * max(momentumScale, FLT_MIN);
+#if !defined(BH_KS_CERT_EVENT_MUTATE_FRACTION_H_BYPASS) || \
+    !(BH_KS_CERT_EVENT_MUTATE_FRACTION_H_BYPASS)
+    if (normalizedHamiltonianOut > normalizedHamiltonianCap) return false;
+#endif
+#if !defined(BH_KS_CERT_EVENT_MUTATE_KILLING_DRIFT_BYPASS) || \
+    !(BH_KS_CERT_EVENT_MUTATE_KILLING_DRIFT_BYPASS)
+    if (pTDriftOut > driftCap || pPhiDriftOut > driftCap) return false;
+#endif
+    return all(isfinite(stateOut.X)) && all(isfinite(stateOut.P)) &&
+           isfinite(trialErrorOut) && isfinite(pTDriftOut) &&
+           isfinite(pPhiDriftOut);
+}
+
+static inline bool kerr_ks_cert_dyadic_float_enclosure_v1(
+    KerrKSCertBracketV1 bracket,
+    thread float& lo,
+    thread float& hi,
+    thread uint& collapsed) {
+    if (bracket.valid == 0u ||
+        bracket.depth > KerrKSCertMaximumDepthV1) return false;
+    float scale = exp2(-float(bracket.depth));
+    float rawLo = float(bracket.loNumerator) * scale;
+    float rawHi = float(bracket.hiNumerator) * scale;
+    if (!isfinite(rawLo) || !isfinite(rawHi)) return false;
+    collapsed = as_type<uint>(rawLo) == as_type<uint>(rawHi) ? 1u : 0u;
+    lo = max(0.0, nextafter(nextafter(rawLo, -FLT_MAX), -FLT_MAX));
+    hi = min(1.0, nextafter(nextafter(rawHi, FLT_MAX), FLT_MAX));
+    return isfinite(lo) && isfinite(hi) && lo < hi;
+}
+

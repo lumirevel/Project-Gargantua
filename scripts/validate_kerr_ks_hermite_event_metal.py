@@ -2522,7 +2522,8 @@ def selected_mutations(mode: str) -> tuple[str, ...]:
 
 def source_snapshot() -> dict[str, Any]:
     paths = (
-        INTEGRAL, GR_MATH, *trace_source_files(VOLUME_RT), CONTRACT, EXACT_VALIDATOR,
+        INTEGRAL, *trace_source_files(GR_MATH), *trace_source_files(VOLUME_RT),
+        CONTRACT, EXACT_VALIDATOR,
         KS_REFERENCE, SWIFT_TOOLCHAIN, *REGRESSION_SCRIPTS, SCRIPT,
     )
     return {
