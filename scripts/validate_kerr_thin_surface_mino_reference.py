@@ -150,7 +150,18 @@ def main():
     # Disk support: exact ISCO; the outer edge is taken from the render's own
     # outermost hit (P.re is not exported), so crossings beyond it pass.
     rin, rout = isco(a), (max(hits_r) if hits_r else 0.0)
+    # The reference escape sphere must enclose the disk: 3 r_obs alone lies
+    # inside a wide disk seen from a close camera (rcp 150: r_out = 300 M,
+    # camera at 17 M gives 51 M), and the reference then escaped rays the
+    # render hits on the outer disk.  Take the larger of 3 r_obs and the
+    # renderer's own escape radius (trace_outer_escape_radius_for_observer_m,
+    # in M with rs = 2 M); unchanged wherever 3 r_obs was already larger.
     rescape = 3.0 * r0
+    if "rcp" in m:
+        re_m = 2.0 * float(m["rcp"])
+        mult = max(float(m.get("kerrEscapeMult", 3.0)), 1.0)
+        configured = min(mult * re_m, re_m + max(4.0, 0.5 * re_m))
+        rescape = max(rescape, configured, r0 + max(4.0, 0.125 * r0))
     names = {1: "disk", 2: "horizon", 3: "escape"}
     conf, dr, dg, dmu, worst = {}, [], [], [], []
     for gy in range(args.stride // 2, H, args.stride):
