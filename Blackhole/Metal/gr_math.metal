@@ -10,6 +10,15 @@ constant uint FC_COVARIANT_GRMHD_RT [[function_constant(6)]];
 // 0 = production trace route; 1 = experimental Binet skip-ahead for the
 // Schwarzschild thin surface (host env BH_TRACE_ROUTE=binet).
 constant uint FC_TRACE_ROUTE [[function_constant(7)]];
+// Kerr chart specialization, chosen by the host from the metric, the spin
+// and --kerr-chart: 0 = decided per ray from Params (the default, and the
+// value when the constant is not set), 1 = Boyer-Lindquist with spin != 0,
+// 2 = Kerr-Schild with spin != 0.  A non-zero value lets the compiler drop
+// the chart the render cannot reach; trace_single_ray fails closed when
+// Params disagree with it.
+constant uint FC_KERR_CHART_SET [[function_constant(8)]];
+constant uint FC_KERR_CHART =
+    is_function_constant_defined(FC_KERR_CHART_SET) ? FC_KERR_CHART_SET : 0u;
 
 // Hot-path helper: keep algebraically equivalent x^(3/2) while avoiding generic pow().
 static inline float pow_1p5(float x) {
@@ -435,6 +444,7 @@ static inline float3 conv(float r, float theta, float phi) {
 // canonical state while non-zero-spin Kerr carries the full Boyer-Lindquist
 // canonical q_r/q_theta state plus the conserved covariant q_t/q_phi pair.
 static inline bool metric_uses_schwarzschild_chart(constant Params& P) {
+    if (FC_KERR_CHART != 0u) return false;
     return FC_METRIC == 0 || (FC_METRIC != 0 && P.spin == 0.0f);
 }
 

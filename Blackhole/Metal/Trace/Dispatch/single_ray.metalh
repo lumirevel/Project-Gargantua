@@ -41,6 +41,13 @@ static __attribute__((noinline)) bool trace_single_ray(constant Params& P,
         return false;
     }
     info.direct_world = float4(-normalize(dir), 0.0);
+    // FC_KERR_CHART promises a Kerr render with spin != 0 in one chart.
+    if (FC_KERR_CHART != 0u &&
+        (FC_METRIC == 0 || P.spin == 0.0f ||
+         P.kerrChartMode != FC_KERR_CHART - 1u)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
 
     // Kerr with exactly a=0 is Schwarzschild.  Use the regular spherical ray
     // chart for this exact limit instead of forcing Boyer-Lindquist evolution

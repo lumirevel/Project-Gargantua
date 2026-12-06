@@ -19,6 +19,7 @@ struct RenderRuntime {
     let metalFunctionConstantGRMHDWeightMode: UInt32
     let metalFunctionConstantVisibleEmissionMode: UInt32
     let metalFunctionConstantCovariantGRMHDRT: UInt32
+    let metalFunctionConstantKerrChart: UInt32
     let mriPreviewEyeCompose: Bool
     let collisionTraceKernelName: String
     let liteTraceKernelName: String
@@ -257,6 +258,23 @@ enum RenderSetup {
         UInt32(config.grmhdCovariantTransferEnabled ? 1 : 0)
     }
 
+    /// FC_KERR_CHART: 1 = Boyer-Lindquist, 2 = Kerr-Schild, for a Kerr render
+    /// with spin != 0 on the classic or bundle trace kernels; 0 (chart decided
+    /// per ray from Params) otherwise.  The kernel fails closed if Params
+    /// disagree.  BH_KERR_CHART_FC=runtime keeps the per-ray choice.
+    static let kerrChartRuntimeOverride =
+        ProcessInfo.processInfo.environment["BH_KERR_CHART_FC"] == "runtime"
+
+    private static func kerrChartSpecialization(_ config: ResolvedRenderConfig) -> UInt32 {
+        guard !kerrChartRuntimeOverride,
+              !config.ksPrimaryCandidateEnabled,
+              metricSpecialization(config) != 0,
+              Float(config.spinArg) != 0 else {
+            return 0
+        }
+        return config.kerrChartMode == 1 ? 2 : 1
+    }
+
     private static func traceDebugOffSpecialization(
         _ config: ResolvedRenderConfig
     ) -> UInt32 {
@@ -433,6 +451,7 @@ enum RenderSetup {
             config.visibleEmissionModelID == runtime.metalFunctionConstantVisibleEmissionMode &&
             covariantGRMHDRTSpecialization(config) ==
                 runtime.metalFunctionConstantCovariantGRMHDRT &&
+            kerrChartSpecialization(config) == runtime.metalFunctionConstantKerrChart &&
             config.rayBundleActive == runtime.rayBundleActive &&
             mriPreviewEyeComposeContract(config) == runtime.mriPreviewEyeCompose &&
             config.diskVolumeFormatArg == runtime.diskVolumeFormat &&
@@ -807,6 +826,7 @@ enum RenderSetup {
         let grmhdWeightModeFC = config.grmhdSmoothWeightModeID
         let visibleEmissionModeFC = config.visibleEmissionModelID
         let covariantGRMHDRTFC = covariantGRMHDRTSpecialization(config)
+        let kerrChartFC = kerrChartSpecialization(config)
         let pipelines = try MetalPipelines.makeRenderPipelines(
             device: device,
             library: library,
@@ -820,6 +840,7 @@ enum RenderSetup {
             grmhdWeightMode: grmhdWeightModeFC,
             visibleEmissionMode: visibleEmissionModeFC,
             covariantGRMHDRT: covariantGRMHDRTFC,
+            kerrChart: kerrChartFC,
             scientificLinearCompose: scientificLinearCompose,
             mriPreviewEyeCompose: mriPreviewEyeCompose,
             normalizedCollisionDiagnosticCompose:
@@ -850,6 +871,7 @@ enum RenderSetup {
             metalFunctionConstantGRMHDWeightMode: grmhdWeightModeFC,
             metalFunctionConstantVisibleEmissionMode: visibleEmissionModeFC,
             metalFunctionConstantCovariantGRMHDRT: covariantGRMHDRTFC,
+            metalFunctionConstantKerrChart: kerrChartFC,
             mriPreviewEyeCompose: mriPreviewEyeCompose,
             collisionTraceKernelName: traceKernelName,
             liteTraceKernelName: liteTraceKernelName,

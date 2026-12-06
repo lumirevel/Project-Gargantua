@@ -81,7 +81,8 @@ enum MetalPipelines {
         traceDebugOff: UInt32,
         grmhdWeightMode: UInt32,
         visibleEmissionMode: UInt32,
-        covariantGRMHDRT: UInt32
+        covariantGRMHDRT: UInt32,
+        kerrChart: UInt32
     ) -> MTLFunctionConstantValues {
         let fc = MTLFunctionConstantValues()
         var m = metric
@@ -100,6 +101,8 @@ enum MetalPipelines {
         fc.setConstantValue(&c, type: .uint, index: 6)
         var r = traceRoute
         fc.setConstantValue(&r, type: .uint, index: 7)
+        var k = kerrChart
+        fc.setConstantValue(&k, type: .uint, index: 8)
         return fc
     }
 
@@ -133,6 +136,7 @@ enum MetalPipelines {
         grmhdWeightMode: UInt32,
         visibleEmissionMode: UInt32,
         covariantGRMHDRT: UInt32,
+        kerrChart: UInt32 = 0,
         scientificLinearCompose: Bool = false,
         mriPreviewEyeCompose: Bool = false,
         normalizedCollisionDiagnosticCompose: Bool = false,
@@ -150,6 +154,7 @@ enum MetalPipelines {
         let constantsKey = "m\(metric)p\(physicsMode)v\(visibleMode)d\(traceDebugOff)"
             + "w\(grmhdWeightMode)e\(visibleEmissionMode)c\(covariantGRMHDRT)"
             + (traceRoute != 0 ? "r\(traceRoute)" : "")
+            + (kerrChart != 0 ? "k\(kerrChart)" : "")
         let ksPrimaryCandidate =
             traceKernelName.hasPrefix("renderBHKSCartesianPrimaryCandidate")
         let traceLiteName: String
@@ -248,7 +253,8 @@ enum MetalPipelines {
                 traceDebugOff: traceDebugOff,
                 grmhdWeightMode: grmhdWeightMode,
                 visibleEmissionMode: visibleEmissionMode,
-                covariantGRMHDRT: covariantGRMHDRT
+                covariantGRMHDRT: covariantGRMHDRT,
+                kerrChart: kerrChart
             )
             let function = try library.makeFunction(
                 name: name,

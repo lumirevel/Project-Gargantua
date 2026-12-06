@@ -469,7 +469,7 @@ static inline bool trace_kerr_surface_ray(constant Params& P,
                                           texture2d<float, access::sample> diskAtlasTex,
                                           thread CollisionInfo& info)
 {
-    if (P.kerrChartMode == 1u) {
+    if (FC_KERR_CHART == 2u || (FC_KERR_CHART == 0u && P.kerrChartMode == 1u)) {
         // The Kerr-Schild chart currently owns only the razor-thin surface
         // source.  Any other source must fail closed instead of silently
         // falling back to Boyer-Lindquist.

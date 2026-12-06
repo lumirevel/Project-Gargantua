@@ -52,6 +52,7 @@ struct RenderMeta: Codable {
     var metalFunctionConstantGRMHDWeightMode: UInt32
     var metalFunctionConstantVisibleEmissionMode: UInt32
     var metalFunctionConstantCovariantGRMHDRT: UInt32
+    var metalFunctionConstantKerrChart: UInt32
     var metalCollisionTraceKernelName: String
     var metalLiteTraceKernelName: String
     var metalLinearTraceKernelName: String
@@ -1418,6 +1419,7 @@ enum RenderOutputs {
             metalFunctionConstantGRMHDWeightMode: runtime.metalFunctionConstantGRMHDWeightMode,
             metalFunctionConstantVisibleEmissionMode: runtime.metalFunctionConstantVisibleEmissionMode,
             metalFunctionConstantCovariantGRMHDRT: runtime.metalFunctionConstantCovariantGRMHDRT,
+            metalFunctionConstantKerrChart: runtime.metalFunctionConstantKerrChart,
             metalCollisionTraceKernelName: runtime.collisionTraceKernelName,
             metalLiteTraceKernelName: runtime.liteTraceKernelName,
             metalLinearTraceKernelName: runtime.linearTraceKernelName,
