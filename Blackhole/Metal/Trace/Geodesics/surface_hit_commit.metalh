@@ -768,30 +768,3 @@ static inline bool trace_commit_kerr_surface_hit_impl(constant Params& P,
                                                  diskAtlasTex, allowAtlasOverrides,
                                                  allowPlunge, info);
 }
-
-static inline bool trace_commit_kerr_surface_hit(constant Params& P,
-                                                 float3 world0,
-                                                 float3 worldPos,
-                                                 float3 dir,
-                                                 thread const KerrState& prevState,
-                                                 thread const KerrState& state,
-                                                 float hUsed,
-                                                 float a,
-                                                 KerrRayConstants rayConstants,
-                                                 float massLen,
-                                                 float diskInner,
-                                                 float diskInnerM,
-                                                 float diskEmitMin,
-                                                 texture2d<float, access::sample> diskAtlasTex,
-                                                 thread bool& surfaceRootUnresolved,
-                                                 thread CollisionInfo& info)
-{
-    if (FC_PHYSICS_MODE == 1u) {
-        return trace_commit_kerr_surface_hit_thick(P, world0, worldPos, dir, prevState, state, hUsed, a, rayConstants,
-                                                   massLen, diskInner, diskInnerM, diskEmitMin, diskAtlasTex,
-                                                   surfaceRootUnresolved, info);
-    }
-    return trace_commit_kerr_surface_hit_legacy_thin(P, world0, worldPos, dir, prevState, state, hUsed, a, rayConstants,
-                                                     massLen, diskInner, diskInnerM, diskEmitMin, diskAtlasTex,
-                                                     surfaceRootUnresolved, info);
-}

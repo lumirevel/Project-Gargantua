@@ -204,10 +204,6 @@ static inline float disk_mri_heating_factor_amp(float dxy, float phi, float z,
     return disk_mri_heating_factor_amp_h(dxy, phi, z, amp, flowTimeOffset, P.he, P);
 }
 
-static inline float disk_mri_heating_factor(float dxy, float phi, float z, constant Params& P) {
-    return disk_mri_heating_factor_amp(dxy, phi, z, clamp(P.diskTurbulence, 0.0, 1.0), 0.0, P);
-}
-
 // --- End physical atmosphere helpers -------------------------------------------
 
 // Two-float arithmetic used only by the cancellation-conditioned NT inner
@@ -974,27 +970,6 @@ static inline bool inside_disk_volume(float3 pos, constant Params& P) {
         halfH = max(halfH, volHalfH);
     }
     return (dxy > rMin && dxy < rMax && abs(pos.z) < halfH);
-}
-
-// Signed disk-surface function: negative (< 0) when inside the disk volume,
-// positive (> 0) when outside. Crosses zero at the disk surface boundary |z| = halfH.
-// Mirrors the halfH resolution in inside_disk_volume.
-// Used by downstream callers (e.g. photosphere refinement) and by segment_enter_disk.
-static inline float disk_signed_surface_fn(float3 pos, constant Params& P) {
-    float dxy = length(float2(pos.x, pos.y));
-    float halfH = disk_half_thickness_m(dxy, P);
-    if (P.diskVolumeMode != 0u) {
-        bool useVol = (FC_PHYSICS_MODE == 3u || FC_PHYSICS_MODE == 2u);
-        if (!useVol && FC_PHYSICS_MODE == 1u) {
-            float tauCtrl = max(P.diskCloudOpticalDepth, 0.0) * max(P.diskVolumeTauScale, 0.0);
-            useVol = (tauCtrl > 1e-8);
-        }
-        if (useVol) {
-            float volHalfH = max(P.diskVolumeZNormMax * max(P.rs, 1e-6), 1e-6);
-            halfH = max(halfH, volHalfH);
-        }
-    }
-    return abs(pos.z) - halfH;
 }
 
 static inline bool segment_enter_disk(float3 p0,
