@@ -505,3 +505,34 @@ result.
   not a physical tolerance.
 - The floor was measured on one camera (v3 T3); other ring geometries may
   sit higher.
+
+## Result v4 (2026-12-06): FAILED (K-G4u on V2); every other gate passes
+
+Products: old dd_bd, new dd_v22b.  Runs and scores in
+/private/tmp/bh_ks/val22v4 (`val.sh`, `sample.py`, `nbr.py`, `score.py` ->
+`score.json`, `score4.py` -> `score4.json`, `r0.sh`).  K-G5 was timed on an
+idle machine after the reference runs; the old R0 run hit the GPU watchdog
+three times (`R0_old_hang1.log` in `val.sh`, `R0_old_hang2.log`), the next
+two runs completed (28.4 s, 28.5 s; the second is scored).  No new-product
+run hung or failed closed.
+
+| Gate | Result | Notes |
+| --- | --- | --- |
+| K-G0a/b/c | PASS | KS volume (128-pixel tiles), BL, Schwarzschild byte-identical |
+| K-G1 | PASS (N1 - N8) | non-ring max dr p99 5.9e-6 (N2); ring N7 dr p99 3.6e-5, N6 3.7e-6 (both under 1e-4 as well); max dg 1.8e-4 (N8) |
+| K-G1u | PASS | 0 - 11 unconverged rays per 10,000 |
+| K-G2 | PASS (N1 - N8) | e.g. N7 dr p99 3.6e-5 vs 4.7e-4; dmu / dg p99 up to 2x old on N4 / N8, under the 1e-5 floor |
+| K-G3 | PASS | every new run exit 0 |
+| K-G4 V1 | PASS | dr p99 1.1e-5 (old 1.8e-4), dg max 5.7e-5 (old 8.0e-4), 4 unconverged |
+| K-G4 V2 | FAIL (K-G4u) | 26 unconverged of 1,500 = 1.73 % > 1 %; K-G4a / b / c pass: dr p99 9.2e-5 (old 8.7e-4), dg max 1.8e-5, class 100 %, 1 route mismatch with the new route right |
+| K-G4 V3 (ring) | PASS | dr p99 6.3e-5 (old 1.4e-3), 14 unconverged (0.9 %), 18 route mismatches: new route right on 18, old on 0 |
+| K-G5 | PASS | 3.7 s vs 28.5 s (0.13 x) |
+
+Reported, not gated: route-vs-route luminance p99 V1 5.9e-3, V2 8.0e-4,
+V3 0.23; flux ratio within 1.6e-4 of 1 on all three.
+
+Diagnosis (after the result): all 26 V2 unconverged rays are in the D
+stratum (pixels where the routes differ by more than 2e-3 in luminance,
+which concentrates near-critical rays); the uniform stratum has none.
+
+Status: not validated, not merged.
