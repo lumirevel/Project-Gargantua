@@ -583,3 +583,35 @@ W1 = Q1, W2 = Q5, W3 = Q6 (ring).
 
 As v4 on the scenes above, with changes 1 and 2.  A failure is reported as
 a failure; thresholds are not changed after a result.
+
+## Result v5 (2026-12-06): PASS
+
+Products: old dd_bd (37a20db code), new dd_v22b (a80ad82 code).  Runs and
+scores in /private/tmp/bh_ks/val22v5 (`all.sh` -> `val.sh` + `post.sh`;
+`rerun.sh`, `rerun2.sh`, `w1.sh`, `r0.sh` for the reruns; `score.py` ->
+`score.json`, `score4.py` -> `score4.json`).
+
+GPU watchdog hangs: the machine was shared with Chrome Remote Desktop
+(about 190 % CPU, screen encoding) and Photos media analysis
+(`mediaanalysisd`, video decoding).  Hung runs were rerun with unchanged
+flags until they completed; every failed attempt's log is kept
+(`*_fail*.log`, `*_prev_*.log`).  Hung attempts: new product KS volume 2;
+old product KS volume 5, W1 20, W2 5, R0 2.  No run failed closed.  The first `all.sh` start ran nothing (the run script lacked its
+execute bit) and was restarted; `score4.py` was then changed to fail a
+missing camera instead of skipping it.
+
+| Gate | Result | Notes |
+| --- | --- | --- |
+| K-G0a/b/c | PASS | KS volume (128-pixel tiles), BL, Schwarzschild byte-identical |
+| K-G1 | PASS (Q1 - Q8) | non-ring max dr p99 4.0e-6 (Q3); ring Q6 3.7e-6, Q7 1.5e-5 (both also under 1e-4); max dg 1.6e-4 (Q8) |
+| K-G1u | PASS | 0 - 18 unconverged rays per 10,000 |
+| K-G2 | PASS (Q1 - Q8) | e.g. Q7 dr p99 1.5e-5 vs 2.7e-4; dmu / dg p99 up to 2x old on Q4 / Q8, under the 1e-5 floor |
+| K-G3 | PASS | every completed new run exits 0; the two hung new volume attempts were watchdog cancels, rerun |
+| K-G4 W1 | PASS | dr p99 1.2e-5 (old 1.6e-4), dg max 4.3e-5 (old 3.1e-4); U unconverged 0, D 78; 1 route mismatch, new right |
+| K-G4 W2 | PASS | dr p99 5.7e-5 (old 3.3e-4), dg max 4.6e-6; U 0, D 103; 1 mismatch, new right |
+| K-G4 W3 (ring) | PASS | dr p99 1.5e-5 (old 1.6e-4), dg max 9.4e-5 (old 1.2e-3); U 6, D 47; 1 mismatch (reference unconverged), new right |
+| K-G5 | PASS | 5.1 s vs 31.9 s (0.16 x), on the shared machine |
+
+Status: validated under contract v5.  Across v1 - v5 the route was never
+less accurate than the old one beyond the non-inferiority bound; the v1 -
+v4 failures were validator and gate-design limits, recorded in each result.
