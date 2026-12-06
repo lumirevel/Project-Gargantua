@@ -406,3 +406,31 @@ is within the non-inferiority bound of the old one (more accurate on most;
 |d mu| p99 up to 2x higher on L4 / L8, under 1e-5) and 7x faster; what fails
 is the absolute 1e-4 gate on a photon-ring zoom and a pre-existing
 step-limit ray.
+
+## Diagnosis after Result v3 (2026-12-06; exploration, not scored)
+
+Where the T3 error comes from (scripts and data in
+/private/tmp/bh_ks/val22v3/diag):
+
+- Launch-direction floor (`floor.py`): the 990 converged T3 uniform-stratum
+  pixels traced by the 1e-13 reference with the launch direction perturbed
+  by 6e-8 (one binary32 ulp) and 2e-7: rel dr p99 7.5e-6 and 2.5e-5, max
+  1.5e-5 and 4.2e-5, no class change.  The render's rel dr p99 is 1.4e-4;
+  none of the 19 pixels above 1e-4 is within 3x of its own launch floor.
+- Integrator variants (`proto/`, scratch worktree at a80ad82, constants
+  edited, T3 camera re-rendered, 313 pixels: the 19 plus 294 uniform):
+
+  | variant | rel dr p99 | max |
+  | --- | --- | --- |
+  | a80ad82 (fraction 0.1, rtol 1e-6) | 1.7e-4 | 2.0e-4 |
+  | step fraction 0.05 | 2.9e-4 | 3.5e-4 |
+  | step fraction 0.2 | 1.9e-4 | 3.3e-4 |
+  | step fraction 0.4 | 2.0e-4 | 2.8e-4 |
+  | rtol 1e-7 | 1.8e-4 | 3.4e-4 |
+
+  Halving the step makes the error larger and a ten times tighter
+  tolerance does not lower it: on these photon-ring rays the error is
+  binary32 round-off accumulated along the path, not truncation, and no
+  step or tolerance setting of this route reaches 1e-4 there.  Lowering it
+  needs more state precision (e.g. compensated summation of the state
+  update), which is a separate change.
