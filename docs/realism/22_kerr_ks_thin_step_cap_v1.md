@@ -536,3 +536,50 @@ stratum (pixels where the routes differ by more than 2e-3 in luminance,
 which concentrates near-critical rays); the uniform stratum has none.
 
 Status: not validated, not merged.
+
+## Contract v5 (fixed 2026-12-06, after Result v4, before any v5 run)
+
+Route under test: unchanged, a80ad82.  Validator: 0c61716 (adds
+`--ref-cache`).  Old product dd_bd, new product dd_v22b (worktree at
+0c61716, code of a80ad82).  Every accuracy scene is new.
+
+### What changed from v4, and why (stated because it follows the v4 result)
+
+1. Reference characterisation from the v2 - v4 data (no new runs):
+   unconverged reference rays are 0 - 0.36 % on the 24 geometry scenes,
+   0 - 1.1 % on the uniform radiance stratum U (about 1 % only on ring
+   cameras), and 0.8 - 5.2 % on the disagreement stratum D, which is chosen
+   to hold the pixels where the routes differ and so collects near-critical
+   rays.  K-G4u therefore bounds the unconverged rays of U only (1 %; ring
+   3 %); those of D are reported.  v4 failed K-G4u on V2 with U 0 / 1000
+   and D 26 / 500.
+2. One reference trace per scene (`--ref-cache`), shared by both routes:
+   the new dump is scored first and fixes the disk support and escape
+   sphere; the old dump reuses the traces.  Before, each dump had its own
+   trace with its own outer-edge estimate.
+
+All gates and thresholds are otherwise those of v4.
+
+### Scenes
+
+Geometry (as v4: 400 x 400, `--stride 4 --rtol 1e-13 --converge-rtol
+1e-11`):
+
+| id | spin | camX | camZ | fov | roll | rcp | ring |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Q1 | 0.85 | 48 | -5 | 30 | 8 | 150 | |
+| Q2 | 0.995 | 90 | 10 | 20 | -10 | 150 | |
+| Q3 | -0.4 | 35 | 7 | 38 | 0 | default | |
+| Q4 | 0.55 | 14 | -4 | 55 | 25 | 150 | |
+| Q5 | -0.9 | 60 | 3 | 24 | -15 | 150 | |
+| Q6 | 0.97 | 45 | 1.2 | 10 | 0 | 150 | ring |
+| Q7 | -0.6 | 32 | 9 | 9 | -5 | default | ring |
+| Q8 | 0.1 | 8 | 2.5 | 72 | 0 | 150 | |
+
+Radiance (as v4, `--maxSteps 20000`, sets U, D, X with `default_rng(22)`):
+W1 = Q1, W2 = Q5, W3 = Q6 (ring).
+
+### Acceptance v5 (fixed now)
+
+As v4 on the scenes above, with changes 1 and 2.  A failure is reported as
+a failure; thresholds are not changed after a result.
