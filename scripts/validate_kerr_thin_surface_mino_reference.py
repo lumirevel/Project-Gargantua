@@ -52,17 +52,17 @@ A = [[], [1/5], [3/40, 9/40], [44/45, -56/15, 32/9],
 B5 = [35/384, 0, 500/1113, 125/192, -2187/6784, 11/84, 0]
 B4 = [5179/57600, 0, 7571/16695, 393/640, -92097/339200, 187/2100, 1/40]
 
-def dp_step(f, y, h):
+def dp_step(f, y, h, tol=1e-11):
     k = []
     for i in range(7):
         yi = [y[j] + h*sum(A[i][m]*k[m][j] for m in range(i)) for j in range(4)]
         k.append(f(yi))
     y5 = [y[j] + h*sum(B5[m]*k[m][j] for m in range(7)) for j in range(4)]
     y4 = [y[j] + h*sum(B4[m]*k[m][j] for m in range(7)) for j in range(4)]
-    err = max(abs(y5[j] - y4[j]) / (1e-11 + 1e-11*max(abs(y[j]), abs(y5[j]))) for j in range(4))
+    err = max(abs(y5[j] - y4[j]) / (tol + tol*max(abs(y[j]), abs(y5[j]))) for j in range(4))
     return y5, err
 
-def trace(qcov, r0, th0, a, rin, rout, rescape):
+def trace(qcov, r0, th0, a, rin, rout, rescape, tol=1e-11):
     qt, qr, qth, qph = qcov
     E, L = -qt, qph
     u0 = math.cos(th0); s0 = math.sin(th0)
@@ -83,7 +83,7 @@ def trace(qcov, r0, th0, a, rin, rout, rescape):
     rplus = 1 + math.sqrt(1 - a*a)
     h = 1e-4 / max(abs(vr0), 1.0)
     for _ in range(400000):
-        y1, err = dp_step(f, y, h)
+        y1, err = dp_step(f, y, h, tol)
         if not (err <= 1.0):
             h *= max(0.1, 0.9 * err ** -0.25) if err == err else 0.1
             continue
@@ -136,6 +136,18 @@ def main():
                     help="defaults to <collisions>.json")
     ap.add_argument("--stride", type=int, default=4)
     ap.add_argument("--out-json", default=None)
+    ap.add_argument("--rtol", type=float, default=1e-11,
+                    help="DP5 tolerance of the scored reference trace")
+    ap.add_argument("--converge-rtol", type=float, default=None,
+                    help="also trace each ray at this (looser) DP5 tolerance; rays whose "
+                         "class differs, or whose disk radius differs by more than "
+                         "--converge-rel, between the two traces are reported as "
+                         "reference-unconverged and left out of the statistics and gates")
+    ap.add_argument("--converge-rel", type=float, default=1e-4)
+    ap.add_argument("--pixels", default=None,
+                    help="JSON file with a list of [x, y] pixels to trace instead of the "
+                         "stride grid (class-mismatch arbitration); each traced pixel is "
+                         "listed in the report")
     args = ap.parse_args()
     m = json.load(open(args.metadata or args.collisions + ".json"))
     W, H = int(m["width"]), int(m["height"])
@@ -164,27 +176,41 @@ def main():
         rescape = max(rescape, configured, r0 + max(4.0, 0.125 * r0))
     names = {1: "disk", 2: "horizon", 3: "escape"}
     conf, dr, dg, dmu, worst = {}, [], [], [], []
-    for gy in range(args.stride // 2, H, args.stride):
-        for gx in range(args.stride // 2, W, args.stride):
-            rec = recs[gy * W + gx]
-            x = gx + 0.5 - W / 2; y = gy + 0.5 - H / 2
-            nn = math.sqrt(x * x + y * y + d * d)
-            n = (x / nn, y / nn, -d / nn)
-            q = [-uo[i] + n[0] * er[i] + n[1] * eu[i] + n[2] * eb[i] for i in range(4)]
-            qc = lower(q, r0, th0, a)
-            s_obs = sum(qc[i] * uo[i] for i in range(4))
-            qc = [c / s_obs for c in qc]          # q.u_obs = 1 in binary64
-            kind, rr, E, L, Q = trace(qc, r0, th0, a, rin, rout, rescape)
-            got = names.get(rec[3], "status%d" % rec[3])
-            key = kind + "/" + got
-            conf[key] = conf.get(key, 0) + 1
-            if kind == "disk" and got == "disk":
-                g, mu = emitter(rr, a, qc[0], qc[3], Q)
-                rks = rec[13] * 2.0
-                dr.append(abs(rks - rr) / rr); dg.append(abs(rec[4] - g) / g)
-                dmu.append(abs((-rec[11] - 1.0) - mu))
-                worst.append({"px": [gx, gy], "relG": dg[-1], "rRef": rr, "rRender": rks,
-                              "gRef": g, "gRender": rec[4]})
+    unconv, listed = [], []
+    if args.pixels:
+        coords = [(int(p[0]), int(p[1])) for p in json.load(open(args.pixels))]
+    else:
+        coords = [(gx, gy) for gy in range(args.stride // 2, H, args.stride)
+                  for gx in range(args.stride // 2, W, args.stride)]
+    for gx, gy in coords:
+        rec = recs[gy * W + gx]
+        x = gx + 0.5 - W / 2; y = gy + 0.5 - H / 2
+        nn = math.sqrt(x * x + y * y + d * d)
+        n = (x / nn, y / nn, -d / nn)
+        q = [-uo[i] + n[0] * er[i] + n[1] * eu[i] + n[2] * eb[i] for i in range(4)]
+        qc = lower(q, r0, th0, a)
+        s_obs = sum(qc[i] * uo[i] for i in range(4))
+        qc = [c / s_obs for c in qc]          # q.u_obs = 1 in binary64
+        kind, rr, E, L, Q = trace(qc, r0, th0, a, rin, rout, rescape, args.rtol)
+        got = names.get(rec[3], "status%d" % rec[3])
+        if args.pixels:
+            listed.append({"px": [gx, gy], "ref": kind, "refR": rr,
+                           "render": got, "renderR": rec[13] * 2.0})
+        if args.converge_rtol:
+            kind2, rr2, *_ = trace(qc, r0, th0, a, rin, rout, rescape, args.converge_rtol)
+            if kind2 != kind or (kind == "disk" and abs(rr2 - rr) > args.converge_rel * rr):
+                unconv.append({"px": [gx, gy], "ref": kind, "refR": rr, "check": kind2,
+                               "checkR": rr2, "render": got, "renderR": rec[13] * 2.0})
+                continue
+        key = kind + "/" + got
+        conf[key] = conf.get(key, 0) + 1
+        if kind == "disk" and got == "disk":
+            g, mu = emitter(rr, a, qc[0], qc[3], Q)
+            rks = rec[13] * 2.0
+            dr.append(abs(rks - rr) / rr); dg.append(abs(rec[4] - g) / g)
+            dmu.append(abs((-rec[11] - 1.0) - mu))
+            worst.append({"px": [gx, gy], "relG": dg[-1], "rRef": rr, "rRender": rks,
+                          "gRef": g, "gRender": rec[4]})
     total = sum(conf.values())
     agree = sum(v for k, v in conf.items() if k.split("/")[0] == k.split("/")[1])
     stats = {"relRadius": quantiles(dr), "relG": quantiles(dg), "absMu": quantiles(dmu)}
@@ -203,6 +229,9 @@ def main():
         "terminalClassAgreement": agree / total if total else 0.0,
         "confusion": conf, "statistics": stats, "gates": GATES, "checks": checks,
         "worstG": sorted(worst, key=lambda w: -w["relG"])[:5],
+        "rtol": args.rtol, "convergeRtol": args.converge_rtol,
+        "convergeRel": args.converge_rel, "unconvergedRays": len(unconv),
+        "unconverged": unconv, "pixels": listed,
         "passed": all(checks.values()),
     }
     text = json.dumps(report, indent=2)
