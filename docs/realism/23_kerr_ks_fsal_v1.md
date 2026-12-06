@@ -131,3 +131,37 @@ result.
   not a physics change, but PreviewRelease identity is not tested here.
 - The larger trial struct (k1, k7) raises register use.  On another GPU
   generation that could cost more than the saved RHS calls.
+
+## Result v1 (2026-12-06): PASS
+
+Products: A = dd_v22b (845e7cd Metal), B = dd_fsal (2b2f578).  The B
+product was checked to load at 2868ee2 (doc-only commit) before the run.
+Runs and scores are in /private/tmp/bh_ks/val23 (`val.sh` -> `val.out`,
+`score.py` -> `score.json`).  The machine was shared with Photos media
+analysis, as in the prototype.  No run hung (0 retries on either product).
+
+- **F-G1, PASS.**  Byte-identical on all 9 files: Z1 - Z4 collision dumps,
+  Z1 - Z4 rep-1 HDR raws, and the volume rep-1 HDR raw.
+- **F-G2, PASS.**  Geometric mean r = 0.974 (bound 0.985).  Per scene
+  (thin gpu_ms):
+
+| scene | A median | B median | r | note |
+| --- | --- | --- | --- | --- |
+| Z1 | 3708 | 3494 | 0.942 | |
+| Z2 | 11112 | 10720 | 0.965 | |
+| Z3 | 6119 | 6229 | 1.018 | B spread 5277 - 6603 ms, A 5743 - 6558 ms |
+| Z4 | 6502 | 6315 | 0.971 | |
+
+  Z3 passes the no-regression bound (1.02) by 0.2 %.  Its runs were much
+  noisier than the other scenes (B pairs alternated near 5.3 s and
+  6.2 - 6.6 s).  No gain is claimed on Z3.
+
+- **F-G3, PASS.**  Volume trace elapsed: A 86 / 85 / 86 s, B 82 / 77 /
+  79 s.  The ratio of medians is 0.919.
+- **F-G4, PASS.**  No run failed closed.  Hang attempts: A 0, B 0.
+
+What this means: FSAL is exact (bit-identical) and makes the KS thin route
+about 3 % faster and the KS volume march about 8 % faster on this machine.
+The gain is far below the one-third cut in RHS calls.  Where the KS march
+spends its time is the next question (profile before the volume-route
+work).
