@@ -363,3 +363,46 @@ result.
   by both routes and not changed by a80ad82.
 - Rays nearest the photon orbit remain outside the gates (bounded by K-G1u,
   K-G4u, K-G4c).
+
+## Result v3 (2026-12-06): FAILED (K-G4 on T2 and T3; K-G3 on T2)
+
+Products: old dd_bd, new dd_v22b (as v2).  Runs and scores in
+/private/tmp/bh_ks/val22v3 (`val.sh`, `sample.py` -> `sample.json`,
+`score.py` -> `score.json`, `score4.py` -> `score4.json`).  The old T3 HDR
+render stopped on a GPU watchdog hang (`T3_old_hang1.log`) and was rerun.
+The first R0 timing pair ran while eight reference processes loaded the
+CPU (old 1:42, `R0_old_contended.log`); both products were timed again on
+an idle machine and those times are scored.
+
+| Gate | Result | Notes |
+| --- | --- | --- |
+| K-G0a/b/c | PASS | KS volume, BL, Schwarzschild byte-identical |
+| K-G1 | PASS (M1 - M8) | max dr p99 6.2e-5 (M7), max dg 3.5e-4 (M8); class agreement 100 % |
+| K-G1u | PASS | 0 - 33 unconverged rays per scene |
+| K-G2 | PASS (M1 - M8) | e.g. M7 dr p99 6.2e-5 vs 2.2e-3, dg max 8.9e-5 vs 1.5e-3 |
+| K-G3 | FAIL (T2) | the new T2 radiance run failed closed: 1 step-limit ray of 921,600 (`--maxSteps 10000`); the old run failed closed with 2.  M1 - M8 and T1 / T3 new runs exit 0 |
+| K-G4 T1 | PASS | dr p99 8.7e-6 (old 1.4e-4), dg max 4.1e-5 (old 7.0e-4), 6 unconverged of 1,500, no class mismatch |
+| K-G4 T2 | FAIL | not scorable (both products fail closed) |
+| K-G4 T3 | FAIL (4a, 4u, 4b) | new dr p99 1.57e-4 > 1e-4 (old 4.0e-3); unconverged 25 of 1,500 = 1.7 % > 1 %; class agreement new 99.93 % vs old 100 % (one shadow-edge pixel: reference escape, new disk at r 16 M, a horizon pixel beside it).  K-G4c passes: 28 route mismatches, 19 with a converged reference, all arbitrated; the new route equals the reference on 26 of 28, the old on 2 |
+| K-G5 | PASS | 3.8 s vs 27.3 s (0.14 x), idle machine |
+
+Reported, not gated (route vs route): T1 luminance p50 9.4e-5, p99 5.4e-3,
+flux 0.999976; T3 p50 1.6e-3, p99 0.62, flux 0.99981, flux-weighted
+relative difference 1.1 %.
+
+Diagnosis (after the result, not part of the gates):
+
+- T3 (a = -0.7, fov 10, ring zoom): new rel dr p50 / p99 / max 2.0e-6 /
+  1.4e-4 / 2.0e-4 on the uniform stratum and 2.2e-6 / 1.6e-4 / 2.8e-4 on the
+  disagreement stratum; old 4.1e-5 / 3.8e-3 / 5.3e-3 and 6.6e-5 / 4.1e-3 /
+  4.7e-3.  The new route misses the absolute gate on this camera by 1.6x;
+  the old route misses it by 40x.
+- At 400 x 400 the same camera (M7) passes K-G1 (dr p99 6.2e-5); the
+  1280 x 720 sample has more pixels near the critical curve.
+- T2: the step-limit failure is shared with the old route (pre-existing).
+
+Status: not validated, not merged.  On every scene of v1 - v3 the new route
+is within the non-inferiority bound of the old one (more accurate on most;
+|d mu| p99 up to 2x higher on L4 / L8, under 1e-5) and 7x faster; what fails
+is the absolute 1e-4 gate on a photon-ring zoom and a pre-existing
+step-limit ray.
