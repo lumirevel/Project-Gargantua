@@ -93,3 +93,38 @@ result.  A follow-up needs a new contract version fixed before its run.
 - The binary64 Mino reference is an independent formulation written for this
   repository, not an external code.
 - K-G4 is route-vs-route, not against an external radiance reference.
+
+## Result v1 (2026-12-06): FAILED (K-G1 on K2, K4, K6, K7; K-G4 on R3; K-G0b not scorable)
+
+Products: old dd_bd (37a20db code), new dd_v22 (26fdc6c; first build used
+for K1 - K8, a fresh rebuild for the rest, which reproduces K1
+byte-identically).  Runs and scores in /private/tmp/bh_ks/val22 (`val.sh`,
+`rerun_*.sh`, `bl*.sh`, `score22.py` -> `score22.json`).
+
+| Gate | Result | Notes |
+| --- | --- | --- |
+| K-G0a | PASS | KS volume raw byte-identical |
+| K-G0b | not scorable | `--kerr-chart bl` fails closed in both products on the K1 camera (rcp 150: 90,450 step-limit rays; default disk: 159,893) with identical failure telemetry; no frame to compare.  The first BL run of `val.sh` was invalid: its later `--kerr-chart bl` lost to the earlier `--kerr-chart ks` |
+| K-G0c | PASS | Schwarzschild raw byte-identical |
+| K-G1 | FAIL (K2, K4, K6, K7) | K1, K3, K5, K8 pass (K8 fails on the old route).  The old route fails the same gates on the same four scenes with equal or larger values |
+| K-G2 | PASS (K1 - K8) | class agreement equal on every scene; every p99 new <= max(2 x old, 1e-5); e.g. K2 dr 2.9e-6 vs 1.8e-5, K8 dg 1.1e-5 vs 2.4e-4 |
+| K-G3 | PASS | every new run exit 0, no fail-closed run |
+| K-G4 | FAIL (R3) | R0: 0 mismatches, p50 3.0e-5, p99 8.1e-4; R5: 0, 2.4e-5, 4.0e-4; R3 (a = -0.9): 4 class mismatches (not arbitrated), p99 9.6e-3 > 2e-3 |
+| K-G5 | PASS | profile scene trace 3.7 s vs 26.9 s (0.14 x) |
+
+Diagnosis (after the result, not part of the gates):
+
+- K2, K4: the validator's escape radius is `3 r_obs` (247 M, 51 M), inside
+  the rcp 150 disk (300 M); the reference escapes rays that the render
+  hits on the outer disk (K4: 5,671 render hits beyond 51 M).  A validator
+  limitation, identical for both routes.
+- K6 (camX 200), K7 (ring zoom): single rays with rel dg 5.5e-2 (r 11.2 M)
+  and 7.1e-2 (r 3.3 M), the same on the old route (5.5e-2, 6.6e-2); K6 rel
+  dr p99 1.2e-4 on both routes.  Which side is wrong is not established.
+- R3: the 2,300 pixels with rel > 1e-2 have median luminance 5e-3 against
+  2.2e6 for all disk pixels (about nine orders fainter); the four class
+  mismatches are not arbitrated.
+
+Status: not validated, not merged.  Next: a contract v2 fixed before its
+run (validator escape radius from the render rule; diagnosis of the K6 /
+K7 rays; R3 class mismatches arbitrated) on scenes not used in v1.
