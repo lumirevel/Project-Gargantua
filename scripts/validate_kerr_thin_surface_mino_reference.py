@@ -23,7 +23,7 @@ refined by re-integrating the step at bisected sizes (no interpolation).
 Disk: Keplerian prograde-with-the-flow emitter, Omega = 1/(r^1.5 + a),
 g = 1/(u^t (q_t + Omega q_phi)), mu = sqrt(Q)/(r E_emit).
 """
-import json, math, struct, sys, random
+import json, os, math, struct, sys, random
 
 REC = struct.Struct("<IffI4f4f4f")
 
@@ -148,6 +148,11 @@ def main():
                     help="JSON file with a list of [x, y] pixels to trace instead of the "
                          "stride grid (class-mismatch arbitration); each traced pixel is "
                          "listed in the report")
+    ap.add_argument("--ref-cache", default=None,
+                    help="JSON file of reference traces: rays found there are not traced "
+                         "again, new ones are added.  The disk support and escape sphere "
+                         "are taken from the cache when it exists, so every dump scored "
+                         "with one cache is compared with the same reference")
     args = ap.parse_args()
     m = json.load(open(args.metadata or args.collisions + ".json"))
     W, H = int(m["width"]), int(m["height"])
@@ -174,6 +179,19 @@ def main():
         mult = max(float(m.get("kerrEscapeMult", 3.0)), 1.0)
         configured = min(mult * re_m, re_m + max(4.0, 0.5 * re_m))
         rescape = max(rescape, configured, r0 + max(4.0, 0.125 * r0))
+    cache = {}
+    if args.ref_cache and os.path.exists(args.ref_cache):
+        cache = json.load(open(args.ref_cache))
+        cm = cache["meta"]
+        if cm["rtol"] != args.rtol or cm["convergeRtol"] != args.converge_rtol or \
+                cm["width"] != W or cm["height"] != H:
+            sys.exit("ref-cache was written with other settings")
+        rin, rout, rescape = cm["rin"], cm["rout"], cm["rescape"]
+    else:
+        cache = {"meta": {"rtol": args.rtol, "convergeRtol": args.converge_rtol,
+                          "width": W, "height": H, "rin": rin, "rout": rout,
+                          "rescape": rescape}, "rays": {}}
+    rays = cache["rays"]
     names = {1: "disk", 2: "horizon", 3: "escape"}
     conf, dr, dg, dmu, worst = {}, [], [], [], []
     unconv, listed = [], []
@@ -191,13 +209,20 @@ def main():
         qc = lower(q, r0, th0, a)
         s_obs = sum(qc[i] * uo[i] for i in range(4))
         qc = [c / s_obs for c in qc]          # q.u_obs = 1 in binary64
-        kind, rr, E, L, Q = trace(qc, r0, th0, a, rin, rout, rescape, args.rtol)
+        ck = "%d,%d" % (gx, gy)
+        if ck in rays:
+            kind, rr, E, L, Q, kind2, rr2 = rays[ck]
+        else:
+            kind, rr, E, L, Q = trace(qc, r0, th0, a, rin, rout, rescape, args.rtol)
+            kind2, rr2 = None, None
+            if args.converge_rtol:
+                kind2, rr2, *_ = trace(qc, r0, th0, a, rin, rout, rescape, args.converge_rtol)
+            rays[ck] = [kind, rr, E, L, Q, kind2, rr2]
         got = names.get(rec[3], "status%d" % rec[3])
         if args.pixels:
             listed.append({"px": [gx, gy], "ref": kind, "refR": rr,
                            "render": got, "renderR": rec[13] * 2.0})
         if args.converge_rtol:
-            kind2, rr2, *_ = trace(qc, r0, th0, a, rin, rout, rescape, args.converge_rtol)
             if kind2 != kind or (kind == "disk" and abs(rr2 - rr) > args.converge_rel * rr):
                 unconv.append({"px": [gx, gy], "ref": kind, "refR": rr, "check": kind2,
                                "checkR": rr2, "render": got, "renderR": rec[13] * 2.0})
@@ -211,6 +236,8 @@ def main():
             dmu.append(abs((-rec[11] - 1.0) - mu))
             worst.append({"px": [gx, gy], "relG": dg[-1], "rRef": rr, "rRender": rks,
                           "gRef": g, "gRender": rec[4]})
+    if args.ref_cache:
+        json.dump(cache, open(args.ref_cache, "w"))
     total = sum(conf.values())
     agree = sum(v for k, v in conf.items() if k.split("/")[0] == k.split("/")[1])
     stats = {"relRadius": quantiles(dr), "relG": quantiles(dg), "absMu": quantiles(dmu)}
