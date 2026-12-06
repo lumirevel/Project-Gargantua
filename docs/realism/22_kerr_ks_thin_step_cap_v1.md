@@ -128,3 +128,100 @@ Diagnosis (after the result, not part of the gates):
 Status: not validated, not merged.  Next: a contract v2 fixed before its
 run (validator escape radius from the render rule; diagnosis of the K6 /
 K7 rays; R3 class mismatches arbitrated) on scenes not used in v1.
+
+## Contract v2 (fixed 2026-12-06, after Result v1, before any v2 run)
+
+Route under test: unchanged, a80ad82 (cap `max(8 h, far-field rule,
+0.1 r)` on the KS thin route).  Validator: e1c0437.  Old product: wip
+37a20db.  New product: a80ad82 code (worktree at e1c0437, no source
+difference), fresh isolated derived data.  Every scene below is new; none was rendered or
+scored before this contract.
+
+### What changed from v1, and why (stated because it follows the v1 result)
+
+1. Validator escape radius (commit before the run): the reference escape
+   sphere is the larger of `3 r_obs` and the renderer's own escape radius
+   (`trace_outer_escape_radius_for_observer_m`).  v1 K2 and K4 failed because
+   the reference escaped rays that the render hit on the outer disk.
+2. Tighter scored reference plus a convergence filter (`--rtol 1e-13
+   --converge-rtol 1e-11 --converge-rel 1e-4`).  The scored reference is
+   traced at DP5 tolerance 1e-13 instead of 1e-11, and each ray is traced
+   again at 1e-11.  A ray whose class differs, or whose disk radius differs
+   by more than 1e-4 relative (the K-G1 gate), between the two traces is
+   *reference-unconverged*: left out of K-G1 / K-G2 statistics, listed, and
+   bounded by K-G1u.  Reason (diagnosis on v1 data, after the v1 result): on
+   K6 px (190, 214) the 1e-11 reference gave r = 11.15 M, 1e-12 gave 6.80 M,
+   1e-13 gave 6.38 M, and the render 6.33 M; the v1 failure there was the
+   reference's, not the route's.  On ordinary rays 1e-11 and 1e-13 differ by
+   1e-6 to 6e-6 relative, well inside the 1e-4 filter.
+3. Class-mismatch arbitration is now mechanised (`--pixels`): for each K-G4
+   class-mismatch pixel, both products dump collisions at the same
+   resolution and camera, and the reference traces that pixel and its eight
+   neighbours (`--pixels`, same `--rtol 1e-13 --converge-rtol 1e-11`) on
+   the new product's 1280 x 720 collision dump.
+4. K-G0b uses a BL scene that renders (`--maxSteps 20000`); the v1 BL camera
+   fails closed in both products.
+
+The K-G4 radiance metrics and every threshold are unchanged from v1.
+
+### Geometry scenes (K-G1, K-G2, K-G3)
+
+Source `thin-disk-visible-reference`, KS chart, `--presentation-mode
+camera-rendered --background off`, 400 x 400 `--ssaa 1 --collisions-out`,
+validator `--stride 4 --rtol 1e-13 --converge-rtol 1e-11`:
+
+| id | spin | camX | camZ | fov | roll | rcp |
+| --- | --- | --- | --- | --- | --- | --- |
+| L1 | 0.7 | 45 | 8 | 35 | 5 | 150 |
+| L2 | 0.95 | 25 | -6 | 45 | -12 | default |
+| L3 | -0.6 | 80 | 15 | 20 | 0 | 150 |
+| L4 | 0.3 | 12 | 4 | 60 | 30 | 150 |
+| L5 | 0.998 | 100 | 3 | 15 | 0 | 150 |
+| L6 | 0.85 | 50 | 1 | 8 | 0 | 150 |
+| L7 | -0.95 | 35 | 25 | 12 | -20 | default |
+| L8 | 0.9 | 6 | 2 | 80 | 0 | 150 |
+
+L6 and L7 frame the photon ring; L3 and L7 are retrograde (the v1 K-G4
+failure was retrograde).
+
+### Acceptance v2 (fixed now)
+
+- K-G0 (scope), new product byte-identical to old:
+  (a) KS volume `mri-eddy-volume-v1`, 1280 x 720, L1 camera and spin, HDR raw;
+  (b) `--kerr-chart bl` thin, 200 x 200, a = 0.5, camX 20, camZ 5, fov 50,
+  `--maxSteps 20000`, collision dump (both products must exit 0);
+  (c) Schwarzschild `mri-eddy-thin-disk-v1`, 1280 x 720, L1 camera, HDR raw.
+- K-G1 (accuracy, per scene, new product, converged rays): the validator's
+  gates pass (class agreement >= 99.9 %; p99 rel dr, p99 rel dg, p99 |d mu|
+  <= 1e-4; max rel dg <= 1e-3).
+- K-G1u (filter bound, per scene): reference-unconverged rays <= 1 % of
+  the sampled rays (<= 100 of 10,000).  The filter depends only on the
+  pixel and camera, so it is the same set for old and new and cannot favour
+  either route.  Basis (v1 data, before this contract): the ring zooms K6
+  and K7 have 48 and 46 such rays (0.5 %), all on the photon ring, where the
+  render agrees with the 1e-13 trace more closely than the 1e-11 trace does.
+- K-G2 (non-inferiority, per scene, converged rays): new class agreement >=
+  old - 1e-4; for each of rel dr, rel dg, |d mu|: new p99 <= max(2 x old
+  p99, 1e-5).
+- K-G3 (no fail-closed): every new run exits 0 with no invalid ray.
+- K-G4 (radiance, `mri-eddy-thin-disk-v1`, 1280 x 720 HDR raws, new vs old)
+  on three cameras with their spins: S1 = L2, S2 = L3, S3 = L7.  Class
+  agreement >= 99.99 %, disk relative luminance p50 <= 1e-4 and p99 <= 2e-3
+  (pixels that are disk in both), flux ratio within 1e-3 of 1.  Every
+  class-mismatch pixel is arbitrated: the pixel passes if the new route's
+  class equals the reference class at that pixel, or the reference class
+  changes within the 3 x 3 neighbourhood (a reference class boundary).
+  A pixel whose reference is unconverged counts as not arbitrated.
+- K-G5 (performance): new KS thin trace time on the profile scene (a = 0.92,
+  camX 60, camZ 5, fov 30, roll -8, rcp 150; reused from v1 because it is
+  the profiled scene) <= 0.5 x old, same machine, `--tile-size 256`.
+
+A failure is reported as a failure; thresholds are not changed after a
+result.
+
+### Risks (v2)
+
+- The convergence filter removes the rays nearest the photon orbit from the
+  accuracy gates; K-G1u bounds how many, and they are listed, but their
+  render values are not validated by this contract.
+- K-G4 remains route-vs-route.
