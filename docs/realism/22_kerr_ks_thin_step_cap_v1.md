@@ -225,3 +225,50 @@ result.
   accuracy gates; K-G1u bounds how many, and they are listed, but their
   render values are not validated by this contract.
 - K-G4 remains route-vs-route.
+
+## Result v2 (2026-12-06): FAILED (K-G4 on S1 and S3); every other gate passes
+
+Products: old dd_bd (37a20db code), new dd_v22b (worktree at e1c0437, code
+of a80ad82, fresh derived data).  Runs and scores in
+/private/tmp/bh_ks/val22v2 (`val.sh`, `coll.sh`, `coll_old.sh`, `score.py`
+-> `score.json`, `g4.py` -> `g4.json`, `arb.py` -> `arb.json`).  The first
+new KS volume render (K-G0a) stopped on a GPU watchdog hang at tile 7/15
+(`vol_new_hang1.log`); the rerun is the scored one.  The `--collisions-out`
+renders of `val.sh` with `--hdr-intermediate` wrote HDR, not collision
+records; the arbitration dumps were rendered again without that flag
+(`coll*.sh`), and their classes equal the scored HDR classes on every pixel.
+
+| Gate | Result | Notes |
+| --- | --- | --- |
+| K-G0a | PASS | KS volume raw byte-identical (rerun after the hang) |
+| K-G0b | PASS | BL collision dump byte-identical, both exit 0 |
+| K-G0c | PASS | Schwarzschild raw byte-identical |
+| K-G1 | PASS (L1 - L8) | max over scenes: dr p99 1.4e-5 (L7), dg p99 2.8e-6, dg max 6.1e-5; class agreement 100 % |
+| K-G1u | PASS | unconverged rays 0 - 36 per 10,000 (L6 36, L5 9, L3 8, L7 5) |
+| K-G2 | PASS (L1 - L8) | new p99 <= old p99 on every scene except dmu on L4 / L8 (1.4e-6 vs 7.7e-7; 1.3e-6 vs 7.4e-7, under the 1e-5 floor) |
+| K-G3 | PASS | every new run exit 0, no fail-closed run |
+| K-G4 | FAIL (S1, S3) | S2: 0 mismatches, p50 1.7e-5, p99 3.5e-4, flux 1.000003 (PASS); S1: 1 mismatch (arbitrated), p50 7.1e-5, p99 5.1e-3 > 2e-3; S3: 101 mismatches (class agreement 99.989 % < 99.99 %; 71 arbitrated, 30 with an unconverged reference), p50 2.6e-4 > 1e-4, p99 0.25, flux 1.00042 |
+| K-G5 | PASS | profile scene trace 3.8 s vs 28.2 s (0.13 x) |
+
+Diagnosis (after the result, not part of the gates):
+
+- On L7 (the S3 camera, a = -0.95, fov 12) the old route itself fails
+  K-G1: dr p99 3.7e-4, dg max 1.4e-3; the new route: 1.4e-5, 3.5e-5.
+- S3, 300 random disk pixels with rel luminance difference > 2e-3 (of
+  25,795), each traced by the reference (1e-13) on both products' 1280 x 720
+  dumps: rel dr median / p99 / max new 2.4e-6 / 3.6e-4 / 4.3e-4, old 6.9e-5 /
+  5.0e-3 / 1.4e-2; rel dg p99 new 3.8e-5, old 6.8e-4.  The S3 radiance
+  difference is the old route's geometric error.
+- S3 class mismatches: the new route equals the reference class on 99 of
+  101 pixels, the old route on 2.
+- S1, same sampling of 300 of 7,838 pixels: rel dr p99 new 5.4e-6, old
+  1.1e-4; those pixels have median luminance 8e-6 against 3.5e4 for the
+  disk.
+
+K-G4 compares the new route with the old one, so it can only pass a change
+that moves no pixel by more than 2e-3; on S1 and S3 it fails because the old
+route is the less accurate one.  The gate is not changed after the result.
+
+Status: not validated, not merged.  The route is unchanged; a follow-up
+needs a contract v3 fixed before its run, with a radiance gate scored
+against the reference rather than against the old route.
