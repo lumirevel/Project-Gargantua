@@ -872,16 +872,6 @@ static inline ThinMRIShearingField comp_thin_mri_shearing_field(float rNorm,
     return f;
 }
 
-static inline float comp_thin_shear_perturb(float rNorm,
-                                            float phi,
-                                            constant Params& P,
-                                            ThinHybridRealismConfig cfg)
-{
-    float rInNorm = max(disk_inner_radius_m(P) / max(P.rs, 1e-6), 1.0001);
-    ThinMRIShearingField f = comp_thin_mri_shearing_field(rNorm, rInNorm, phi, 0.5, P, cfg);
-    return f.perturb;
-}
-
 static inline float comp_thin_optical_depth_density(float rNorm,
                                                     float rInNorm,
                                                     float perturb,
@@ -4293,85 +4283,6 @@ static inline float3 comp_eye_physiological_display(float3 rgbExp,
         outLin = mix(outLin, float3(outY), clamp(t, 0.0, 1.0));
     }
     return precise::pow(clamp(outLin, 0.0, 1.0), float3(1.0 / 2.2));
-}
-
-static inline float3 comp_shade(const CollisionInfo rec,
-                                constant Params& P,
-                                constant ComposeParams& C)
-{
-    if (C.analysisMode == 73u) {
-        return comp_ray_terminal_display(float(rec.terminalStatus));
-    }
-    if (C.analysisMode == 74u) {
-        return comp_ray_terminal_diagnostics_display(comp_ray_terminal_diagnostics_raw(rec));
-    }
-    if (C.analysisMode == 75u) {
-        return comp_schwarzschild_invariants_display(comp_ray_terminal_diagnostics_raw(rec));
-    }
-    if (rec.hit == 0u) return float3(0.0);
-    float3 rgb = comp_linear_rgb(rec, P, C);
-    if (C.analysisMode == 38u) {
-        // HDR log-luminance map is already display-mapped; skip tone mapping.
-        return clamp(rgb, 0.0, 1.0);
-    }
-    if ((C.realismProfile == 5u || C.realismProfile == 6u) &&
-        (C.analysisMode == 34u || C.analysisMode == 35u ||
-         C.analysisMode == 36u)) {
-        // Absolute canonical source radiance debug: output display-encoded
-        // linear clamp. The fixed HDR preview scale is applied when forming the
-        // branch debug radiance; avoid tone mapping, which inflates weak
-        // isolated branches.
-        float3 rgbExp = rgb * max(C.exposure, 1e-30);
-        return precise::pow(clamp(rgbExp, 0.0, 1.0), float3(1.0 / 2.2));
-    }
-    if (C.realismProfile == 5u && (C.analysisMode == 37u || C.analysisMode == 42u)) {
-        return clamp(rgb, 0.0, 1.0);
-    }
-    if (C.realismProfile == 7u && C.analysisMode == 42u) {
-        return clamp(rgb, 0.0, 1.0);
-    }
-    if (C.realismProfile == 6u &&
-        (C.analysisMode == 31u || C.analysisMode == 32u ||
-         C.analysisMode == 33u || C.analysisMode == 37u ||
-         (C.analysisMode >= 39u && C.analysisMode <= 42u))) {
-        return clamp(rgb, 0.0, 1.0);
-    }
-    bool physicalVolumeDebug = (FC_PHYSICS_MODE == 3u) ||
-                               (FC_PHYSICS_MODE == 2u && P.diskVolumeMode != 0u);
-    if (physicalVolumeDebug && C.analysisMode == 30u) {
-        float lumRaw = dot(max(rgb, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
-        if (!(lumRaw > 1e-37)) return float3(0.0);
-        return comp_debug_ramp(comp_grmhd_raw_log_debug_t(lumRaw));
-    }
-    if (physicalVolumeDebug &&
-        (C.analysisMode == 65u || C.analysisMode == 66u ||
-         C.analysisMode == 67u || C.analysisMode == 68u ||
-         C.analysisMode == 69u || C.analysisMode == 70u ||
-         C.analysisMode == 71u || C.analysisMode == 72u ||
-         C.analysisMode == 76u || C.analysisMode == 77u ||
-         C.analysisMode == 78u || C.analysisMode == 79u)) {
-        return clamp(rgb, 0.0, 1.0);
-    }
-    float3 rgbExp = rgb * max(C.exposure, 1e-30);
-    if (physicalVolumeDebug && C.analysisMode == 31u) {
-        return precise::pow(clamp(rgbExp, 0.0, 1.0), float3(1.0 / 2.2));
-    }
-    rgbExp = comp_apply_camera_scene_response(rgbExp, C);
-    if (comp_eye_physiological_enabled(C)) {
-        return comp_eye_physiological_display(rgbExp, C);
-    }
-    float lum = dot(rgbExp, float3(0.2126, 0.7152, 0.0722));
-    float lumTm = comp_tonemap_luma(lum, C.look);
-    float scale = lumTm / max(lum, 1e-12);
-    float3 rgbTm = rgbExp * scale;
-    if (physicalVolumeDebug && C.analysisMode == 32u) {
-        return precise::pow(clamp(rgbTm, 0.0, 1.0), float3(1.0 / 2.2));
-    }
-    rgbTm = comp_apply_highlight_desaturation(rgbTm, lumTm, C.look, C.preserveHighlightColor);
-    rgbTm = comp_apply_look(rgbTm, C.look);
-    rgbTm = comp_apply_camera_color_pipeline(rgbTm, C);
-    float3 srgb = precise::pow(clamp(rgbTm, 0.0, 1.0), float3(1.0 / 2.2));
-    return srgb;
 }
 
 static inline float3 comp_shade_linear(float3 rgb, constant ComposeParams& C)
