@@ -272,3 +272,94 @@ route is the less accurate one.  The gate is not changed after the result.
 Status: not validated, not merged.  The route is unchanged; a follow-up
 needs a contract v3 fixed before its run, with a radiance gate scored
 against the reference rather than against the old route.
+
+## Contract v3 (fixed 2026-12-06, after Result v2, before any v3 run)
+
+Route under test: unchanged, a80ad82.  Validator: e1c0437 (unchanged since
+v2).  Old product: wip 37a20db (dd_bd).  New product: dd_v22b (worktree at
+e1c0437, code of a80ad82).  Every accuracy scene below is new.
+
+### What changed from v2, and why (stated because it follows the v2 result)
+
+K-G4 is replaced.  In v1 and v2 it compared the new route's radiance with
+the old route's and so assumed the old route was right; v2 showed the
+opposite on S3 (old route rel dr p99 5.0e-3 against the reference, new
+3.6e-4) and on L7 the old route fails K-G1 itself.  The v3 radiance gate
+scores the new route's 1280 x 720 radiance-camera geometry against the
+binary64 reference, with the same thresholds as K-G1, plus non-inferiority
+to the old route on the same pixels.  Route-vs-route luminance statistics
+(p50, p99, flux ratio) are still computed and reported, but not gated.
+
+Class mismatches between the routes are still arbitrated; a mismatch pixel
+whose reference is unconverged can be decided by neither route and is
+reported and bounded (K-G4c), not counted as a failure.  In v2 such pixels
+counted as failures; this is a change, stated here.
+
+All other gates and thresholds are those of v2.  K-G0b keeps the v2 BL scene
+(a scope check, not an accuracy score).  K-G5 keeps the profile scene.
+
+### Geometry scenes (K-G1, K-G1u, K-G2, K-G3)
+
+As v2 (400 x 400, `thin-disk-visible-reference`, KS chart, validator
+`--stride 4 --rtol 1e-13 --converge-rtol 1e-11`):
+
+| id | spin | camX | camZ | fov | roll | rcp |
+| --- | --- | --- | --- | --- | --- | --- |
+| M1 | 0.6 | 70 | -10 | 25 | 10 | 150 |
+| M2 | 0.97 | 35 | 4 | 40 | -5 | default |
+| M3 | -0.3 | 50 | 20 | 30 | 0 | 150 |
+| M4 | 0.8 | 10 | -3 | 65 | 15 | 150 |
+| M5 | -0.998 | 40 | 8 | 18 | 0 | 150 |
+| M6 | 0.95 | 120 | 1.5 | 7 | 0 | 150 |
+| M7 | -0.7 | 25 | -15 | 10 | 25 | default |
+| M8 | 0.4 | 5 | 1 | 80 | 0 | 150 |
+
+M6 and M7 frame the photon ring; M3, M5 and M7 are retrograde.
+
+### Radiance cameras (K-G4)
+
+`mri-eddy-thin-disk-v1`, 1280 x 720, the v2 radiance flags, cameras and
+spins of T1 = M2, T2 = M5, T3 = M7.  Each product renders the HDR raw
+(`--hdr-intermediate --hdr-out`) and, in a separate run without
+`--hdr-intermediate`, a collision dump; dump classes must equal the HDR
+classes on every pixel (otherwise the scene is not scorable and fails).
+
+Pixel sample per camera (fixed now; numpy `default_rng(22)`):
+- U: 1,000 pixels drawn uniformly without replacement from pixels that are
+  disk in the new HDR;
+- D: 500 pixels drawn the same way from pixels that are disk in both and
+  differ in luminance by more than 2e-3 relative (all of them if fewer);
+- X: every class-mismatch pixel and its 3 x 3 neighbourhood.
+
+Each set is traced by the validator (`--pixels`, `--rtol 1e-13
+--converge-rtol 1e-11`) on the new and on the old dump.
+
+### Acceptance v3 (fixed now)
+
+K-G0, K-G1, K-G1u, K-G2, K-G3, K-G5: as v2, on M1 - M8 (K-G0a and K-G0c
+on the M1 camera and spin).
+
+- K-G4a (reference accuracy, new route, U and D together, converged rays,
+  per camera): class agreement >= 99.9 %; p99 rel dr, p99 rel dg, p99
+  |d mu| <= 1e-4; max rel dg <= 1e-3.
+- K-G4u (filter bound): reference-unconverged rays <= 1 % of U + D.
+- K-G4b (non-inferiority, same pixels and filter): new class agreement >=
+  old - 1e-4; for each of rel dr, rel dg, |d mu|: new p99 <= max(2 x old
+  p99, 1e-5).
+- K-G4c (class mismatches): every mismatch pixel with a converged reference
+  passes (new class equals the reference class there, or the reference
+  class changes within the 3 x 3 neighbourhood); mismatch pixels with an
+  unconverged reference <= 0.01 % of the frame (<= 92 pixels).
+- Reported, not gated: route-vs-route disk luminance p50 / p99, flux ratio,
+  flux-weighted relative difference.
+
+A failure is reported as a failure; thresholds are not changed after a
+result.
+
+### Risks (v3)
+
+- K-G4 scores geometry (hit radius, g, emission angle) on the radiance
+  cameras, not radiance itself; the emissivity and transfer path is shared
+  by both routes and not changed by a80ad82.
+- Rays nearest the photon orbit remain outside the gates (bounded by K-G1u,
+  K-G4u, K-G4c).
