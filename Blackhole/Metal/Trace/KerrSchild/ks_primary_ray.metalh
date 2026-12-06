@@ -189,6 +189,10 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         (FC_PHYSICS_MODE != 0u || P.diskAtlasMode != 0u);
     bool allowPlunge = FC_PHYSICS_MODE != 0u;
     info.terminalStatus = RayTerminalStatusStepLimit;
+    // First stage of the next trial (FSAL): k1 of the current state, reused
+    // across rejections and replaced by k7 on acceptance.
+    KerrKSCartRHS stateRHS;
+    bool stateRHSValid = false;
 
     while (accepted < targetSteps && attempts < attemptBudget) {
         attempts += 1;
@@ -199,11 +203,17 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         gate.killingCap = pathCap;
         gate.killingTensorCap = pathCap;
         KerrKSCartDP5Trial trial;
-        bool trialValid = kerr_ks_cartesian_dp5_trial(
-            state, h, integrationSpin, mass,
-            gate.absoluteTolerance, gate.absoluteTolerance,
-            gate.relativeTolerance, trial
-        );
+        if (!stateRHSValid) {
+            stateRHSValid = all(isfinite(state.X)) && all(isfinite(state.P)) &&
+                kerr_ks_cartesian_dp5_stage_rhs(
+                    state, integrationSpin, mass, stateRHS);
+        }
+        bool trialValid = stateRHSValid &&
+            kerr_ks_cartesian_dp5_trial_from_k1(
+                state, stateRHS, h, integrationSpin, mass,
+                gate.absoluteTolerance, gate.absoluteTolerance,
+                gate.relativeTolerance, trial
+            );
         float hMaxLocal = (currentR > kKSFarFieldRadiusM)
             ? max(hMax, kKSFarFieldStepFraction * currentR) : hMax;
         if (!volumeMode) {
@@ -286,16 +296,14 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
             continue;
         }
 
-        KerrKSCartRHS parentRHS;
-        KerrKSCartRHS endpointRHS;
+        // The trial's own first and last stages: identical to fresh RHS
+        // evaluations at parent and trial.state5.
+        KerrKSCartRHS parentRHS = trial.k1;
+        KerrKSCartRHS endpointRHS = trial.k7;
         KSPrimaryEventCertificateV1 eventCertificate;
         uint eventCertificatePath = KSPrimaryEventCertificatePathNoneV1;
         constexpr uint eventCertificateTargetDepth = 20u;
-        bool endpointRHSValid =
-            kerr_ks_cartesian_dp5_stage_rhs(
-                parent, integrationSpin, mass, parentRHS) &&
-            kerr_ks_cartesian_dp5_stage_rhs(
-                trial.state5, integrationSpin, mass, endpointRHS);
+        bool endpointRHSValid = true;
         float3 hermiteDerivative0 = endpointRHSValid
             ? parentStep * parentRHS.dX.yzw : float3(0.0);
         float3 hermiteDerivative1 = endpointRHSValid
@@ -502,6 +510,7 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         }
 
         state = trial.state5;
+        stateRHS = trial.k7;
         currentR = trialGeometry.r;
         affine += parentStep;
         h = decision.nextStep;

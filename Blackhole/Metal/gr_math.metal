@@ -1594,6 +1594,12 @@ struct KerrKSCartDP5Trial {
     KerrKSCartState state4;
     float errorNorm;
     float twoH5;
+    // Stage derivatives at the start (k1) and at state5 (k7, FSAL).  They are
+    // the same function of the same state as a fresh
+    // kerr_ks_cartesian_dp5_stage_rhs call, so callers reuse them instead of
+    // re-evaluating the right-hand side.
+    KerrKSCartRHS k1;
+    KerrKSCartRHS k7;
 };
 
 struct KerrKSCartAdaptiveDecision {
@@ -1630,8 +1636,12 @@ static inline KerrKSCartState kerr_ks_cartesian_state_add(
     return out;
 }
 
-static inline bool kerr_ks_cartesian_dp5_trial(
+// DP5 trial with the first stage supplied by the caller: k1 must be
+// kerr_ks_cartesian_dp5_stage_rhs(state) (the previous trial's k1 after a
+// rejection, its k7 after an acceptance).
+static inline bool kerr_ks_cartesian_dp5_trial_from_k1(
     KerrKSCartState state,
+    KerrKSCartRHS k1,
     float h,
     float a,
     float mass,
@@ -1677,8 +1687,7 @@ static inline bool kerr_ks_cartesian_dp5_trial(
     const float b6 = 187.0 / 2100.0;
     const float b7 = 1.0 / 40.0;
 
-    KerrKSCartRHS k1, k2, k3, k4, k5, k6, k7;
-    if (!kerr_ks_cartesian_dp5_stage_rhs(state, a, mass, k1)) return false;
+    KerrKSCartRHS k2, k3, k4, k5, k6, k7;
 
     KerrKSCartState s2 = kerr_ks_cartesian_state_add(state, k1, h * a21);
     if (!kerr_ks_cartesian_dp5_stage_rhs(s2, a, mass, k2)) return false;
@@ -1746,7 +1755,26 @@ static inline bool kerr_ks_cartesian_dp5_trial(
     out.state4 = state4;
     out.errorNorm = errorNorm;
     out.twoH5 = twoH5;
+    out.k1 = k1;
+    out.k7 = k7;
     return true;
+}
+
+static inline bool kerr_ks_cartesian_dp5_trial(
+    KerrKSCartState state,
+    float h,
+    float a,
+    float mass,
+    float absoluteToleranceX,
+    float absoluteToleranceP,
+    float relativeTolerance,
+    thread KerrKSCartDP5Trial& out) {
+    if (!all(isfinite(state.X)) || !all(isfinite(state.P))) return false;
+    KerrKSCartRHS k1;
+    if (!kerr_ks_cartesian_dp5_stage_rhs(state, a, mass, k1)) return false;
+    return kerr_ks_cartesian_dp5_trial_from_k1(
+        state, k1, h, a, mass, absoluteToleranceX, absoluteToleranceP,
+        relativeTolerance, out);
 }
 
 // Embedded-error controller only.  A trial at h_min is never forced through:
