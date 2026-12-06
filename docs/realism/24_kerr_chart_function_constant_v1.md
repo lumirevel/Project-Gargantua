@@ -172,3 +172,67 @@ result.
   interpreter-only `reconfig` is warm.
 - The bundle and linear kernels get the same constant.  They are covered
   by the compile gate and by identity only through the routes G7 runs.
+
+## Result v1 (2026-12-07): FAILED on C-G4 (no BL scene could be timed)
+
+Products: A = dd_clean_c4 (3dbc3f6), B = dd_fc2 (0678a04).  Runs and logs
+are in /private/tmp/bh_ks/val24 (`val.sh` -> `val.out`, `compile.out`).
+The machine was shared with Photos library indexing and Spotlight.
+
+- **C-G1, PASS.**
+  - The eight G7 routes on B are byte-identical to the base outputs (HDR
+    and PNG).
+  - The rep-1 HDR raws are byte-identical between A and B on S1 - S4 and
+    the volume.
+  - B1 and B2 failed closed (see C-G4), but they still wrote HDR raws,
+    and those are identical too.
+- **C-G2, PASS.**  Geometric mean r = 0.946 (bound 0.97).  Per scene (thin
+  gpu_ms, five pairs, no retries):
+
+| scene | A median | B median | r |
+| --- | --- | --- | --- |
+| S1 | 6390 | 5791 | 0.906 |
+| S2 | 10329 | 9562 | 0.926 |
+| S3 | 7798 | 7803 | 1.001 |
+| S4 | 3777 | 3606 | 0.955 |
+
+  On S3, trace elapsed was lower on B in every pair (4.1 - 4.2 s against
+  4.3 - 4.6 s on A), but the gpu_ms sums were noisy (A 7028 - 8454).  No
+  gain is claimed on S3.
+
+- **C-G3, PASS.**  Volume trace elapsed: A 87 / 86 / 83 s, B 84 / 81 /
+  82 s.  The ratio of medians is 0.953.
+  - Retries: A 5 (Vr3: 2 hangs, 3 in-flight backoffs).
+  - Retries: B 6 (Vr2: 3 hangs, 3 in-flight backoffs).
+  - Every log is kept.
+- **C-G4, FAILED.**  B1 and B2 failed closed on A, so no BL scene was
+  timed.  Each failure was one ray of 921,600:
+  - B1: one step-limit ray.
+  - B2: one adaptive-reject ray.
+
+  B failed closed with identical counts on both scenes.  `val.sh`
+  wrongly skipped B once A had failed closed.  The B rep-1 runs were
+  done afterwards, with the contract's flags, to complete the
+  identical-counts check.  The contract requires at least one timed BL
+  scene, so the gate fails.  This is the pre-existing BL route limit seen
+  in the prototype, not this change.
+- **C-G5, PASS.**  Cold pipeline seconds on the B metallib:
+
+| kernel | k0 | k2 (KS) | k1 (BL) |
+| --- | --- | --- | --- |
+| `renderBHClassicGlobal` | 52.9 | 26.5 | 1.9 |
+| `renderBHLinearGlobal` | 85.9 | 44.1 | 16.2 |
+
+- **C-G6, PASS.**
+  - The wrong-chart mutation failed closed on mri_ks and bl2 with all
+    57,600 rays invalid.
+  - `BH_KERR_CHART_FC=runtime` reproduced all eight base G7 outputs
+    byte for byte and recorded constant 0.
+  - The default build recorded 2 for KS and 1 for BL.
+- **C-G7.**  Only B1 and B2 failed closed, under the C-G4 rule.
+
+What this means: the change is exact, and it makes the KS thin route about
+5 % faster, the KS volume about 5 % faster, and the first Kerr compile
+2 - 30x shorter.  BL speed could not be scored, because the contract
+picked BL cameras without first checking that the BL route completes on
+them.  A follow-up needs a new contract version.
