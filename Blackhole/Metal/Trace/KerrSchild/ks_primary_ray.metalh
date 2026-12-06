@@ -164,6 +164,15 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
     // govern every step.
     constexpr float kKSFarFieldRadiusM = 64.0;
     constexpr float kKSFarFieldStepFraction = 0.02;
+    // Thin-surface step cap (doc 22).  On the thin route the fixed 8 h cap
+    // (0.08 M at the Kerr default h) set the step, not the error control:
+    // about 730 accepted steps per ray at ~0.1 % rejections, and the
+    // binary32 round-off of that many steps dominated the error against the
+    // binary64 Mino reference.  The cap is max(8 h, far-field rule, 0.1 r); the DP5 error
+    // control, the conservation caps and the certified event search still
+    // govern every step.  The volume march keeps the old cap: its transfer
+    // sub-samples follow the step partition.
+    constexpr float kKSThinStepFraction = 0.1;
     float currentR = initialGeometry.r;
     int stepMultiplier = max(P.kerrSubsteps, 1);
     int targetSteps = min(P.maxSteps * stepMultiplier, 40000);
@@ -197,6 +206,9 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         );
         float hMaxLocal = (currentR > kKSFarFieldRadiusM)
             ? max(hMax, kKSFarFieldStepFraction * currentR) : hMax;
+        if (!volumeMode) {
+            hMaxLocal = max(hMaxLocal, kKSThinStepFraction * currentR);
+        }
         KerrKSCartAdaptiveDecision decision;
         if (!kerr_ks_cartesian_adaptive_decision(
                 trialValid, trialValid ? trial.errorNorm : 0.0,
