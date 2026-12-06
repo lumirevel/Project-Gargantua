@@ -236,3 +236,41 @@ What this means: the change is exact, and it makes the KS thin route about
 2 - 30x shorter.  BL speed could not be scored, because the contract
 picked BL cameras without first checking that the BL route completes on
 them.  A follow-up needs a new contract version.
+
+## Contract v2 (fixed 2026-12-07, after Result v1, before any v2 run)
+
+Scope: C-G4 only.  The products, the code, and the thresholds of every
+other gate are unchanged, so C-G1 - C-G3 and C-G5 - C-G7 keep their v1
+results.  B1 and B2 and their v1 data are not reused.
+
+Why: at 1280 x 720 the BL route often fails closed on one ray of 921,600.
+The trace still runs over every tile, and only the final check fails.
+v1 required a completed BL scene, and none completed.  v2 times the trace
+itself, which this change can affect, and keeps the identical-failure
+check.
+
+**BL scenes v2** (not looked at; `thin-disk-visible-reference`,
+`--metric kerr --kerr-chart bl`, the `PB` flags):
+
+| id | spin | camX | camZ | fov | roll |
+| --- | --- | --- | --- | --- | --- |
+| B3 | 0.6 | 22 | 3 | 48 | -2 |
+| B4 | -0.45 | 27 | 7 | 42 | 6 |
+
+Three interleaved pairs, A then B.  A = dd_clean_c4, B = dd_fc2, as in v1.
+
+**C-G4 v2.**  A run counts for timing when its log shows `group=trace
+done 15/15`, with no in-flight backoff.  It may end with exit 0, or fail
+closed.  For each scene:
+
+- If a run fails closed, its A and B rep-1 runs must fail closed with
+  identical failure counts.
+- Every completed-trace rep-1 HDR raw must be byte-identical between A
+  and B.
+- median(B trace elapsed) / median(A trace elapsed) ≤ 1.03.
+
+A run that fails closed is not retried.  Hangs and backoffs are rerun,
+as in v1.
+
+C-G4 passes when both scenes pass.  The thresholds are not changed after
+the result.
