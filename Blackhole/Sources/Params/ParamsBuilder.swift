@@ -1791,6 +1791,22 @@ enum ParamsBuilder {
         config.volumePathCacheEnabled = ProcessInfo.processInfo.environment["BH_PATH_CACHE"] != "0"
         config.volumePathCacheMiB = max(64, intArg("--path-cache-mib", default: 2048))
         config.diskTimeSweepBatch = max(1, intArg("--disk-time-sweep-batch", default: 8))
+        let adaptiveSSAATau = doubleArg("--adaptive-ssaa", default: 0)
+        if adaptiveSSAATau != 0 {
+            guard adaptiveSSAATau > 0 && adaptiveSSAATau.isFinite else {
+                fail("--adaptive-ssaa needs a positive contrast threshold", code: 2)
+            }
+            if downsampleArg != 2 { fail("--adaptive-ssaa needs --ssaa 2 (--downsample 2)", code: 2) }
+            if taaSamplesArg != 1 { fail("--adaptive-ssaa cannot be combined with --taa-samples", code: 2) }
+            if rayBundleActive { fail("--adaptive-ssaa cannot be combined with --ray-bundle", code: 2) }
+            if !diskTimeSweepTimes.isEmpty { fail("--adaptive-ssaa cannot be combined with --disk-time-sweep yet", code: 2) }
+            if !(composeGPU && !gpuFullCompose) { fail("--adaptive-ssaa needs the GPU HDR-intermediate compose path", code: 2) }
+            if config.ksPrimaryCandidateEnabled { fail("--adaptive-ssaa cannot be combined with the KS primary candidate kernel", code: 2) }
+            if config.observerWorldlineEnabled { fail("--adaptive-ssaa cannot be combined with --observer-worldline", code: 2) }
+            config.useLinear32Intermediate = true
+            config.linear32IntermediateRequested = true
+        }
+        config.adaptiveSSAATau = adaptiveSSAATau
         config.diskOrbitalBoostArg = resolvedDiskOrbitalBoostArg
         config.diskRadialDriftArg = resolvedDiskRadialDriftArg
         config.diskTurbulenceArg = diskTurbulenceArg

@@ -85,6 +85,9 @@ struct RenderTracePhaseInput {
     var bandOriginY: Int = 0
     var bandHeight: Int = 0
     var pathCache: RenderPathCacheBindingV1? = nil
+    /// Adaptive SSAA pass (docs/realism/28): binds renderBHClassicAdaptive's
+    /// arguments, base records and refine list.
+    var adaptive: RenderAdaptiveSSAABindingV1? = nil
 }
 
 struct RenderTracePhaseResult {

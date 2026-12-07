@@ -810,7 +810,9 @@ enum RenderSetup {
         } else {
             traceKernelBase = config.volumePathCacheSweep
                 ? "renderBHClassicPathCache"
-                : (config.rayBundleActive ? "renderBHBundle" : "renderBHClassic")
+                : (config.adaptiveSSAATau > 0
+                    ? "renderBHClassicAdaptive"
+                    : (config.rayBundleActive ? "renderBHBundle" : "renderBHClassic"))
         }
         // Global kernels write at full-frame indices into the frame collision
         // buffer; local kernels write at tile indices into the per-slot tile

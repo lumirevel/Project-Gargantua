@@ -142,6 +142,10 @@ struct ResolvedRenderConfig {
     var volumePathCacheEnabled: Bool = true
     var volumePathCacheMiB: Int = 2048
     var diskTimeSweepBatch: Int = 8
+    // --adaptive-ssaa TAU (docs/realism/28): with --ssaa 2, trace one ray per
+    // output pixel and refine flagged pixels to the full 2 x 2 grid
+    // (renderBHClassicAdaptive).  0 = off.
+    var adaptiveSSAATau: Double = 0
     var diskOrbitalBoostArg: Double = 0.0
     var diskRadialDriftArg: Double = 0.0
     var diskTurbulenceArg: Double = 0.0

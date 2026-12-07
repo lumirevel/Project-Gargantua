@@ -157,6 +157,13 @@ enum RenderTraceTileSupport {
             enc.setBuffer(pathCache.pool, offset: 0, index: 14)
             enc.setBuffer(pathCache.top, offset: 0, index: 15)
         }
+        if let adaptive = input.adaptive {
+            var args = adaptive.args(tile: tile, gridWidth: input.width)
+            enc.setBytes(&args, length: MemoryLayout<AdaptiveSSAAArgsV1>.stride, index: 16)
+            enc.setBuffer(adaptive.base, offset: 0, index: 17)
+            enc.setBuffer(adaptive.blockRefine, offset: 0, index: 18)
+            enc.setBuffer(adaptive.refine, offset: 0, index: 19)
+        }
         enc.setTexture(input.diskAtlasTex, index: 0)
         enc.setTexture(input.diskVol0Tex, index: 1)
         enc.setTexture(input.diskVol1Tex, index: 2)

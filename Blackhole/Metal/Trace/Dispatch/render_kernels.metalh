@@ -13,6 +13,80 @@ kernel void renderBHClassic(constant Params& P [[buffer(0)]],
     renderBH_core_simple(P, O, U, N, outInfo, diskAtlasTex, diskVol0Tex, diskVol1Tex, gid, idx);
 }
 
+// Adaptive SSAA 2 (docs/realism/28).  The raw grid is the 2W x 2H SSAA
+// grid; a 2 x 2 block is one output pixel (block b = by * W + bx).
+//   mode 1, dense base:   ray i (listOffset + gid.x < flaggedCount = W*H)
+//                         through the centre of block list[i] ->
+//                         baseInfo[list[i]] (list = blocks in tile order).
+//   mode 2, dense refine: ray i < flaggedCount (= 4 x flagged blocks) is
+//                         sub-pixel (i & 3) of block list[i >> 2] (flagged
+//                         blocks in tile order), traced
+//                         exactly as renderBHClassic traces that raw pixel
+//                         -> refineInfo[i].
+//   mode 3, assemble (tiled, no tracing): raw pixel -> refineInfo[list[b] +
+//                         sub] if its block was refined (list[b] != ~0),
+//                         else baseInfo[b].
+// Dense passes are 1-D dispatches with P.width = chunk size; the tile pass
+// keeps the normal tile params, so the ledger, linear HDR and collision
+// writers see an ordinary frame.
+struct AdaptiveSSAAArgsV1 {
+    uint mode;
+    uint listOffset;
+    uint flaggedCount;
+    uint baseWidth;
+};
+
+kernel void renderBHClassicAdaptive(constant Params& P [[buffer(0)]],
+                                    device CollisionInfo* outInfo [[buffer(1)]],
+                                    constant ObserverStateV1& O [[buffer(4)]],
+                                    constant GRMHDPhysicalUnitsV1& U [[buffer(5)]],
+                                    constant GRMHDNativeGridV1& N [[buffer(8)]],
+                                    constant AdaptiveSSAAArgsV1& A [[buffer(16)]],
+                                    device CollisionInfo* baseInfo [[buffer(17)]],
+                                    device const uint* list [[buffer(18)]],
+                                    device CollisionInfo* refineInfo [[buffer(19)]],
+                                    texture2d<float, access::sample> diskAtlasTex [[texture(0)]],
+                                    texture3d<float, access::sample> diskVol0Tex [[texture(1)]],
+                                    texture3d<float, access::sample> diskVol1Tex [[texture(2)]],
+                                    uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= P.width || gid.y >= P.height) return;
+    uint bw = A.baseWidth;
+    if (A.mode == 1u || A.mode == 2u) {
+        uint i = A.listOffset + gid.x;
+        if (i >= A.flaggedCount) return;
+        float x;
+        float y;
+        uint baseBlock = 0u;
+        if (A.mode == 1u) {
+            baseBlock = list[i];
+            x = (float(2u * (baseBlock % bw)) + 1.0) - float(P.fullWidth) * 0.5;
+            y = (float(2u * (baseBlock / bw)) + 1.0) - float(P.fullHeight) * 0.5;
+        } else {
+            uint b = list[i >> 2];
+            uint gx = 2u * (b % bw) + (i & 1u);
+            uint gy = 2u * (b / bw) + ((i >> 1) & 1u);
+            x = (float(gx) + 0.5) - float(P.fullWidth) * 0.5;
+            y = (float(gy) + 0.5) - float(P.fullHeight) * 0.5;
+        }
+        CollisionInfo out;
+        trace_single_ray(P, O, U, N, x, y, diskAtlasTex, diskVol0Tex, diskVol1Tex, out);
+        if (A.mode == 1u) {
+            baseInfo[baseBlock] = out;
+        } else {
+            refineInfo[i] = out;
+        }
+        return;
+    }
+    uint gx = P.offsetX + gid.x;
+    uint gy = P.offsetY + gid.y;
+    uint b = (gy >> 1) * bw + (gx >> 1);
+    uint r = list[b];
+    outInfo[gid.y * P.width + gid.x] = (r != 0xFFFFFFFFu)
+        ? refineInfo[r + ((gy & 1u) << 1) + (gx & 1u)]
+        : baseInfo[b];
+}
+
 // KS volume path cache (docs/realism/27): trace_single_ray's prelude for the
 // Kerr-Schild volume route, then the KS core in record or replay mode.  Any
 // other route traces through trace_single_ray unchanged (never cached).

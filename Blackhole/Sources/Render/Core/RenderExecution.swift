@@ -523,6 +523,24 @@ enum RenderExecution {
                 context, config: config, params: params, runtime: runtime
             )
             traceResult = cachedTraceResult
+        } else if config.adaptiveSSAATau > 0 {
+            guard plan.flags.effectiveUseLinear32Intermediate, !plan.directLinearEnabled,
+                  !plan.flags.effectiveUseInMemoryCollisions else {
+                fail("--adaptive-ssaa needs the tiled collision64 + HDR intermediate route; this render uses trace path=\(plan.tracePathSummary)", code: 2)
+            }
+            runtime.mriEddyModeTable?.refresh(params: params, queue: queue)
+            traceResult = try RenderAdaptiveSSAA.run(
+                tau: config.adaptiveSSAATau,
+                params: params,
+                width: config.width,
+                height: config.height,
+                linearStride: policy.linearStride,
+                linearURL: frameResources.linearOutputURL,
+                linearOutHandle: linearOutHandle,
+                device: runtime.device,
+                quiet: quiet,
+                makeTraceInput: makeTraceInput
+            )
         } else if config.taaSamplesArg > 1 && plan.flags.effectiveUseLinear32Intermediate {
             if !quiet { print("taa: temporal anti-aliasing enabled, samples=\(config.taaSamplesArg) (sub-pixel jitter, linear-HDR accumulation)") }
             runtime.mriEddyModeTable?.refresh(params: params, queue: queue)
