@@ -1,6 +1,7 @@
 # Volume path cache v1 (physics: performance, identity-preserving)
 
-Status: contract v1 fixed 2026-12-08, before any validation run.
+Status: contract v1 fixed 2026-12-08, before any validation run.  Result v1
+(2026-12-08): X0, X1, X2 PASS.
 
 Parent: `515a945` (doc 26, branch `exp/mri-eddy-mode-table`).  Decision
 2026-12-07: the `mri-eddy-volume-v1` 4K SSAA 2, 30 s video uses a static
@@ -155,6 +156,44 @@ Schwarzschild HDR).
 
 A failure is reported as a failure.  Thresholds are not changed after a
 result; a follow-up needs a new contract version written before its run.
+
+## Result v1 (2026-12-08)
+
+Product `b8b0945` (wt_pcv / dd_pcv, every tracked file under `Blackhole/`
+and `scripts/` checked against the commit); parent `515a945` (dd_mtd).
+Runner, logs and outputs: /private/tmp/bh_ks/val27 (`val.sh`, `val.out`).
+No run had a cancelled tile or an in-flight backoff; no run was repeated.
+
+**X0 PASS.**  N1 (KS thin HDR), N2 (KS GEO collisions), N3 (Schwarzschild
+HDR): byte-identical.  Product standalone W1 t = 10 and W2 t = 100 HDR:
+byte-identical to the parent.
+
+**X1 PASS.**  Every sweep frame, HDR raw and PNG, byte-identical to the
+parent's standalone render at that disk time:
+
+| scene | frames | cache | bands | note |
+| --- | --- | --- | --- | --- |
+| W1 | 4 | on | 192 + 168 rows | band 0 asked 854,429 chunks, pool 826,781: overflow rays traced fresh |
+| W1 | 4 | off | - | |
+| W2 | 5 | on | 192 + 168 rows | batches 3 + 2, physics v2 |
+| W3 | 4 | on | 12 x 32 rows | `--path-cache-mib 64`, two bands overflowed |
+| W4 | 3 | on | one band | 320 x 180, SSAA 2 |
+
+**X2 PASS.**  Sweep wall time, 8 frames, batch 8:
+
+| scene | off (s) | on (s) | on / off | gate |
+| --- | --- | --- | --- | --- |
+| W1 | 310.9, 311.2 | 215.4, 216.1 | 0.694 | <= 0.85 |
+| W2 | 517.4, 518.0 | 304.0, 304.7 | 0.588 | <= 0.85 |
+
+Summed tile GPU time: W1 603.1 / 409.9, 603.6 / 411.0 s; W2 1010.8 /
+579.4, 1012.4 / 581.1 s (off / on).  Cache off per frame against a
+standalone render (trace phase): W1 38.9 s vs 39.7 s, W2 64.7 s vs 64 s, so
+the sweep loop itself costs nothing extra.
+
+Runner note: `wextra` in common.zsh errors on the `-` placeholder ("parse
+error: condition expected") and prints nothing; the recorded sweep argv
+files show no stray argument and W3 got `--path-cache-mib 64` as intended.
 
 ## Risks
 
