@@ -274,3 +274,54 @@ as in v1.
 
 C-G4 passes when both scenes pass.  The thresholds are not changed after
 the result.
+
+## Result v2 (2026-12-07): PASS
+
+Scope: C-G4 v2 only.  Products as in v1: A = dd_clean_c4 (3dbc3f6), B =
+dd_fc2 (built from 0678a04; e006b35 only adds docs).  Runs and every
+failed log are in /private/tmp/bh_ks/val24:
+
+- `val2.sh` -> `v2/`, `val2.out`.
+- `val2b.sh` -> `v2b/`, `val2b.out`: B4 reps 2 and 3, after `val2.sh` gave
+  up at its 8-attempt cap.
+- `val2c.sh` -> `val2c.out`: B4 rep-2 A, after `val2b.sh` gave up at 20.
+
+The contract sets no attempt cap, so the caps were only script limits.
+Flags and thresholds were not changed.
+
+Trace elapsed, counted runs only (`group=trace done 15/15`, no in-flight
+backoff):
+
+| scene | A runs (s) | B runs (s) | A median | B median | ratio |
+| --- | --- | --- | --- | --- | --- |
+| B3 | 74 / 76 / 79 | 75 / 76 / 78 | 76 | 76 | 1.000 |
+| B4 | 97 / 101 / 101 | 97 / 100 / 102 | 101 | 100 | 0.990 |
+
+- **B3, PASS.**
+  - Every run failed closed with `invalid: 3`, on both A and B.
+  - The rep-1 HDR raws are byte-identical.
+- **B4, PASS.**
+  - Every run failed closed with `invalid: 1`, on both A and B.
+  - The rep-1 HDR raws are byte-identical.
+- **C-G4 v2, PASS** (both scenes ≤ 1.03).  With C-G1 - C-G3 and C-G5 -
+  C-G7 from Result v1, doc 24 passes.
+
+Reruns: every one is kept as a `_failN.log`.
+
+| scene | A reruns | B reruns | cause |
+| --- | --- | --- | --- |
+| B3 | 6 | 11 | in-flight backoffs |
+| B4 | 57 | 34 | in-flight backoffs; one A run hung at 0/15 |
+
+- During `val2.sh` the GPU was shared with Photos `mediaanalysisd` and
+  VideoToolbox decoding.
+- B4 kept backing off after those had stopped.  Its first tiles are
+  discarded as `impacting-interactivity` on both products.  This is a
+  pre-existing property of this BL view with 256-px tiles, not of this
+  change.
+- Backoff runs took 103 - 114 s, against 97 - 102 s for clean runs.  This
+  is why they are excluded.
+
+Remaining risk: unchanged from v1.  The 1-ray fail-closed of the BL
+route at 1280 x 720 is pre-existing.  It is a BL route issue, not a
+specialization issue.
