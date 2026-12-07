@@ -150,6 +150,13 @@ enum RenderTraceTileSupport {
             }
             enc.setBuffer(traceTileBuf, offset: 0, index: 1)
         }
+        if let pathCache = input.pathCache {
+            var args = pathCache.args
+            enc.setBytes(&args, length: MemoryLayout<PathCacheArgsV1>.stride, index: 12)
+            enc.setBuffer(pathCache.rays, offset: 0, index: 13)
+            enc.setBuffer(pathCache.pool, offset: 0, index: 14)
+            enc.setBuffer(pathCache.top, offset: 0, index: 15)
+        }
         enc.setTexture(input.diskAtlasTex, index: 0)
         enc.setTexture(input.diskVol0Tex, index: 1)
         enc.setTexture(input.diskVol1Tex, index: 2)

@@ -135,6 +135,13 @@ struct ResolvedRenderConfig {
     var diskTimeSweepTimes: [Double] = []
     var diskTimeSweepDir: String = ""
     var diskTimeSweepStart: Int = 0
+    // KS volume route (docs/realism/27): the sweep traces every frame through
+    // renderBHClassicPathCache; batches of diskTimeSweepBatch frames share a
+    // path-cache record (BH_PATH_CACHE=0: every frame fresh).
+    var volumePathCacheSweep: Bool = false
+    var volumePathCacheEnabled: Bool = true
+    var volumePathCacheMiB: Int = 2048
+    var diskTimeSweepBatch: Int = 8
     var diskOrbitalBoostArg: Double = 0.0
     var diskRadialDriftArg: Double = 0.0
     var diskTurbulenceArg: Double = 0.0

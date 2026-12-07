@@ -1,8 +1,17 @@
-static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
-                                                     ObserverStateV1 O,
-                                                     float3 dir,
-                                                     texture2d<float, access::sample> diskAtlasTex,
-                                                     thread CollisionInfo& info)
+// The KS ray, with the volume path cache (docs/realism/27): pcMode Off is
+// the plain trace; Record traces fresh and stores the slab segments and the
+// end state into pcRay / pcPool; Replay marches the stored segments and
+// resumes from the stored state (fresh trace when the record is unusable).
+static inline bool trace_kerr_ks_ray_core_v1(constant Params& P,
+                                             ObserverStateV1 O,
+                                             float3 dir,
+                                             texture2d<float, access::sample> diskAtlasTex,
+                                             thread CollisionInfo& info,
+                                             uint pcMode,
+                                             device KSPathCacheRayV1* pcRay,
+                                             device float4* pcPool,
+                                             device atomic_uint* pcTop,
+                                             uint pcPoolChunks)
 {
     const float mass = 1.0;
     float a = P.spin;
@@ -212,7 +221,115 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
     KerrKSCartRHS stateRHS;
     bool stateRHSValid = false;
 
-    while (accepted < targetSteps && attempts < attemptBudget) {
+    // Path cache bookkeeping (Record) and the replay (Replay).
+    uint pcCount = 0u;
+    uint pcFirst = KSPathCacheNoChunkV1;
+    uint pcCur = KSPathCacheNoChunkV1;
+    bool pcUsable = true;              // false: field-dependent or pool full
+    float pcOuterMaxErr = 0.0;
+    float pcOuterMaxH = maxNormalizedHamiltonian;
+    bool pcSkipLoop = false;
+    if (pcMode == KSPathCacheModeReplayV1) {
+        uint4 u0 = pcRay->u0;
+        bool replayOK = volumeMode && u0.z != KSPathCacheEndNoneV1;
+        float marchMaxErr = 0.0;
+        float marchMaxH = 0.0;
+        if (replayOK) {
+            uint chunk = u0.x;
+            for (uint i = 0u; i < u0.y; ++i) {
+                uint slot = i % KSPathCacheChunkSegsV1;
+                if (slot == 0u && i != 0u) {
+                    chunk = as_type<uint>(ks_path_cache_chunk_v1(pcPool, chunk)
+                        [KSPathCacheChunkSegsV1 * KSPathCacheSegFloat4V1].x);
+                }
+                device float4* sg = ks_path_cache_chunk_v1(pcPool, chunk) +
+                    slot * KSPathCacheSegFloat4V1;
+                KerrKSCartState par;
+                par.X = sg[0];
+                par.P = sg[1];
+                KerrKSCartState endp = par;
+                endp.X.yzw = sg[2].xyz;
+                float capR = sg[4].w;
+                gate.hamiltonianCap = capR;
+                gate.killingCap = capR;
+                gate.killingTensorCap = capR;
+                KerrKSPlaneEventV1 evR;
+                evR.found = 0u;
+                evR.fraction = -1.0;
+                evR.state = par;
+                evR.maxTrialError = 0.0;
+                evR.maxNormalizedHamiltonian = 0.0;
+                evR.maxNormalizedPTDrift = 0.0;
+                evR.maxNormalizedPPhiDrift = 0.0;
+                evR.maxNormalizedKillingTensorDrift = 0.0;
+                KerrKSVolumeAccumV1 stepR = volAcc;
+                bool abR = false;
+                bool invR = false;
+                float afR = -1.0;
+                uint rrR = 0u;
+                bool okR = trace_kerr_ks_volume_march_v1(
+                    par, endp, sg[2].w, sg[3].xyz, sg[4].xyz, sg[3].w,
+                    integrationSpin, mass, gate, volMedium, rayConstants,
+                    P, a, O.eventBL.x, massLen, stepR, evR,
+                    abR, afR, invR, rrR, diskAtlasTex, volModeTable);
+                if (!okR || invR) {
+                    // The fresh trace would retry or fail here: field-
+                    // dependent, so trace this frame fresh from the start.
+                    replayOK = false;
+                    break;
+                }
+                volAcc = stepR;
+                marchMaxErr = max(marchMaxErr, evR.maxTrialError);
+                marchMaxH = max(marchMaxH, evR.maxNormalizedHamiltonian);
+                if (abR) {
+                    trace_kerr_ks_volume_commit_v1(info, volAcc, dir,
+                                                   rayConstants.qT);
+                    info.terminalStatus = RayTerminalStatusDiskHit;
+                    return true;
+                }
+            }
+        }
+        if (replayOK) {
+            // Not absorbed within the record: restore the stored state.
+            KSPathCacheRayV1 r = *pcRay;
+            state.X = r.sX;
+            state.P = r.sP;
+            h = r.f0.x;
+            affine = r.f0.y;
+            lastAttemptedH = r.f0.z;
+            currentR = r.f0.w;
+            accepted = int(r.u1.x);
+            rejected = int(r.u1.y);
+            attempts = int(r.u1.z);
+            maxEmbeddedError = max(r.f1.x, marchMaxErr);
+            maxNormalizedHamiltonian = max(r.f1.y, marchMaxH);
+            if (r.u0.z == KSPathCacheEndContinueV1) {
+                stateRHS.dX = r.rhsX;
+                stateRHS.dP = r.rhsP;
+                stateRHS.twoH = r.f2.x;
+                stateRHS.lDotP = r.f2.y;
+                stateRHSValid = true;
+            } else {
+                info.terminalStatus = r.u0.w;
+                info.noise = r.f1.z;
+                pcSkipLoop = true;
+            }
+        } else {
+            // Fresh trace of this frame from the launch state.
+            volAcc.xyz = float3(0.0);
+            volAcc.tFg = 1.0;
+            volAcc.tau = 0.0;
+            volAcc.sumW = 0.0;
+            volAcc.sumWG = 0.0;
+            volAcc.sumWT = 0.0;
+            volAcc.sumWR = 0.0;
+            volAcc.crossings = 0u;
+            volAcc.samples = 0u;
+            for (uint k = 0u; k < 37u; ++k) volAcc.tBand[k] = 1.0;
+        }
+    }
+
+    while (!pcSkipLoop && accepted < targetSteps && attempts < attemptBudget) {
         attempts += 1;
         float pathCap = min(2.0e-3, max(
             baseConservationCap,
@@ -378,9 +495,11 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         bool volInvalid = false;
         float volAbsorbedFraction = -1.0;
         uint volRetryReason = 0u;
+        float pcMaxFraction = 1.0;
         if (eventCertificateResolved && directEventResolved) {
             float maxFraction = (terminalCandidate.found != 0u)
                 ? terminalCandidate.fraction : 1.0;
+            pcMaxFraction = maxFraction;
             if (volumeMode) {
                 diskResolved = trace_kerr_ks_volume_march_v1(
                     parent, trial.state5, parentStep,
@@ -411,6 +530,10 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
             // O(M band / R^2), far below one pixel.
             float escapeBand = max(1.0e-5 * escapeRadius,
                                    64.0 * eventRadiusTolerance);
+            if (pcMode == KSPathCacheModeRecordV1 && volumeMode &&
+                volRetryReason >= 2u) {
+                pcUsable = false;   // sub-sample cap / DP5 sub-state: field-dependent
+            }
             if (!eventCertificateResolved && endpointRHSValid &&
                 currentR > rOuterM &&
                 escapeRadius - currentR <= escapeBand &&
@@ -441,6 +564,40 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         }
 
         accepted += 1;
+        if (pcMode == KSPathCacheModeRecordV1) {
+            pcOuterMaxErr = max(pcOuterMaxErr,
+                max(trial.errorNorm, terminalCandidate.maxTrialError));
+            pcOuterMaxH = max(pcOuterMaxH, max(normalizedHamiltonian,
+                terminalCandidate.maxNormalizedHamiltonian));
+            if (volumeMode && volStep.crossings > volAcc.crossings && pcUsable) {
+                uint slot = pcCount % KSPathCacheChunkSegsV1;
+                if (slot == 0u) {
+                    uint c = atomic_fetch_add_explicit(pcTop, 1u, memory_order_relaxed);
+                    if (c >= pcPoolChunks) {
+                        pcUsable = false;   // pool full: this ray stays fresh
+                    } else {
+                        if (pcCur == KSPathCacheNoChunkV1) {
+                            pcFirst = c;
+                        } else {
+                            ks_path_cache_chunk_v1(pcPool, pcCur)
+                                [KSPathCacheChunkSegsV1 * KSPathCacheSegFloat4V1] =
+                                float4(as_type<float>(c), 0.0, 0.0, 0.0);
+                        }
+                        pcCur = c;
+                    }
+                }
+                if (pcUsable) {
+                    device float4* sg = ks_path_cache_chunk_v1(pcPool, pcCur) +
+                        slot * KSPathCacheSegFloat4V1;
+                    sg[0] = parent.X;
+                    sg[1] = parent.P;
+                    sg[2] = float4(trial.state5.X.yzw, parentStep);
+                    sg[3] = float4(hermiteDerivative0, pcMaxFraction);
+                    sg[4] = float4(hermiteDerivative1, gate.hamiltonianCap);
+                    pcCount += 1u;
+                }
+            }
+        }
         maxEmbeddedError = max(maxEmbeddedError, max(
             trial.errorNorm,
             max(terminalCandidate.maxTrialError, diskEvent.maxTrialError)));
@@ -458,6 +615,47 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
                 break;
             }
             if (volAbsorbed) {
+                if (pcMode == KSPathCacheModeRecordV1) {
+                    KSPathCacheRayV1 r;
+                    r.u0 = uint4(pcFirst, pcCount, KSPathCacheEndNoneV1, 0u);
+                    r.u1 = uint4(uint(accepted), uint(rejected), uint(attempts), 0u);
+                    r.f1 = float4(pcOuterMaxErr, pcOuterMaxH, 0.0, 0.0);
+                    r.rhsX = float4(0.0);
+                    r.rhsP = float4(0.0);
+                    r.f2 = float4(0.0);
+                    if (terminalCandidate.found != 0u) {
+                        // A frame that is not absorbed ends at this step.
+                        uint ts = RayTerminalStatusInvalidState;
+                        float tn = 13.0;
+                        if (terminalKind == KSPrimaryEventKindHorizonV1) {
+                            ts = RayTerminalStatusHorizonCapture;
+                            tn = info.noise;
+                        } else if (terminalKind == KSPrimaryEventKindEscapeV1 &&
+                                   terminalCandidate.state.P.x < 0.0) {
+                            ts = RayTerminalStatusOuterEscape;
+                            tn = info.noise;
+                        }
+                        r.sX = terminalCandidate.state.X;
+                        r.sP = terminalCandidate.state.P;
+                        r.f0 = float4(decision.nextStep,
+                                      affine + parentStep * terminalCandidate.fraction,
+                                      lastAttemptedH, currentR);
+                        r.f1.z = tn;
+                        r.u0.z = KSPathCacheEndTerminalV1;
+                        r.u0.w = ts;
+                    } else {
+                        r.sX = trial.state5.X;
+                        r.sP = trial.state5.P;
+                        r.rhsX = trial.k7.dX;
+                        r.rhsP = trial.k7.dP;
+                        r.f2 = float4(trial.k7.twoH, trial.k7.lDotP, 0.0, 0.0);
+                        r.f0 = float4(decision.nextStep, affine + parentStep,
+                                      lastAttemptedH, trialGeometry.r);
+                        r.u0.z = KSPathCacheEndContinueV1;
+                    }
+                    if (!pcUsable) r.u0.z = KSPathCacheEndNoneV1;
+                    *pcRay = r;
+                }
                 affine += parentStep * volAbsorbedFraction;
                 trace_kerr_ks_volume_commit_v1(info, volAcc, dir,
                                                rayConstants.qT);
@@ -534,6 +732,26 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         h = decision.nextStep;
     }
 
+    if (pcMode == KSPathCacheModeRecordV1) {
+        // Loop exit without absorption.  Exits caused by the volume march
+        // (noise 18, 31-34) depend on the field: not cached.
+        bool fieldExit = info.noise == 18.0 ||
+            (info.noise >= 31.0 && info.noise <= 34.0);
+        KSPathCacheRayV1 r;
+        r.sX = state.X;
+        r.sP = state.P;
+        r.rhsX = float4(0.0);
+        r.rhsP = float4(0.0);
+        r.f0 = float4(h, affine, lastAttemptedH, currentR);
+        r.f1 = float4(pcOuterMaxErr, pcOuterMaxH, info.noise, 0.0);
+        r.f2 = float4(0.0);
+        r.u0 = uint4(pcFirst, pcCount,
+                     (pcUsable && !fieldExit) ? KSPathCacheEndTerminalV1
+                                              : KSPathCacheEndNoneV1,
+                     info.terminalStatus);
+        r.u1 = uint4(uint(accepted), uint(rejected), uint(attempts), 0u);
+        *pcRay = r;
+    }
     if (info.terminalStatus == RayTerminalStatusStepLimit &&
         attempts >= attemptBudget && accepted < targetSteps) {
         info.terminalStatus = RayTerminalStatusAdaptiveRejectLimit;
@@ -588,4 +806,15 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         }
     }
     return false;
+}
+
+static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
+                                                     ObserverStateV1 O,
+                                                     float3 dir,
+                                                     texture2d<float, access::sample> diskAtlasTex,
+                                                     thread CollisionInfo& info)
+{
+    return trace_kerr_ks_ray_core_v1(P, O, dir, diskAtlasTex, info,
+                                     KSPathCacheModeOffV1, nullptr, nullptr,
+                                     nullptr, 0u);
 }

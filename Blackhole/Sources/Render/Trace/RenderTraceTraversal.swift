@@ -36,15 +36,17 @@ enum RenderTraceTraversal {
     ) throws {
         var traceTileIndex = 0
         let slotPool = TraceSlotPool(count: input.maxInFlight)
-        var ty = 0
-        while ty < input.height {
+        let rowEnd = input.bandHeight > 0
+            ? min(input.bandOriginY + input.bandHeight, input.height) : input.height
+        var ty = input.bandHeight > 0 ? input.bandOriginY : 0
+        while ty < rowEnd {
             var tx = 0
             while tx < input.width {
                 let tile = RenderTraceTile(
                     originX: tx,
                     originY: ty,
                     width: min(input.effectiveTile, input.width - tx),
-                    height: min(input.effectiveTile, input.height - ty),
+                    height: min(input.effectiveTile, rowEnd - ty),
                     ordinal: traceTileIndex + 1
                 )
                 traceTileIndex += 1
@@ -70,7 +72,7 @@ enum RenderTraceTraversal {
 
                 tx += tile.width
             }
-            ty += min(input.effectiveTile, input.height - ty)
+            ty += min(input.effectiveTile, rowEnd - ty)
         }
     }
 }

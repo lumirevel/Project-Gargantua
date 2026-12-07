@@ -13,6 +13,89 @@ kernel void renderBHClassic(constant Params& P [[buffer(0)]],
     renderBH_core_simple(P, O, U, N, outInfo, diskAtlasTex, diskVol0Tex, diskVol1Tex, gid, idx);
 }
 
+// KS volume path cache (docs/realism/27): trace_single_ray's prelude for the
+// Kerr-Schild volume route, then the KS core in record or replay mode.  Any
+// other route traces through trace_single_ray unchanged (never cached).
+static __attribute__((noinline)) bool trace_single_ray_path_cache_v1(
+        constant Params& P, ObserverStateV1 O,
+        constant GRMHDPhysicalUnitsV1& U, constant GRMHDNativeGridV1& N,
+        float x, float y,
+        texture2d<float, access::sample> diskAtlasTex,
+        texture3d<float, access::sample> diskVol0Tex,
+        texture3d<float, access::sample> diskVol1Tex,
+        thread CollisionInfo& info,
+        uint pcMode, device KSPathCacheRayV1* pcRay, device float4* pcPool,
+        device atomic_uint* pcTop, uint pcPoolChunks)
+{
+    bool ksVolume = !metric_uses_schwarzschild_chart(P) &&
+        FC_COVARIANT_GRMHD_RT == 0u && FC_PHYSICS_MODE == 0u &&
+        (FC_KERR_CHART == 2u || (FC_KERR_CHART == 0u && P.kerrChartMode == 1u)) &&
+        !disk_volume_mode_enabled_fc(P) &&
+        (O.header.w & ObserverFlagRayDiagnostic) == 0u &&
+        P.pcdSourceC.z > 0.0;
+    if (!ksVolume || pcRay == nullptr) {
+        return trace_single_ray(P, O, U, N, x, y, diskAtlasTex, diskVol0Tex,
+                                diskVol1Tex, info);
+    }
+    // The prelude of trace_single_ray, line for line, for this route.
+    float jx = P.motionBlurParams.z;
+    float jy = P.motionBlurParams.w;
+    float3 dir = normalize((x + jx) * P.planeX + (y + jy) * P.planeY - P.d * P.z);
+    init_collision_info(info);
+    if (!observer_state_v1_valid(O)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    if (trace_razor_thin_launch_is_exactly_coplanar(P, O, dir)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    info.direct_world = float4(-normalize(dir), 0.0);
+    if (FC_KERR_CHART != 0u &&
+        (FC_METRIC == 0 || P.spin == 0.0f ||
+         P.kerrChartMode != FC_KERR_CHART - 1u)) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        return false;
+    }
+    return trace_kerr_ks_ray_core_v1(P, O, dir, diskAtlasTex, info, pcMode,
+                                     pcRay, pcPool, pcTop, pcPoolChunks);
+}
+
+kernel void renderBHClassicPathCache(constant Params& P [[buffer(0)]],
+                                     device CollisionInfo* outInfo [[buffer(1)]],
+                                     constant ObserverStateV1& O [[buffer(4)]],
+                                     constant GRMHDPhysicalUnitsV1& U [[buffer(5)]],
+                                     constant GRMHDNativeGridV1& N [[buffer(8)]],
+                                     constant KSPathCacheArgsV1& A [[buffer(12)]],
+                                     device KSPathCacheRayV1* pcRays [[buffer(13)]],
+                                     device float4* pcPool [[buffer(14)]],
+                                     device atomic_uint* pcTop [[buffer(15)]],
+                                     texture2d<float, access::sample> diskAtlasTex [[texture(0)]],
+                                     texture3d<float, access::sample> diskVol0Tex [[texture(1)]],
+                                     texture3d<float, access::sample> diskVol1Tex [[texture(2)]],
+                                     uint2 gid [[thread_position_in_grid]])
+{
+    if (gid.x >= P.width || gid.y >= P.height) return;
+    uint idx = gid.y * P.width + gid.x;
+    uint gx = gid.x + P.offsetX;
+    uint gy = gid.y + P.offsetY;
+    float x = (float(gx) + 0.5) - float(P.fullWidth)  * 0.5;
+    float y = (float(gy) + 0.5) - float(P.fullHeight) * 0.5;
+    device KSPathCacheRayV1* ray = nullptr;
+    if (A.mode != KSPathCacheModeOffV1 && gy >= A.bandOriginY &&
+        gy - A.bandOriginY < A.bandHeight && gx < A.bandWidth) {
+        ray = pcRays + size_t(gy - A.bandOriginY) * size_t(A.bandWidth) + gx;
+        if (A.mode == KSPathCacheModeRecordV1) {
+            ray->u0 = uint4(KSPathCacheNoChunkV1, 0u, KSPathCacheEndNoneV1, 0u);
+        }
+    }
+    CollisionInfo out;
+    trace_single_ray_path_cache_v1(P, O, U, N, x, y, diskAtlasTex, diskVol0Tex,
+                                   diskVol1Tex, out, A.mode, ray, pcPool, pcTop,
+                                   A.poolChunks);
+    outInfo[idx] = out;
+}
+
 kernel void renderBHClassicGlobal(constant Params& P [[buffer(0)]],
                                   device CollisionInfo* outInfo [[buffer(1)]],
                                   constant ObserverStateV1& O [[buffer(4)]],

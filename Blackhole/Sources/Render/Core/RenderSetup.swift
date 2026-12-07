@@ -808,8 +808,9 @@ enum RenderSetup {
         if config.ksPrimaryCandidateEnabled {
             traceKernelBase = "renderBHKSCartesianPrimaryCandidate"
         } else {
-            traceKernelBase =
-                config.rayBundleActive ? "renderBHBundle" : "renderBHClassic"
+            traceKernelBase = config.volumePathCacheSweep
+                ? "renderBHClassicPathCache"
+                : (config.rayBundleActive ? "renderBHBundle" : "renderBHClassic")
         }
         // Global kernels write at full-frame indices into the frame collision
         // buffer; local kernels write at tile indices into the per-slot tile

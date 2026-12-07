@@ -74,6 +74,7 @@
 
 #include "Trace/KerrSchild/ks_disk_event.metalh"
 
+#include "Trace/KerrSchild/ks_path_cache.metalh"
 #include "Trace/KerrSchild/ks_primary_ray.metalh"
 
 #include "Trace/Dispatch/observer_diagnostic.metalh"

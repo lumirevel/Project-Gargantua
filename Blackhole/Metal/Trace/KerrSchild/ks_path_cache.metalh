@@ -1,0 +1,57 @@
+// KS volume path cache (docs/realism/27).  With a fixed camera in stationary
+// Kerr the outer geodesic (DP5 steps, conservation gates, event
+// certificates) is the same in every frame; only the slab march reads the
+// time-dependent eddy field.  A record pass stores every accepted step whose
+// march touched the slab, plus the loop state where the record ended; a
+// replay marches only those segments and resumes or finishes from the stored
+// state.  The replayed arithmetic is the fresh trace's, so a replayed frame
+// is byte-identical to a fresh one (checked per scene by the contract).
+
+#ifndef BH_KS_PATH_CACHE_METALH
+#define BH_KS_PATH_CACHE_METALH
+
+constant uint KSPathCacheModeOffV1 = 0u;
+constant uint KSPathCacheModeRecordV1 = 1u;
+constant uint KSPathCacheModeReplayV1 = 2u;
+
+// End kinds of a record.
+constant uint KSPathCacheEndNoneV1 = 0u;        // not recorded / uncacheable
+constant uint KSPathCacheEndContinueV1 = 1u;    // absorbed: loop state after that step
+constant uint KSPathCacheEndTerminalV1 = 2u;    // loop exit (escape, horizon, outer failure)
+
+constant uint KSPathCacheChunkSegsV1 = 32u;     // segments per pool chunk
+constant uint KSPathCacheSegFloat4V1 = 5u;      // float4 per segment
+// float4 per chunk: segments + one link word (x = next chunk as uint bits).
+constant uint KSPathCacheChunkFloat4V1 =
+    KSPathCacheChunkSegsV1 * KSPathCacheSegFloat4V1 + 1u;
+constant uint KSPathCacheNoChunkV1 = 0xFFFFFFFFu;
+
+// Host-visible (Swift twin: PathCacheArgsV1 / PathCacheRayV1).
+struct KSPathCacheArgsV1 {
+    uint mode;          // KSPathCacheMode*
+    uint bandOriginY;   // full-frame row of band row 0
+    uint bandWidth;     // full-frame width
+    uint bandHeight;    // rows in the band
+    uint poolChunks;    // pool capacity in chunks
+    uint pad0;
+    uint pad1;
+    uint pad2;
+};
+
+struct KSPathCacheRayV1 {
+    float4 sX;     // state X (continuation / terminal)
+    float4 sP;     // state P
+    float4 rhsX;   // stateRHS.dX (continuation)
+    float4 rhsP;   // stateRHS.dP
+    float4 f0;     // h, affine, lastAttemptedH, currentR
+    float4 f1;     // outer max embedded error, outer max |2H|, noise, 0
+    float4 f2;     // stateRHS.twoH, stateRHS.lDotP, 0, 0
+    uint4  u0;     // first chunk, segment count, end kind, terminal status
+    uint4  u1;     // accepted, rejected, attempts, 0
+};
+
+static inline device float4* ks_path_cache_chunk_v1(device float4* pool, uint chunk) {
+    return pool + size_t(chunk) * size_t(KSPathCacheChunkFloat4V1);
+}
+
+#endif // BH_KS_PATH_CACHE_METALH

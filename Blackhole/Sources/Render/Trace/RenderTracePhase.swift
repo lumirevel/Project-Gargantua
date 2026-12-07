@@ -79,6 +79,12 @@ struct RenderTracePhaseInput {
     let diskAtlasTex: MTLTexture
     let diskVol0Tex: MTLTexture
     let diskVol1Tex: MTLTexture
+    /// Volume path-cache sweep (docs/realism/27): trace only the tile rows
+    /// [bandOriginY, bandOriginY + bandHeight) (0 = whole frame) and bind the
+    /// cache.  The ledger expects the band's rays.
+    var bandOriginY: Int = 0
+    var bandHeight: Int = 0
+    var pathCache: RenderPathCacheBindingV1? = nil
 }
 
 struct RenderTracePhaseResult {
@@ -118,8 +124,9 @@ enum RenderTracePhase {
                     "traced-ray terminal expectation overflowed UInt64"]
             )
         }
+        let tracedRows = input.bandHeight > 0 ? input.bandHeight : input.height
         let (pixels, pixelOverflow) = UInt64(input.width)
-            .multipliedReportingOverflow(by: UInt64(input.height))
+            .multipliedReportingOverflow(by: UInt64(tracedRows))
         let (expected, rayOverflow) = pixels.multipliedReportingOverflow(
             by: raysPerPixel
         )

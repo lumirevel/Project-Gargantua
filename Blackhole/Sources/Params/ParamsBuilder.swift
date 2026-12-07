@@ -519,9 +519,11 @@ enum ParamsBuilder {
         fail("--disk-cloud-porosity on the thin disk is the mri-eddy gap model; use --source-model mri-eddy-thin-disk-v1")
     }
     // --disk-time-sweep T0:T1[:DT] --disk-time-sweep-dir DIR
-    // Trace once at --disk-time, then re-compose one frame per sweep time into
-    // DIR/f%03d.png. Valid only where the trace record does not depend on time:
-    // mri-eddy (profile 8) without porosity, whose gap test runs in the tracer.
+    // Thin route: trace once at --disk-time, then re-compose one frame per sweep
+    // time into DIR/f%03d.png. Valid only where the trace record does not
+    // depend on time: mri-eddy (profile 8) without porosity, whose gap test
+    // runs in the tracer.  KS volume route: every frame is traced, batches
+    // share a path cache (docs/realism/27).
     let diskTimeSweepSpec = stringArg("--disk-time-sweep", default: "")
     let diskTimeSweepDir = stringArg("--disk-time-sweep-dir", default: "")
     // --disk-time-sweep-start K resumes a sweep: frames K..n-1 of the same
@@ -555,7 +557,9 @@ enum ParamsBuilder {
         if realismProfileID != 8 && realismProfileID != 7 {
             fail("--disk-time-sweep supports only --source-model mri-eddy-thin-disk-v1 or an MRI mosaic-time library (the transport must be time-independent)", code: 2)
         }
-        if diskCloudPorosityArg > 0.0 {
+        // The KS volume sweep traces every frame (docs/realism/27), so the
+        // time-dependent gap decision is fine there.
+        if diskCloudPorosityArg > 0.0 && intArg("--disk-volume-ks-v1", default: 0) == 0 {
             fail("--disk-time-sweep cannot be combined with --disk-cloud-porosity: the gap decision is made in the tracer and depends on time; render porosity frames one by one", code: 2)
         }
         if cliArguments.contains("--serve") { fail("--disk-time-sweep cannot be combined with --serve", code: 2) }
@@ -1245,7 +1249,14 @@ enum ParamsBuilder {
             fail("mri-eddy-volume-v1 has no paper-grade admission; drop --science-certification/--paper-grade", code: 2)
         }
         if !diskTimeSweepTimes.isEmpty {
-            fail("mri-eddy-volume-v1 cannot use --disk-time-sweep: the medium is time-dependent, each frame needs its own trace", code: 2)
+            // The medium is time-dependent: every sweep frame is traced
+            // (docs/realism/27: path cache over batches of frames).
+            if mriEddyPhysicsVersion == 3 {
+                fail("the volume --disk-time-sweep (path cache) covers mri-eddy physics v1/v2, not the radiation table", code: 2)
+            }
+            if metricArg == 0 || kerrChartMode != 1 {
+                fail("the volume --disk-time-sweep needs --metric kerr --kerr-chart ks", code: 2)
+            }
         }
         if !(ksVolumeAspectArg > 0.0) || !ksVolumeAspectArg.isFinite || ksVolumeAspectArg > 10.0 {
             fail("--disk-cloud-aspect must be in (0, 10]", code: 2)
@@ -1776,6 +1787,10 @@ enum ParamsBuilder {
         config.diskTimeSweepTimes = diskTimeSweepTimes
         config.diskTimeSweepDir = diskTimeSweepDir
         config.diskTimeSweepStart = diskTimeSweepStart
+        config.volumePathCacheSweep = !diskTimeSweepTimes.isEmpty && ksVolumeEnabled
+        config.volumePathCacheEnabled = ProcessInfo.processInfo.environment["BH_PATH_CACHE"] != "0"
+        config.volumePathCacheMiB = max(64, intArg("--path-cache-mib", default: 2048))
+        config.diskTimeSweepBatch = max(1, intArg("--disk-time-sweep-batch", default: 8))
         config.diskOrbitalBoostArg = resolvedDiskOrbitalBoostArg
         config.diskRadialDriftArg = resolvedDiskRadialDriftArg
         config.diskTurbulenceArg = diskTurbulenceArg

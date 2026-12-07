@@ -26,6 +26,7 @@ $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_disk_event.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_fractional_state.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_medium_sample.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_observer_launch.metalh
+$(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_path_cache.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_primary_ray.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_radiation_table.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_slab_events.metalh
@@ -113,10 +114,12 @@ $(SRCROOT)/Blackhole/Sources/Render/Core/RenderOutputs.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RenderResourcePolicy.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RenderSetup.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RenderSetupKSTimelikeWorldline.swift
+$(SRCROOT)/Blackhole/Sources/Render/Core/RenderVolumeSweep.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/Resources.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/ScientificOutputQuarantine.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/ScientificOutputTransaction.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/ThinSourceLayerLedgerV1.swift
+$(SRCROOT)/Blackhole/Sources/Render/Core/VolumePathCacheV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Planning/RenderExecutionPlan.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/HistogramMath.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/Progress.swift
