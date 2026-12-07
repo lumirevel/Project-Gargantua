@@ -87,7 +87,8 @@ static inline bool trace_kerr_ks_volume_march_v1(
     thread float& absorbedFraction,
     thread bool& invalid,
     thread uint& retryReason,
-    texture2d<float, access::sample> tableTex)
+    texture2d<float, access::sample> tableTex,
+    bool modeTable)   // tableTex holds this frame's mri-eddy mode table (docs/realism/26)
 {
     absorbed = false;
     invalid = false;
@@ -220,8 +221,8 @@ static inline bool trace_kerr_ks_volume_march_v1(
                     float phiBL = fmod(bl.phi, 2.0 * M_PI);
                     if (phiBL < 0.0) phiBL += 2.0 * M_PI;
                     float dn = 0.0, vn = 1.0;
-                    if (disk_mri_eddy_field_v1(bl.r, phiBL, bl.t - observerT,
-                                               P, dn, vn)) {
+                    if (disk_mri_eddy_field_table_v1(bl.r, phiBL, bl.t - observerT,
+                                                     P, dn, vn, modeTable, tableTex)) {
                         fld.dn = dn;
                         fld.vn = vn;
                         fld.valid = 1u;

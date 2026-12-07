@@ -1975,125 +1975,106 @@ static inline float disk_mri_eddy_h_ratio_v2(float rM, float rInM, float a) {
     return isfinite(R) ? R : 0.0;
 }
 
-// dn: field / sqrt(undamped variance); vn: damped / undamped variance, so
-// dn / sqrt(vn) ~ N(0, 1).  Returns false where the field is undefined
-// (inside r_in, or a degenerate basis); callers then use the unmodulated disk.
-static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
-                                          constant Params& P,
-                                          thread float& dn, thread float& vn) {
-    constexpr uint modeCount = 24u;
-    constexpr float twoPi = 6.283185307179586;
-    constexpr float bandWidth = 0.6;
-    // EXPERIMENTAL calibration (exp/mri-eddy-calibrated-v2; see
-    // docs/realism/mri_eddy_literature_comparison_v1.md).  A two-orbit
-    // envelope lets shear, through the photospheric damping of wound modes,
-    // set the decorrelation: measured 1/e co-moving correlation time
-    // 0.56-0.71 orbits (v1, 0.5 orbits: 0.22), vs ~1 orbit in the
-    // literature.
-    // v1 (default): 0.5 orbits, isotropic births, Newtonian H with the 0.02
-    // floor -- bit-identical to the pre-v2 field.  v2 via --mri-eddy-physics.
-    bool physV2 = P.mriEddyPhysicsVersion == 2u;
-    float lifeOrbits = physV2 ? 2.0 : 0.5;
-    // Births favour radial wavevectors (k_phi = 0.2 k sin(theta)), so the
-    // correlation ellipse is ~4-7 : 1 along the flow and sheared to
-    // 9-12 deg trailing (literature 5-10 : 1, 7-19 deg).  v1 was isotropic
-    // (2-2.7 : 1, 21-29 deg).
-    float kPhiScale = physV2 ? 0.2 : 1.0;
-    // Azimuthal outer scale: m <= 3 global modes are attenuated.  Unchecked,
-    // shear winds them into near-axisymmetric rings that dominate the
-    // finite basis; global simulations do carry some low-m power, so this is
-    // a declared choice, not a claim that it is zero.
-    // EXPERIMENTAL: m^2 / (m^2 + mOuter^2) suppresses m <= 3 -- a declared
-    // look choice (no literature basis).  A science-only build passes
-    // MTL_PREPROCESSOR_DEFINITIONS='BH_MRI_EDDY_M_OUTER=0.0' together with
-    // SWIFT_ACTIVE_COMPILATION_CONDITIONS BH_MRI_EDDY_NO_M_ATTEN so the
-    // render-metadata ledger matches.
 #ifndef BH_MRI_EDDY_M_OUTER
 #define BH_MRI_EDDY_M_OUTER 4.0
 #endif
-    constexpr float mOuter = BH_MRI_EDDY_M_OUTER;
-    float rs = max(P.rs, 1e-6);
-    float rInM = max(2.0 * disk_inner_radius_m(P) / rs, 1.0);
-    if (!(rM > rInM) || !isfinite(rM)) return false;
-    float a = (P.metric == 1) ? clamp(P.spin, -0.9999, 0.9999) : 0.0;
-    float lnr = log(rM);
-    float tM = 2.8284271247 * P.diskFlowTime + tSlowM;
-    float omega = 1.0 / (pow(rM, 1.5) + a);
-    // dOmega/dln r for Omega = 1/(r^1.5 + a): -1.5 r^1.5 Omega^2.
-    float shearRate = 1.5 * pow(rM, 1.5) * omega * omega;
-    // Radiation-pressure-dominated Shakura-Sunyaev scale height
-    // H = (3/2)(mdot/eta)(1 - sqrt(r_in/r)) M, floored at gas-pressure-like
-    // H/r = 0.02 and capped at 0.3 (the thin-disk contract).
-    float eta = max(P.diskRadiativeEfficiency, 0.03);
-    float hM = 1.5 * (max(P.diskMdotEdd, 0.0) / eta) * max(1.0 - sqrt(rInM / rM), 0.0);
-    // EXPERIMENTAL: relativistic H (disk_mri_eddy_h_ratio_v2), unclamped;
-    // the 0.3 H/r cap below still bounds it.
-    float hOverR;
-    if (physV2) {
-        hM *= disk_mri_eddy_h_ratio_v2(rM, rInM, a);
-        hOverR = clamp(hM / rM, 0.005, 0.3);
-    } else {
-        hOverR = clamp(hM / rM, 0.02, 0.3);
-    }
-    // Radiative diffusion through the tau ~ 1 layer erases horizontal
-    // structure below ~2H: k_cut = 2 pi r / (2 H) per ln r (or per radian).
-    float kCut = clamp(3.14159265 / hOverR, 8.0, 80.0);
-    // Mode wavenumbers must not depend on r: m = round(k sin(theta)) would
-    // jump wherever k(r) crosses a half-integer and print radial seams.  The
-    // basis spans the full range once; H/r only enters through the damping.
+// Per-mode constants of the mri-eddy field (docs/realism/26): they depend only
+// on (band, layer, generation, n).  The field body and the per-frame table
+// kernel both call this, so the table holds the same binary32 values.
+static inline float4 disk_mri_eddy_mode_v1(uint gen, uint key, uint n, bool physV2,
+                                           float kPhiScale, float mOuter) {
+    constexpr float twoPi = 6.283185307179586;
     constexpr float kLo = 2.0;
     constexpr float logKSpan = 4.1588830834; // ln(128 / 2)
-
-    float u = lnr / bandWidth;
-    float b0f = floor(u);
-    float bt = u - b0f;
-    float delta = 0.0;
-    float varDamped = 0.0;
-    float varRef = 0.0;
-    for (uint bi = 0u; bi < 2u; ++bi) {
-        float bandF = b0f + float(bi);
-        float bandW = (bi == 0u) ? cos(0.5 * 3.14159265 * bt) : sin(0.5 * 3.14159265 * bt);
-        int bandI = int(bandF);
-        float rBand = exp(bandF * bandWidth);
-        float omegaBand = 1.0 / (pow(max(rBand, 1.0), 1.5) + a);
-        float tau = lifeOrbits * twoPi / max(omegaBand, 1e-6);
-        float bandOffset = disk_mri_eddy_hash01(as_type<uint>(bandI), 0x51u, 0x7Bu);
-        for (uint layer = 0u; layer < 2u; ++layer) {
-            float s = tM / tau + bandOffset + 0.5 * float(layer);
-            float genF = floor(s);
-            float f = s - genF;
-            float env = sin(3.14159265 * f) * bandW;
-            float age = f * tau;
-            uint gen = as_type<uint>(int(genF));
-            uint key = as_type<uint>(bandI) * 2654435761u + layer * 0x632BE5ABu;
-            for (uint n = 0u; n < modeCount; ++n) {
-                float hK = disk_mri_eddy_hash01(gen, key, n * 4u + 0u);
-                float hA = disk_mri_eddy_hash01(gen, key, n * 4u + 1u);
-                float hP = disk_mri_eddy_hash01(gen, key, n * 4u + 2u);
-                float k = kLo * exp(hK * logKSpan);
-                float ang = twoPi * hA;
-                float kr = k * cos(ang);
-                float m = physV2 ? floor(kPhiScale * k * sin(ang) + 0.5)
-                                 : floor(k * sin(ang) + 0.5);
-                if (abs(m) < 1.0) m = (sin(ang) >= 0.0) ? 1.0 : -1.0;
-                float w = pow(k, -0.3333333) * (k * k / (k * k + kLo * kLo))
-                        * (m * m / (m * m + mOuter * mOuter));
-                float krEff = kr + m * age * shearRate;
-                float kEff2 = krEff * krEff + m * m;
-                float damp = exp(-0.5 * kEff2 / (kCut * kCut));
-                float amp = env * w;
-                float phase = twoPi * hP + kr * lnr + m * (phi - omega * age);
-                delta += amp * damp * sin(phase);
-                varDamped += 0.5 * amp * amp * damp * damp;
-                varRef += 0.5 * amp * amp;
-            }
-        }
-    }
-    if (!(varRef > 1e-12)) return false;
-    dn = delta / sqrt(varRef);
-    vn = varDamped / varRef;
-    return isfinite(dn) && isfinite(vn) && vn > 0.0;
+    float hK = disk_mri_eddy_hash01(gen, key, n * 4u + 0u);
+    float hA = disk_mri_eddy_hash01(gen, key, n * 4u + 1u);
+    float hP = disk_mri_eddy_hash01(gen, key, n * 4u + 2u);
+    float k = kLo * exp(hK * logKSpan);
+    float ang = twoPi * hA;
+    float kr = k * cos(ang);
+    float m = physV2 ? floor(kPhiScale * k * sin(ang) + 0.5)
+                     : floor(k * sin(ang) + 0.5);
+    if (abs(m) < 1.0) m = (sin(ang) >= 0.0) ? 1.0 : -1.0;
+    float w = pow(k, -0.3333333) * (k * k / (k * k + kLo * kLo))
+            * (m * m / (m * m + mOuter * mOuter));
+    return float4(kr, m, w, hP);
 }
+
+// Per-frame mode table (texture, rgba32f, kMriEddyModeTableWidth x
+// kMriEddyModeTableHeight): texel (layer * 24 + n, band * G + gi) holds
+// disk_mri_eddy_mode_v1 of generation genHi - G + 1 + gi, genHi the
+// generation at retarded time 0 (+1); the last row is the header.
+constant uint kMriEddyModeTableModes = 24u;
+constant int kMriEddyModeTableBands = 16;
+constant int kMriEddyModeTableGens = 128;
+constant uint kMriEddyModeTableWidth = 48u;
+constant uint kMriEddyModeTableHeight = 2049u;   // 16 * 128 rows + header
+constant float kMriEddyModeTableMagic = 2611.0;
+
+static inline float disk_mri_eddy_mode_table_t0_v1(constant Params& P) {
+    return 2.8284271247 * P.diskFlowTime;
+}
+static inline int disk_mri_eddy_mode_table_row_v1(int bandI, uint layer, float genF, float tau,
+                                                  float bandOffset, constant Params& P) {
+    if (bandI < 0 || bandI >= kMriEddyModeTableBands) return -1;
+    int genHi = int(floor(disk_mri_eddy_mode_table_t0_v1(P) / tau + bandOffset
+                          + 0.5 * float(layer))) + 1;
+    int gi = int(genF) - (genHi - kMriEddyModeTableGens + 1);
+    return (gi >= 0 && gi < kMriEddyModeTableGens) ? bandI * kMriEddyModeTableGens + gi : -1;
+}
+// Header texels: (magic, t0, G, physics version), (spin, m_outer, 0, 0).
+static inline float4 disk_mri_eddy_mode_table_header0_v1(constant Params& P) {
+    return float4(kMriEddyModeTableMagic, disk_mri_eddy_mode_table_t0_v1(P),
+                  float(kMriEddyModeTableGens), float(P.mriEddyPhysicsVersion));
+}
+static inline float4 disk_mri_eddy_mode_table_header1_v1(constant Params& P) {
+    float a = (P.metric == 1) ? clamp(P.spin, -0.9999, 0.9999) : 0.0;
+    return float4(a, BH_MRI_EDDY_M_OUTER, 0.0, 0.0);
+}
+
+#define MRI_EDDY_FIELD_TABLE 0
+#include "mri_eddy_field_body.metalh"
+#undef MRI_EDDY_FIELD_TABLE
+#define MRI_EDDY_FIELD_TABLE 1
+#include "mri_eddy_field_body.metalh"
+#undef MRI_EDDY_FIELD_TABLE
+
+#if defined(BH_MRI_EDDY_MODE_TABLE_KERNEL) && (BH_MRI_EDDY_MODE_TABLE_KERNEL)
+// Fills the per-frame mode table (docs/realism/26), one thread per texel.
+kernel void mriEddyModeTableV1(constant Params& P [[buffer(0)]],
+                               texture2d<float, access::write> outTex [[texture(0)]],
+                               uint2 gid [[thread_position_in_grid]]) {
+    if (gid.x >= kMriEddyModeTableWidth || gid.y >= kMriEddyModeTableHeight) return;
+    int rows = kMriEddyModeTableBands * kMriEddyModeTableGens;
+    if (int(gid.y) == rows) {
+        float4 h = (gid.x == 0u) ? disk_mri_eddy_mode_table_header0_v1(P)
+                 : (gid.x == 1u) ? disk_mri_eddy_mode_table_header1_v1(P) : float4(0.0);
+        outTex.write(h, gid);
+        return;
+    }
+    // The same band / generation arithmetic as the field body.
+    constexpr float twoPi = 6.283185307179586;
+    constexpr float bandWidth = 0.6;
+    bool physV2 = P.mriEddyPhysicsVersion == 2u;
+    float lifeOrbits = physV2 ? 2.0 : 0.5;
+    float kPhiScale = physV2 ? 0.2 : 1.0;
+    constexpr float mOuter = BH_MRI_EDDY_M_OUTER;
+    float a = (P.metric == 1) ? clamp(P.spin, -0.9999, 0.9999) : 0.0;
+    uint layer = gid.x / kMriEddyModeTableModes, n = gid.x % kMriEddyModeTableModes;
+    int bandI = int(gid.y) / kMriEddyModeTableGens, gi = int(gid.y) % kMriEddyModeTableGens;
+    float bandF = float(bandI);
+    float rBand = exp(bandF * bandWidth);
+    float omegaBand = 1.0 / (pow(max(rBand, 1.0), 1.5) + a);
+    float tau = lifeOrbits * twoPi / max(omegaBand, 1e-6);
+    float bandOffset = disk_mri_eddy_hash01(as_type<uint>(bandI), 0x51u, 0x7Bu);
+    int genHi = int(floor(disk_mri_eddy_mode_table_t0_v1(P) / tau + bandOffset
+                          + 0.5 * float(layer))) + 1;
+    uint gen = as_type<uint>(genHi - kMriEddyModeTableGens + 1 + gi);
+    uint key = as_type<uint>(bandI) * 2654435761u + layer * 0x632BE5ABu;
+    outTex.write(disk_mri_eddy_mode_v1(gen, key, n, physV2, kPhiScale, mOuter), gid);
+}
+#endif
+
 
 // Standard normal CDF and its inverse (Abramowitz & Stegun 7.1.26 and
 // 26.2.23; |error| < 1.5e-7 and < 4.5e-4).  Used only for the gap threshold

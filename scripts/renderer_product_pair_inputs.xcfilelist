@@ -65,6 +65,7 @@ $(SRCROOT)/Blackhole/Metal/VolumeTransport/legacy.metal
 $(SRCROOT)/Blackhole/Metal/cie_cmf.metalh
 $(SRCROOT)/Blackhole/Metal/disk_models.metal
 $(SRCROOT)/Blackhole/Metal/gr_math.metal
+$(SRCROOT)/Blackhole/Metal/mri_eddy_field_body.metalh
 $(SRCROOT)/Blackhole/Metal/post_compose.metal
 $(SRCROOT)/Blackhole/Metal/spectrum_visible.metal
 $(SRCROOT)/Blackhole/Metal/volume_rt.metal
@@ -103,6 +104,7 @@ $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposePhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderSkyCatalogV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderThreadgroups.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MetalPipelines.swift
+$(SRCROOT)/Blackhole/Sources/Render/Core/MriEddyModeTableV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MriEddyVolumeLedgerV2.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/PipelineArchiveCache.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/RadiationTableV1.swift

@@ -32,6 +32,8 @@ struct RenderRuntime {
     let grmhdPhysicalUnitsPayloadSHA256: String
     let grmhdNativeGridPayloadSHA256: String
     let diskAtlasTex: MTLTexture
+    /// Per-frame mri-eddy mode table; when set, `diskAtlasTex` is its texture.
+    let mriEddyModeTable: MriEddyModeTableV1?
     let diskVol0Tex: MTLTexture
     let diskVol1Tex: MTLTexture
     let tracePipeline: MTLComputePipelineState
@@ -665,7 +667,10 @@ enum RenderSetup {
                 try device.makeComputePipelineState(function: function)
         }
 
-        let diskAtlasTex = makeFloat4Texture2D(
+        let mriEddyModeTable = try MriEddyModeTableV1.make(
+            device: device, library: loadedLibrary.library, params: params
+        )
+        let diskAtlasTex = mriEddyModeTable?.texture ?? makeFloat4Texture2D(
             device: device,
             width: Int(max(params.diskAtlasWidth, 1)),
             height: Int(max(params.diskAtlasHeight, 1)),
@@ -886,6 +891,7 @@ enum RenderSetup {
             grmhdPhysicalUnitsPayloadSHA256: abiSHA256(config.grmhdPhysicalUnitsV1),
             grmhdNativeGridPayloadSHA256: abiSHA256(config.grmhdNativeGridV1),
             diskAtlasTex: diskAtlasTex,
+            mriEddyModeTable: mriEddyModeTable,
             diskVol0Tex: diskVol0Tex,
             diskVol1Tex: diskVol1Tex,
             tracePipeline: pipelines.tracePipeline,

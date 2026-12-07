@@ -53,6 +53,7 @@ struct RenderMeta: Codable {
     var metalFunctionConstantVisibleEmissionMode: UInt32
     var metalFunctionConstantCovariantGRMHDRT: UInt32
     var metalFunctionConstantKerrChart: UInt32
+    var mriEddyModeTable: Bool   // docs/realism/26: per-frame mode table in the KS volume march
     var metalCollisionTraceKernelName: String
     var metalLinearTraceKernelName: String
     var metalTraceExecutionKernelName: String
@@ -1410,6 +1411,7 @@ enum RenderOutputs {
             metalFunctionConstantVisibleEmissionMode: runtime.metalFunctionConstantVisibleEmissionMode,
             metalFunctionConstantCovariantGRMHDRT: runtime.metalFunctionConstantCovariantGRMHDRT,
             metalFunctionConstantKerrChart: runtime.metalFunctionConstantKerrChart,
+            mriEddyModeTable: runtime.mriEddyModeTable != nil,
             metalCollisionTraceKernelName: runtime.collisionTraceKernelName,
             metalLinearTraceKernelName: runtime.linearTraceKernelName,
             metalTraceExecutionKernelName: metalTraceExecutionKernelName,

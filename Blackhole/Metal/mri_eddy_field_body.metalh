@@ -1,0 +1,135 @@
+// mri-eddy dissipation field body (docs/realism/26_mri_eddy_mode_table_v1.md).
+// Included twice by disk_models.metal: MRI_EDDY_FIELD_TABLE 0 defines
+// disk_mri_eddy_field_v1 (every caller), 1 defines
+// disk_mri_eddy_field_table_v1 (the KS volume march), which reads the per-mode
+// constants from the per-frame mode table where it covers the
+// (band, layer, generation).  One body, so the field has one definition.
+
+// dn: field / sqrt(undamped variance); vn: damped / undamped variance, so
+// dn / sqrt(vn) ~ N(0, 1).  Returns false where the field is undefined
+// (inside r_in, or a degenerate basis); callers then use the unmodulated disk.
+#if MRI_EDDY_FIELD_TABLE
+static inline bool disk_mri_eddy_field_table_v1(float rM, float phi, float tSlowM,
+                                                constant Params& P,
+                                                thread float& dn, thread float& vn,
+                                                bool useTable,
+                                                texture2d<float, access::sample> modeTex) {
+#else
+static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
+                                          constant Params& P,
+                                          thread float& dn, thread float& vn) {
+#endif
+    constexpr uint modeCount = 24u;
+    constexpr float twoPi = 6.283185307179586;
+    constexpr float bandWidth = 0.6;
+    // EXPERIMENTAL calibration (exp/mri-eddy-calibrated-v2; see
+    // docs/realism/mri_eddy_literature_comparison_v1.md).  A two-orbit
+    // envelope lets shear, through the photospheric damping of wound modes,
+    // set the decorrelation: measured 1/e co-moving correlation time
+    // 0.56-0.71 orbits (v1, 0.5 orbits: 0.22), vs ~1 orbit in the
+    // literature.
+    // v1 (default): 0.5 orbits, isotropic births, Newtonian H with the 0.02
+    // floor -- bit-identical to the pre-v2 field.  v2 via --mri-eddy-physics.
+    bool physV2 = P.mriEddyPhysicsVersion == 2u;
+    float lifeOrbits = physV2 ? 2.0 : 0.5;
+    // Births favour radial wavevectors (k_phi = 0.2 k sin(theta)), so the
+    // correlation ellipse is ~4-7 : 1 along the flow and sheared to
+    // 9-12 deg trailing (literature 5-10 : 1, 7-19 deg).  v1 was isotropic
+    // (2-2.7 : 1, 21-29 deg).
+    float kPhiScale = physV2 ? 0.2 : 1.0;
+    // Azimuthal outer scale: m <= 3 global modes are attenuated.  Unchecked,
+    // shear winds them into near-axisymmetric rings that dominate the
+    // finite basis; global simulations do carry some low-m power, so this is
+    // a declared choice, not a claim that it is zero.
+    // EXPERIMENTAL: m^2 / (m^2 + mOuter^2) suppresses m <= 3 -- a declared
+    // look choice (no literature basis).  A science-only build passes
+    // MTL_PREPROCESSOR_DEFINITIONS='BH_MRI_EDDY_M_OUTER=0.0' together with
+    // SWIFT_ACTIVE_COMPILATION_CONDITIONS BH_MRI_EDDY_NO_M_ATTEN so the
+    // render-metadata ledger matches.
+#ifndef BH_MRI_EDDY_M_OUTER
+#define BH_MRI_EDDY_M_OUTER 4.0
+#endif
+    constexpr float mOuter = BH_MRI_EDDY_M_OUTER;
+    float rs = max(P.rs, 1e-6);
+    float rInM = max(2.0 * disk_inner_radius_m(P) / rs, 1.0);
+    if (!(rM > rInM) || !isfinite(rM)) return false;
+    float a = (P.metric == 1) ? clamp(P.spin, -0.9999, 0.9999) : 0.0;
+    float lnr = log(rM);
+    float tM = 2.8284271247 * P.diskFlowTime + tSlowM;
+    float omega = 1.0 / (pow(rM, 1.5) + a);
+    // dOmega/dln r for Omega = 1/(r^1.5 + a): -1.5 r^1.5 Omega^2.
+    float shearRate = 1.5 * pow(rM, 1.5) * omega * omega;
+    // Radiation-pressure-dominated Shakura-Sunyaev scale height
+    // H = (3/2)(mdot/eta)(1 - sqrt(r_in/r)) M, floored at gas-pressure-like
+    // H/r = 0.02 and capped at 0.3 (the thin-disk contract).
+    float eta = max(P.diskRadiativeEfficiency, 0.03);
+    float hM = 1.5 * (max(P.diskMdotEdd, 0.0) / eta) * max(1.0 - sqrt(rInM / rM), 0.0);
+    // EXPERIMENTAL: relativistic H (disk_mri_eddy_h_ratio_v2), unclamped;
+    // the 0.3 H/r cap below still bounds it.
+    float hOverR;
+    if (physV2) {
+        hM *= disk_mri_eddy_h_ratio_v2(rM, rInM, a);
+        hOverR = clamp(hM / rM, 0.005, 0.3);
+    } else {
+        hOverR = clamp(hM / rM, 0.02, 0.3);
+    }
+    // Radiative diffusion through the tau ~ 1 layer erases horizontal
+    // structure below ~2H: k_cut = 2 pi r / (2 H) per ln r (or per radian).
+    float kCut = clamp(3.14159265 / hOverR, 8.0, 80.0);
+    // Mode wavenumbers (disk_mri_eddy_mode_v1) must not depend on r: m = round(k sin(theta)) would
+    // jump wherever k(r) crosses a half-integer and print radial seams.  The
+    // basis spans the full range once; H/r only enters through the damping.
+
+    float u = lnr / bandWidth;
+    float b0f = floor(u);
+    float bt = u - b0f;
+    float delta = 0.0;
+    float varDamped = 0.0;
+    float varRef = 0.0;
+    for (uint bi = 0u; bi < 2u; ++bi) {
+        float bandF = b0f + float(bi);
+        float bandW = (bi == 0u) ? cos(0.5 * 3.14159265 * bt) : sin(0.5 * 3.14159265 * bt);
+        int bandI = int(bandF);
+        float rBand = exp(bandF * bandWidth);
+        float omegaBand = 1.0 / (pow(max(rBand, 1.0), 1.5) + a);
+        float tau = lifeOrbits * twoPi / max(omegaBand, 1e-6);
+        float bandOffset = disk_mri_eddy_hash01(as_type<uint>(bandI), 0x51u, 0x7Bu);
+        for (uint layer = 0u; layer < 2u; ++layer) {
+            float s = tM / tau + bandOffset + 0.5 * float(layer);
+            float genF = floor(s);
+            float f = s - genF;
+            float env = sin(3.14159265 * f) * bandW;
+            float age = f * tau;
+            uint gen = as_type<uint>(int(genF));
+            uint key = as_type<uint>(bandI) * 2654435761u + layer * 0x632BE5ABu;
+#if MRI_EDDY_FIELD_TABLE
+            // Row of this (band, layer, generation) in the per-frame mode
+            // table, or -1: outside the table, computed directly.
+            int row = -1;
+            if (useTable) row = disk_mri_eddy_mode_table_row_v1(bandI, layer, genF, tau, bandOffset, P);
+#endif
+            for (uint n = 0u; n < modeCount; ++n) {
+#if MRI_EDDY_FIELD_TABLE
+                float4 md = (row >= 0)
+                    ? modeTex.read(uint2(layer * kMriEddyModeTableModes + n, uint(row)))
+                    : disk_mri_eddy_mode_v1(gen, key, n, physV2, kPhiScale, mOuter);
+#else
+                float4 md = disk_mri_eddy_mode_v1(gen, key, n, physV2, kPhiScale, mOuter);
+#endif
+                float kr = md.x, m = md.y, w = md.z, hP = md.w;
+                float krEff = kr + m * age * shearRate;
+                float kEff2 = krEff * krEff + m * m;
+                float damp = exp(-0.5 * kEff2 / (kCut * kCut));
+                float amp = env * w;
+                float phase = twoPi * hP + kr * lnr + m * (phi - omega * age);
+                delta += amp * damp * sin(phase);
+                varDamped += 0.5 * amp * amp * damp * damp;
+                varRef += 0.5 * amp * amp;
+            }
+        }
+    }
+    if (!(varRef > 1e-12)) return false;
+    dn = delta / sqrt(varRef);
+    vn = varDamped / varRef;
+    return isfinite(dn) && isfinite(vn) && vn > 0.0;
+}

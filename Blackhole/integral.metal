@@ -16,6 +16,7 @@ using namespace metal;
 #include "Metal/gr_math.metal"
 #undef BH_INCLUDE_GR_MATH
 
+#define BH_MRI_EDDY_MODE_TABLE_KERNEL 1   // the trace unit owns the table kernel
 #define BH_INCLUDE_DISK_MODELS 1
 #include "Metal/disk_models.metal"
 #undef BH_INCLUDE_DISK_MODELS

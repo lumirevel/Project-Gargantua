@@ -508,6 +508,7 @@ enum RenderExecution {
             traceResult = cachedTraceResult
         } else if config.taaSamplesArg > 1 && plan.flags.effectiveUseLinear32Intermediate {
             if !quiet { print("taa: temporal anti-aliasing enabled, samples=\(config.taaSamplesArg) (sub-pixel jitter, linear-HDR accumulation)") }
+            runtime.mriEddyModeTable?.refresh(params: params, queue: queue)
             traceResult = try RenderTAAAccumulation.run(
                 samples: config.taaSamplesArg,
                 params: params,
@@ -522,6 +523,7 @@ enum RenderExecution {
             if config.taaSamplesArg > 1 && !quiet {
                 print("warn: --taa-samples \(config.taaSamplesArg) ignored (requires the HDR intermediate compose path); rendering a single pass")
             }
+            runtime.mriEddyModeTable?.refresh(params: params, queue: queue)
             traceResult = try RenderTracePhase.execute(makeTraceInput(params))
         }
 

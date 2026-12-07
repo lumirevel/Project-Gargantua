@@ -152,6 +152,24 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
         info.noise = 30.0;
         return false;
     }
+    // Per-frame mri-eddy mode table (docs/realism/26) in the atlas slot,
+    // which this route does not otherwise use.  A texture of the table's size
+    // must carry this frame's header, else the ray fails closed (noise 36):
+    // a stale table would change the field silently.
+    bool volModeTable = false;
+    if (volumeMode && P.mriEddyPhysicsVersion != 3u &&
+        diskAtlasTex.get_width() == kMriEddyModeTableWidth &&
+        diskAtlasTex.get_height() == kMriEddyModeTableHeight) {
+        uint hy = kMriEddyModeTableHeight - 1u;
+        bool ok = all(diskAtlasTex.read(uint2(0u, hy)) == disk_mri_eddy_mode_table_header0_v1(P)) &&
+                  all(diskAtlasTex.read(uint2(1u, hy)) == disk_mri_eddy_mode_table_header1_v1(P));
+        if (!ok) {
+            info.terminalStatus = RayTerminalStatusInvalidState;
+            info.noise = 36.0;
+            return false;
+        }
+        volModeTable = true;
+    }
 
     float h = max(P.h, 1.0e-6);
     float hMin = max(min(P.h * 0.0001, 1.0e-5), 1.0e-7);
@@ -370,7 +388,7 @@ static inline bool trace_kerr_ks_thin_surface_ray_v1(constant Params& P,
                     integrationSpin, mass, gate, volMedium, rayConstants,
                     P, a, O.eventBL.x, massLen, volStep, diskEvent,
                     volAbsorbed, volAbsorbedFraction, volInvalid,
-                    volRetryReason, diskAtlasTex
+                    volRetryReason, diskAtlasTex, volModeTable
                 );
             } else {
                 diskResolved = trace_kerr_ks_disk_event_v1(
