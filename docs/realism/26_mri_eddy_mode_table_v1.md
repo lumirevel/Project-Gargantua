@@ -1,6 +1,7 @@
 # MRI eddy mode table v1 (physics: performance, identity-preserving)
 
-Status: contract v1 fixed 2026-12-07, before any validation run.
+Status: contract v1 fixed 2026-12-07, before any validation run.  Result v1
+(2026-12-08): M0, M1, M3 PASS; M2 not executable (see below).
 
 Parent: `fe13602` (wip).  Agreed order 2026-12-07 (doc 25): the volume eddy
 field cost is item 2; the analytic thin route (doc 25) is parked.
@@ -104,8 +105,63 @@ Other routes (M0), 640 x 360 unless noted:
   `trace in-flight N -> 1` backoff is rerun, its log kept.  U6 and the
   whole-frame wall time are reported.
 
+### Runner fixes (written before U4, U5 and M2 produced any frame)
+
+The first pass (2026-12-07) rendered M0, U1 - U3 and U6.  Two runner bugs
+stopped the rest; neither scene nor threshold changes:
+
+- U4 and U5 (physics v2) exited with code 2 in 0.1 s for parent and product
+  alike: the v2 KS volume route derives eta from the spin and rejects an
+  explicit `--disk-radiative-efficiency` that differs from it.  The rerun
+  drops that flag for U4 and U5 only (the route then uses the Novikov-Thorne
+  eta, as it would anyway).
+- M2 copied the collision discard path instead of the frame.  The rerun adds
+  `--hdr-out` and compares the HDR raw (and the PNG) after each frame.
+
 A failure is reported as a failure.  Thresholds are not changed after a
 result; a follow-up needs a new contract version written before its run.
+
+## Result v1 (2026-12-07 / 08)
+
+Product: `d01bea3` (code), built from the identical tree as wt_mtd /
+dd_mtd.  Parent `fe13602` (wt_cdup / dd_par).  Logs and raws:
+/private/tmp/bh_ks/val26 (`val.sh`, `val_u45.sh`, `serve_m2.py`,
+`score.py`).  No run was cancelled or backed off; nothing failed closed.
+
+- **M0 PASS.** N1, N2 (collisions), N3: product == parent (`cmp`).
+- **M1 PASS.** U1 - U6 HDR raws: table on == parent and table off ==
+  parent, all six.  Every table-on log says "mode table: on", every
+  table-off log "mode table: off".
+- **M2 NOT EXECUTABLE (not a pass).**  The parent refuses the disk-time
+  `reconfig` on this route itself: `SERVE_ERROR 1 reconfig ... Code=142
+  "warm reconfig changed a Metal specialization or immutable disk product
+  ...; restart the render runtime"` (parent and product alike); `time`
+  commands need an atlas stack (Risks).  So no warm path changes
+  diskFlowTime on the KS volume route today, and the refill on a changed
+  key is not exercised in one process.  The first warm frame (disk time 0,
+  320 x 180) was byte-identical to the parent (HDR and PNG).  A refill test
+  needs an in-process multi-frame path (the video loop); it becomes a gate
+  of the contract that adds that path.
+- **M3 PASS.** Summed trace GPU time, median of three interleaved pairs
+  (s):
+
+| scene | parent runs | product runs | ratio |
+| --- | --- | --- | --- |
+| U1 | 119.6, 129.6, 119.4 | 75.1, 84.9, 75.0 | 0.628 |
+| U2 | 96.9, 101.7, 97.0 | 66.6, 73.0, 66.6 | 0.687 |
+| U3 | 105.4, 105.2, 105.6 | 86.0, 86.1, 86.2 | 0.817 |
+| U4 | 172.6, 192.2, 184.3 | 128.8, 125.5, 126.1 | 0.684 |
+| U5 | 209.9, 203.2, 201.6 | 125.2, 130.5, 125.5 | 0.618 |
+
+  Every scene <= 0.85; geometric mean 0.683 <= 0.75.  Reported: U6
+  (320 x 180, SSAA 2) 112.2 -> 80.7 s (0.719, one pair); wall time U1
+  1:01 -> 0:39, U5 1:44 -> 1:05.
+
+Runner errors in the first pass (fixed before the affected scenes ran, see
+"Runner fixes"): U4/U5 rejected `--disk-radiative-efficiency` (code 2,
+0.1 s, parent and product); M2 copied the collision discard path, then
+missed the HDR because `run_pipeline.sh` consumes `--hdr-out` (the M2
+argv now appends `--hdr-intermediate --hdr-out`).
 
 ## Risks
 
