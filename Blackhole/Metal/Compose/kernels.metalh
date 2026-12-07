@@ -1756,12 +1756,25 @@ static inline float3 comp_mri_preview_eye_tile_bilinear(device const float4* inL
     return mix(mix(c00, c10, tx), mix(c01, c11, tx), ty);
 }
 
-static inline float3 comp_mri_preview_eye_psf_full(device const float4* inLinear,
+template <bool kFull>
+static inline float3 comp_mri_preview_eye_rgb(device const float4* inLinear, uint x, uint y, constant ComposeParams& C)
+{
+    return kFull ? comp_mri_preview_eye_full_rgb(inLinear, x, y, C) : comp_mri_preview_eye_tile_rgb(inLinear, x, y, C);
+}
+template <bool kFull>
+static inline float3 comp_mri_preview_eye_bilinear(device const float4* inLinear, float2 pos, constant ComposeParams& C)
+{
+    return kFull ? comp_mri_preview_eye_full_bilinear(inLinear, pos, C)
+                 : comp_mri_preview_eye_tile_bilinear(inLinear, pos, C);
+}
+
+template <bool kFull>
+static inline float3 comp_mri_preview_eye_psf(device const float4* inLinear,
                                                    uint srcX,
                                                    uint srcY,
                                                    constant ComposeParams& C)
 {
-    float3 center = comp_mri_preview_eye_full_rgb(inLinear, srcX, srcY, C);
+    float3 center = comp_mri_preview_eye_rgb<kFull>(inLinear, srcX, srcY, C);
     float sigma = max(C.cameraPsfSigmaPx, 1e-3);
     float inv2s2 = 0.5 / max(sigma * sigma, 1e-6);
     float w0 = 1.0;
@@ -1769,17 +1782,17 @@ static inline float3 comp_mri_preview_eye_psf_full(device const float4* inLinear
     float w2 = exp(-2.0 * inv2s2);
 
     uint xL = (srcX > 0u) ? (srcX - 1u) : 0u;
-    uint xR = min(srcX + 1u, C.fullInputWidth - 1u);
+    uint xR = min(srcX + 1u, comp_lin_w<kFull>(C) - 1u);
     uint yD = (srcY > 0u) ? (srcY - 1u) : 0u;
-    uint yU = min(srcY + 1u, C.fullInputHeight - 1u);
-    float3 cL = comp_mri_preview_eye_full_rgb(inLinear, xL, srcY, C);
-    float3 cR = comp_mri_preview_eye_full_rgb(inLinear, xR, srcY, C);
-    float3 cD = comp_mri_preview_eye_full_rgb(inLinear, srcX, yD, C);
-    float3 cU = comp_mri_preview_eye_full_rgb(inLinear, srcX, yU, C);
-    float3 cLD = comp_mri_preview_eye_full_rgb(inLinear, xL, yD, C);
-    float3 cLU = comp_mri_preview_eye_full_rgb(inLinear, xL, yU, C);
-    float3 cRD = comp_mri_preview_eye_full_rgb(inLinear, xR, yD, C);
-    float3 cRU = comp_mri_preview_eye_full_rgb(inLinear, xR, yU, C);
+    uint yU = min(srcY + 1u, comp_lin_h<kFull>(C) - 1u);
+    float3 cL = comp_mri_preview_eye_rgb<kFull>(inLinear, xL, srcY, C);
+    float3 cR = comp_mri_preview_eye_rgb<kFull>(inLinear, xR, srcY, C);
+    float3 cD = comp_mri_preview_eye_rgb<kFull>(inLinear, srcX, yD, C);
+    float3 cU = comp_mri_preview_eye_rgb<kFull>(inLinear, srcX, yU, C);
+    float3 cLD = comp_mri_preview_eye_rgb<kFull>(inLinear, xL, yD, C);
+    float3 cLU = comp_mri_preview_eye_rgb<kFull>(inLinear, xL, yU, C);
+    float3 cRD = comp_mri_preview_eye_rgb<kFull>(inLinear, xR, yD, C);
+    float3 cRU = comp_mri_preview_eye_rgb<kFull>(inLinear, xR, yU, C);
     center = comp_eye_caustic_spike_filter(center, cL, cR, cD, cU,
                                            cLD, cLU, cRD, cRU, C);
 
@@ -1796,70 +1809,15 @@ static inline float3 comp_mri_preview_eye_psf_full(device const float4* inLinear
     float rB = 4.0 + 4.8 * sigma;
     float sx = float(srcX);
     float sy = float(srcY);
-    float3 hAXp = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx + rA, sy), C), C);
-    float3 hAXm = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx - rA, sy), C), C);
-    float3 hAYp = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx, sy + rA), C), C);
-    float3 hAYm = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx, sy - rA), C), C);
+    float3 hAXp = comp_flare_bright_pass_scene(comp_mri_preview_eye_bilinear<kFull>(inLinear, float2(sx + rA, sy), C), C);
+    float3 hAXm = comp_flare_bright_pass_scene(comp_mri_preview_eye_bilinear<kFull>(inLinear, float2(sx - rA, sy), C), C);
+    float3 hAYp = comp_flare_bright_pass_scene(comp_mri_preview_eye_bilinear<kFull>(inLinear, float2(sx, sy + rA), C), C);
+    float3 hAYm = comp_flare_bright_pass_scene(comp_mri_preview_eye_bilinear<kFull>(inLinear, float2(sx, sy - rA), C), C);
     float d = 0.70710678 * rB;
-    float3 hBDp = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx + d, sy + d), C), C);
-    float3 hBDm = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx - d, sy + d), C), C);
-    float3 hBCp = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx + d, sy - d), C), C);
-    float3 hBCm = comp_flare_bright_pass_scene(comp_mri_preview_eye_full_bilinear(inLinear, float2(sx - d, sy - d), C), C);
-    float3 haloA = (hAXp + hAXm + hAYp + hAYm) * 0.25;
-    float3 haloB = (hBDp + hBDm + hBCp + hBCm) * 0.25;
-    float3 halo = 0.68 * haloA + 0.32 * haloB;
-    return out + wing * halo;
-}
-
-static inline float3 comp_mri_preview_eye_psf_tile(device const float4* inLinear,
-                                                   uint lx,
-                                                   uint ly,
-                                                   constant ComposeParams& C)
-{
-    float3 center = comp_mri_preview_eye_tile_rgb(inLinear, lx, ly, C);
-    float sigma = max(C.cameraPsfSigmaPx, 1e-3);
-    float inv2s2 = 0.5 / max(sigma * sigma, 1e-6);
-    float w0 = 1.0;
-    float w1 = exp(-1.0 * inv2s2);
-    float w2 = exp(-2.0 * inv2s2);
-
-    uint xL = (lx > 0u) ? (lx - 1u) : 0u;
-    uint xR = min(lx + 1u, C.tileWidth - 1u);
-    uint yD = (ly > 0u) ? (ly - 1u) : 0u;
-    uint yU = min(ly + 1u, C.tileHeight - 1u);
-    float3 cL = comp_mri_preview_eye_tile_rgb(inLinear, xL, ly, C);
-    float3 cR = comp_mri_preview_eye_tile_rgb(inLinear, xR, ly, C);
-    float3 cD = comp_mri_preview_eye_tile_rgb(inLinear, lx, yD, C);
-    float3 cU = comp_mri_preview_eye_tile_rgb(inLinear, lx, yU, C);
-    float3 cLD = comp_mri_preview_eye_tile_rgb(inLinear, xL, yD, C);
-    float3 cLU = comp_mri_preview_eye_tile_rgb(inLinear, xL, yU, C);
-    float3 cRD = comp_mri_preview_eye_tile_rgb(inLinear, xR, yD, C);
-    float3 cRU = comp_mri_preview_eye_tile_rgb(inLinear, xR, yU, C);
-    center = comp_eye_caustic_spike_filter(center, cL, cR, cD, cU,
-                                           cLD, cLU, cRD, cRU, C);
-
-    float3 sum = center * w0;
-    float wSum = w0;
-    sum += (cL + cR + cD + cU) * w1;
-    wSum += 4.0 * w1;
-    sum += (cLD + cLU + cRD + cRU) * w2;
-    wSum += 4.0 * w2;
-    float3 out = sum / max(wSum, 1e-8);
-
-    float wing = comp_psf_wing_strength(4u, C);
-    float rA = 1.8 + 2.2 * sigma;
-    float rB = 4.0 + 4.8 * sigma;
-    float sx = float(lx);
-    float sy = float(ly);
-    float3 hAXp = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx + rA, sy), C), C);
-    float3 hAXm = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx - rA, sy), C), C);
-    float3 hAYp = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx, sy + rA), C), C);
-    float3 hAYm = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx, sy - rA), C), C);
-    float d = 0.70710678 * rB;
-    float3 hBDp = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx + d, sy + d), C), C);
-    float3 hBDm = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx - d, sy + d), C), C);
-    float3 hBCp = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx + d, sy - d), C), C);
-    float3 hBCm = comp_flare_bright_pass_scene(comp_mri_preview_eye_tile_bilinear(inLinear, float2(sx - d, sy - d), C), C);
+    float3 hBDp = comp_flare_bright_pass_scene(comp_mri_preview_eye_bilinear<kFull>(inLinear, float2(sx + d, sy + d), C), C);
+    float3 hBDm = comp_flare_bright_pass_scene(comp_mri_preview_eye_bilinear<kFull>(inLinear, float2(sx - d, sy + d), C), C);
+    float3 hBCp = comp_flare_bright_pass_scene(comp_mri_preview_eye_bilinear<kFull>(inLinear, float2(sx + d, sy - d), C), C);
+    float3 hBCm = comp_flare_bright_pass_scene(comp_mri_preview_eye_bilinear<kFull>(inLinear, float2(sx - d, sy - d), C), C);
     float3 haloA = (hAXp + hAXm + hAYp + hAYm) * 0.25;
     float3 haloB = (hBDp + hBDm + hBCp + hBCm) * 0.25;
     float3 halo = 0.68 * haloA + 0.32 * haloB;
@@ -1885,56 +1843,37 @@ static inline float comp_mri_preview_eye_glare_source_y(float3 sceneRgb,
                float3(0.2126, 0.7152, 0.0722));
 }
 
-static inline float comp_mri_preview_eye_scene_surround_full(device const float4* inLinear,
+template <bool kFull>
+static inline float comp_mri_preview_eye_scene_surround(device const float4* inLinear,
                                                              uint srcX,
                                                              uint srcY,
                                                              constant ComposeParams& C)
 {
     int ix = int(srcX), iy = int(srcY);
-    int maxX = int(max(C.fullInputWidth, 1u)) - 1;
-    int maxY = int(max(C.fullInputHeight, 1u)) - 1;
+    int maxX = int(max(comp_lin_w<kFull>(C), 1u)) - 1;
+    int maxY = int(max(comp_lin_h<kFull>(C), 1u)) - 1;
     int rNear = max(2, int(max(C.downsample, 1u)) * 3);
     int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
     const float3 lumaW = float3(0.2126, 0.7152, 0.0722);
     float y = 0.0;
-    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), 0.0), lumaW);
     return y / 6.0;
 }
 
-static inline float comp_mri_preview_eye_scene_surround_tile(device const float4* inLinear,
-                                                             uint lx,
-                                                             uint ly,
-                                                             constant ComposeParams& C)
-{
-    int ix = int(lx), iy = int(ly);
-    int maxX = int(max(C.tileWidth, 1u)) - 1;
-    int maxY = int(max(C.tileHeight, 1u)) - 1;
-    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
-    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
-    const float3 lumaW = float3(0.2126, 0.7152, 0.0722);
-    float y = 0.0;
-    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), 0.0), lumaW);
-    return y / 6.0;
-}
-
-static inline float comp_mri_preview_eye_scene_glare_full(device const float4* inLinear,
+template <bool kFull>
+static inline float comp_mri_preview_eye_scene_glare(device const float4* inLinear,
                                                           uint srcX,
                                                           uint srcY,
                                                           constant ComposeParams& C)
 {
     int ix = int(srcX), iy = int(srcY);
-    int maxX = int(max(C.fullInputWidth, 1u)) - 1;
-    int maxY = int(max(C.fullInputHeight, 1u)) - 1;
+    int maxX = int(max(comp_lin_w<kFull>(C), 1u)) - 1;
+    int maxY = int(max(comp_lin_h<kFull>(C), 1u)) - 1;
     int rNear = max(2, int(max(C.downsample, 1u)) * 3);
     int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
     float nearW = 1.0;
@@ -1942,112 +1881,51 @@ static inline float comp_mri_preview_eye_scene_glare_full(device const float4* i
     float farW = comp_eye_glare_weight(float(rFar), float(rNear), C);
     float farDiagW = comp_eye_glare_weight(float(rFar) * 1.41421356, float(rNear), C);
     float y = 0.0, yMax = 0.0;
-#define MRI_EYE_GLARE_FULL(DX, DY, W) do { \
+#define MRI_EYE_GLARE_T(DX, DY, W) do { \
     float s = comp_mri_preview_eye_glare_source_y( \
-        comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + (DX), 0, maxX)), uint(clamp(iy + (DY), 0, maxY)), C), C); \
+        comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix + (DX), 0, maxX)), uint(clamp(iy + (DY), 0, maxY)), C), C); \
     y += (W) * s; yMax = max(yMax, (W) * s); \
 } while (0)
-    MRI_EYE_GLARE_FULL(-rNear, 0, nearW);
-    MRI_EYE_GLARE_FULL( rNear, 0, nearW);
-    MRI_EYE_GLARE_FULL(0, -rNear, nearW);
-    MRI_EYE_GLARE_FULL(0,  rNear, nearW);
-    MRI_EYE_GLARE_FULL(-rNear, -rNear, nearDiagW);
-    MRI_EYE_GLARE_FULL( rNear, -rNear, nearDiagW);
-    MRI_EYE_GLARE_FULL(-rNear,  rNear, nearDiagW);
-    MRI_EYE_GLARE_FULL( rNear,  rNear, nearDiagW);
-    MRI_EYE_GLARE_FULL(-rFar, 0, farW);
-    MRI_EYE_GLARE_FULL( rFar, 0, farW);
-    MRI_EYE_GLARE_FULL(0, -rFar, farW);
-    MRI_EYE_GLARE_FULL(0,  rFar, farW);
-    MRI_EYE_GLARE_FULL(-rFar, -rFar, farDiagW);
-    MRI_EYE_GLARE_FULL( rFar, -rFar, farDiagW);
-    MRI_EYE_GLARE_FULL(-rFar,  rFar, farDiagW);
-    MRI_EYE_GLARE_FULL( rFar,  rFar, farDiagW);
-#undef MRI_EYE_GLARE_FULL
+    MRI_EYE_GLARE_T(-rNear, 0, nearW);
+    MRI_EYE_GLARE_T( rNear, 0, nearW);
+    MRI_EYE_GLARE_T(0, -rNear, nearW);
+    MRI_EYE_GLARE_T(0,  rNear, nearW);
+    MRI_EYE_GLARE_T(-rNear, -rNear, nearDiagW);
+    MRI_EYE_GLARE_T( rNear, -rNear, nearDiagW);
+    MRI_EYE_GLARE_T(-rNear,  rNear, nearDiagW);
+    MRI_EYE_GLARE_T( rNear,  rNear, nearDiagW);
+    MRI_EYE_GLARE_T(-rFar, 0, farW);
+    MRI_EYE_GLARE_T( rFar, 0, farW);
+    MRI_EYE_GLARE_T(0, -rFar, farW);
+    MRI_EYE_GLARE_T(0,  rFar, farW);
+    MRI_EYE_GLARE_T(-rFar, -rFar, farDiagW);
+    MRI_EYE_GLARE_T( rFar, -rFar, farDiagW);
+    MRI_EYE_GLARE_T(-rFar,  rFar, farDiagW);
+    MRI_EYE_GLARE_T( rFar,  rFar, farDiagW);
+#undef MRI_EYE_GLARE_T
     float yAvg = y / max(4.0 * nearW + 4.0 * nearDiagW + 4.0 * farW + 4.0 * farDiagW, 1e-6);
     float maxMix = clamp((C.cameraGlareParams.w > 1e-6) ? C.cameraGlareParams.w : 0.55, 0.0, 0.85);
     return max(yAvg, maxMix * yMax);
 }
 
-static inline float comp_mri_preview_eye_scene_glare_tile(device const float4* inLinear,
-                                                          uint lx,
-                                                          uint ly,
-                                                          constant ComposeParams& C)
-{
-    int ix = int(lx), iy = int(ly);
-    int maxX = int(max(C.tileWidth, 1u)) - 1;
-    int maxY = int(max(C.tileHeight, 1u)) - 1;
-    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
-    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
-    float nearW = 1.0;
-    float nearDiagW = comp_eye_glare_weight(float(rNear) * 1.41421356, float(rNear), C);
-    float farW = comp_eye_glare_weight(float(rFar), float(rNear), C);
-    float farDiagW = comp_eye_glare_weight(float(rFar) * 1.41421356, float(rNear), C);
-    float y = 0.0, yMax = 0.0;
-#define MRI_EYE_GLARE_TILE(DX, DY, W) do { \
-    float s = comp_mri_preview_eye_glare_source_y( \
-        comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + (DX), 0, maxX)), uint(clamp(iy + (DY), 0, maxY)), C), C); \
-    y += (W) * s; yMax = max(yMax, (W) * s); \
-} while (0)
-    MRI_EYE_GLARE_TILE(-rNear, 0, nearW);
-    MRI_EYE_GLARE_TILE( rNear, 0, nearW);
-    MRI_EYE_GLARE_TILE(0, -rNear, nearW);
-    MRI_EYE_GLARE_TILE(0,  rNear, nearW);
-    MRI_EYE_GLARE_TILE(-rNear, -rNear, nearDiagW);
-    MRI_EYE_GLARE_TILE( rNear, -rNear, nearDiagW);
-    MRI_EYE_GLARE_TILE(-rNear,  rNear, nearDiagW);
-    MRI_EYE_GLARE_TILE( rNear,  rNear, nearDiagW);
-    MRI_EYE_GLARE_TILE(-rFar, 0, farW);
-    MRI_EYE_GLARE_TILE( rFar, 0, farW);
-    MRI_EYE_GLARE_TILE(0, -rFar, farW);
-    MRI_EYE_GLARE_TILE(0,  rFar, farW);
-    MRI_EYE_GLARE_TILE(-rFar, -rFar, farDiagW);
-    MRI_EYE_GLARE_TILE( rFar, -rFar, farDiagW);
-    MRI_EYE_GLARE_TILE(-rFar,  rFar, farDiagW);
-    MRI_EYE_GLARE_TILE( rFar,  rFar, farDiagW);
-#undef MRI_EYE_GLARE_TILE
-    float yAvg = y / max(4.0 * nearW + 4.0 * nearDiagW + 4.0 * farW + 4.0 * farDiagW, 1e-6);
-    float maxMix = clamp((C.cameraGlareParams.w > 1e-6) ? C.cameraGlareParams.w : 0.55, 0.0, 0.85);
-    return max(yAvg, maxMix * yMax);
-}
-
-static inline float3 comp_mri_preview_eye_surround_full(device const float4* inLinear,
+template <bool kFull>
+static inline float3 comp_mri_preview_eye_surround(device const float4* inLinear,
                                                         uint srcX,
                                                         uint srcY,
                                                         constant ComposeParams& C)
 {
     int ix = int(srcX), iy = int(srcY);
-    int maxX = int(max(C.fullInputWidth, 1u)) - 1;
-    int maxY = int(max(C.fullInputHeight, 1u)) - 1;
+    int maxX = int(max(comp_lin_w<kFull>(C), 1u)) - 1;
+    int maxY = int(max(comp_lin_h<kFull>(C), 1u)) - 1;
     int rNear = max(2, int(max(C.downsample, 1u)) * 3);
     int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
     float3 acc = float3(0.0);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_full_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), C);
-    return acc / 6.0;
-}
-
-static inline float3 comp_mri_preview_eye_surround_tile(device const float4* inLinear,
-                                                        uint lx,
-                                                        uint ly,
-                                                        constant ComposeParams& C)
-{
-    int ix = int(lx), iy = int(ly);
-    int maxX = int(max(C.tileWidth, 1u)) - 1;
-    int maxY = int(max(C.tileHeight, 1u)) - 1;
-    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
-    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
-    float3 acc = float3(0.0);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), C);
-    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_tile_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), C);
+    acc += comp_mri_preview_eye_shade(comp_mri_preview_eye_rgb<kFull>(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), C);
     return acc / 6.0;
 }
 
@@ -2068,15 +1946,15 @@ kernel void composeBHLinearMRIPreviewEye(constant ComposeParams& C [[buffer(0)]]
             uint srcY = C.fullInputHeight - 1u - (globalOutY * ds + sy);
             if (srcX < C.srcOffsetX || srcX >= C.srcOffsetX + C.tileWidth) continue;
             if (srcY < C.srcOffsetY || srcY >= C.srcOffsetY + C.tileHeight) continue;
-            float3 rgb = comp_mri_preview_eye_psf_full(inLinear, srcX, srcY, C);
+            float3 rgb = comp_mri_preview_eye_psf<true>(inLinear, srcX, srcY, C);
             rgb = comp_eye_scene_adapt_rgb(
                 rgb,
-                comp_mri_preview_eye_scene_surround_full(inLinear, srcX, srcY, C),
-                comp_mri_preview_eye_scene_glare_full(inLinear, srcX, srcY, C),
+                comp_mri_preview_eye_scene_surround<true>(inLinear, srcX, srcY, C),
+                comp_mri_preview_eye_scene_glare<true>(inLinear, srcX, srcY, C),
                 C);
             float3 shaded = comp_mri_preview_eye_shade(rgb, C);
             shaded = comp_eye_local_adaptation_apply(
-                shaded, comp_mri_preview_eye_surround_full(inLinear, srcX, srcY, C));
+                shaded, comp_mri_preview_eye_surround<true>(inLinear, srcX, srcY, C));
             acc += shaded;
             cnt += 1u;
         }
@@ -2106,15 +1984,15 @@ kernel void composeBHLinearTileMRIPreviewEye(constant ComposeParams& C [[buffer(
             if (srcY < C.srcOffsetY || srcY >= C.srcOffsetY + C.tileHeight) continue;
             uint lx = srcX - C.srcOffsetX;
             uint ly = srcY - C.srcOffsetY;
-            float3 rgb = comp_mri_preview_eye_psf_tile(inLinear, lx, ly, C);
+            float3 rgb = comp_mri_preview_eye_psf<false>(inLinear, lx, ly, C);
             rgb = comp_eye_scene_adapt_rgb(
                 rgb,
-                comp_mri_preview_eye_scene_surround_tile(inLinear, lx, ly, C),
-                comp_mri_preview_eye_scene_glare_tile(inLinear, lx, ly, C),
+                comp_mri_preview_eye_scene_surround<false>(inLinear, lx, ly, C),
+                comp_mri_preview_eye_scene_glare<false>(inLinear, lx, ly, C),
                 C);
             float3 shaded = comp_mri_preview_eye_shade(rgb, C);
             shaded = comp_eye_local_adaptation_apply(
-                shaded, comp_mri_preview_eye_surround_tile(inLinear, lx, ly, C));
+                shaded, comp_mri_preview_eye_surround<false>(inLinear, lx, ly, C));
             acc += shaded;
             cnt += 1u;
         }
@@ -2198,8 +2076,8 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
             float3 rgb = comp_sample_linear_psf_full(inLinear, pyrLin, pyrBright, pyrGlow, pyr, srcX, srcY, C);
             if (comp_eye_local_adaptation_enabled(C)) {
                 rgb = comp_eye_scene_adapt_rgb(rgb,
-                                               comp_eye_scene_surround_full(inLinear, srcX, srcY, C),
-                                               comp_eye_scene_glare_full(inLinear, srcX, srcY, C),
+                                               comp_eye_scene_surround<true>(inLinear, srcX, srcY, C),
+                                               comp_eye_scene_glare<true>(inLinear, srcX, srcY, C),
                                                C);
             }
             if (linearIntegral) {
@@ -2210,7 +2088,7 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
             rgb = comp_apply_photon_noise_scene(rgb, srcX, srcY, C);
             float3 shaded = comp_shade_linear(rgb, C);
             if (comp_eye_local_adaptation_enabled(C)) {
-                shaded = comp_eye_local_adaptation_apply(shaded, comp_eye_surround_full(inLinear, srcX, srcY, C));
+                shaded = comp_eye_local_adaptation_apply(shaded, comp_eye_surround<true>(inLinear, srcX, srcY, C));
             }
             acc += shaded;
             cnt += 1u;
@@ -2326,8 +2204,8 @@ kernel void composeBHLinearTile(constant ComposeParams& C [[buffer(0)]],
             float3 rgb = comp_sample_linear_psf_tile(inLinear, lx, ly, C);
             if (comp_eye_local_adaptation_enabled(C)) {
                 rgb = comp_eye_scene_adapt_rgb(rgb,
-                                               comp_eye_scene_surround_tile(inLinear, lx, ly, C),
-                                               comp_eye_scene_glare_tile(inLinear, lx, ly, C),
+                                               comp_eye_scene_surround<false>(inLinear, lx, ly, C),
+                                               comp_eye_scene_glare<false>(inLinear, lx, ly, C),
                                                C);
             }
             if (linearIntegral) {
@@ -2338,7 +2216,7 @@ kernel void composeBHLinearTile(constant ComposeParams& C [[buffer(0)]],
             rgb = comp_apply_photon_noise_scene(rgb, srcX, srcY, C);
             float3 shaded = comp_shade_linear(rgb, C);
             if (comp_eye_local_adaptation_enabled(C)) {
-                shaded = comp_eye_local_adaptation_apply(shaded, comp_eye_surround_tile(inLinear, lx, ly, C));
+                shaded = comp_eye_local_adaptation_apply(shaded, comp_eye_surround<false>(inLinear, lx, ly, C));
             }
             acc += shaded;
             cnt += 1u;

@@ -3409,13 +3409,53 @@ static inline float comp_sample_linear_full_depth_bilinear(device const float4* 
     return mix(mix(d00, d10, tx), mix(d01, d11, tx), ty);
 }
 
-static inline float3 comp_sample_linear_dof_full(device const float4* inLinear,
+// Full-frame vs tile view of the linear input.  kFull selects the
+// accessor and the bounds at compile time; each instantiation is the same
+// code as the former _full / _tile twin.
+static inline float3 comp_linear_tile_rgb(device const float4* inLinear, uint lx, uint ly,
+                                          constant ComposeParams& C);
+static inline float comp_linear_tile_depth(device const float4* inLinear, uint lx, uint ly,
+                                           constant ComposeParams& C);
+static inline float3 comp_sample_linear_tile_bilinear(device const float4* inLinear, float2 pos,
+                                                      constant ComposeParams& C);
+static inline float comp_sample_linear_tile_depth_bilinear(device const float4* inLinear, float2 pos,
+                                                           constant ComposeParams& C);
+
+template <bool kFull>
+static inline uint comp_lin_w(constant ComposeParams& C) { return kFull ? C.fullInputWidth : C.tileWidth; }
+template <bool kFull>
+static inline uint comp_lin_h(constant ComposeParams& C) { return kFull ? C.fullInputHeight : C.tileHeight; }
+template <bool kFull>
+static inline float3 comp_linear_rgb(device const float4* inLinear, uint x, uint y, constant ComposeParams& C)
+{
+    return kFull ? comp_linear_full_rgb(inLinear, x, y, C) : comp_linear_tile_rgb(inLinear, x, y, C);
+}
+template <bool kFull>
+static inline float comp_linear_depth(device const float4* inLinear, uint x, uint y, constant ComposeParams& C)
+{
+    return kFull ? comp_linear_full_depth(inLinear, x, y, C) : comp_linear_tile_depth(inLinear, x, y, C);
+}
+template <bool kFull>
+static inline float3 comp_sample_linear_bilinear(device const float4* inLinear, float2 pos, constant ComposeParams& C)
+{
+    return kFull ? comp_sample_linear_full_bilinear(inLinear, pos, C)
+                 : comp_sample_linear_tile_bilinear(inLinear, pos, C);
+}
+template <bool kFull>
+static inline float comp_sample_linear_depth_bilinear(device const float4* inLinear, float2 pos, constant ComposeParams& C)
+{
+    return kFull ? comp_sample_linear_full_depth_bilinear(inLinear, pos, C)
+                 : comp_sample_linear_tile_depth_bilinear(inLinear, pos, C);
+}
+
+template <bool kFull>
+static inline float3 comp_sample_linear_dof(device const float4* inLinear,
                                                  uint srcX,
                                                  uint srcY,
                                                  float3 center,
                                                  constant ComposeParams& C)
 {
-    float depth = comp_linear_full_depth(inLinear, srcX, srcY, C);
+    float depth = comp_linear_depth<kFull>(inLinear, srcX, srcY, C);
     float coc = comp_camera_coc_px(depth, C);
     if (!(coc > 0.35)) return center;
 
@@ -3425,9 +3465,9 @@ static inline float3 comp_sample_linear_dof_full(device const float4* inLinear,
     float wSum = 0.35;
     for (uint i = 0u; i < n; ++i) {
         float2 off = comp_camera_aperture_offset(i, n, coc, C);
-        float sampleDepth = comp_sample_linear_full_depth_bilinear(inLinear, pos + off, C);
+        float sampleDepth = comp_sample_linear_depth_bilinear<kFull>(inLinear, pos + off, C);
         float w = comp_camera_dof_depth_weight(depth, sampleDepth);
-        sum += w * comp_sample_linear_full_bilinear(inLinear, pos + off, C);
+        sum += w * comp_sample_linear_bilinear<kFull>(inLinear, pos + off, C);
         wSum += w;
     }
     return max(sum / max(wSum, 1e-6), float3(0.0));
@@ -3747,7 +3787,7 @@ static inline float3 comp_sample_linear_psf_full(device const float4* inLinear,
     float3 cRD = comp_linear_full_rgb(inLinear, xR, yD, C);
     float3 cRU = comp_linear_full_rgb(inLinear, xR, yU, C);
     center = comp_eye_caustic_spike_filter(center, cL, cR, cD, cU, cLD, cLU, cRD, cRU, C);
-    center = comp_sample_linear_dof_full(inLinear, srcX, srcY, center, C);
+    center = comp_sample_linear_dof<true>(inLinear, srcX, srcY, center, C);
     if (profile == 0u || !(C.cameraPsfSigmaPx > 1e-6)) return center;
 
     float3 sum = center * w0;
@@ -3848,30 +3888,6 @@ static inline float comp_sample_linear_tile_depth_bilinear(device const float4* 
     return mix(mix(d00, d10, tx), mix(d01, d11, tx), ty);
 }
 
-static inline float3 comp_sample_linear_dof_tile(device const float4* inLinear,
-                                                 uint lx,
-                                                 uint ly,
-                                                 float3 center,
-                                                 constant ComposeParams& C)
-{
-    float depth = comp_linear_tile_depth(inLinear, lx, ly, C);
-    float coc = comp_camera_coc_px(depth, C);
-    if (!(coc > 0.35)) return center;
-
-    const uint n = 12u;
-    float2 pos = float2(float(lx), float(ly));
-    float3 sum = center * 0.35;
-    float wSum = 0.35;
-    for (uint i = 0u; i < n; ++i) {
-        float2 off = comp_camera_aperture_offset(i, n, coc, C);
-        float sampleDepth = comp_sample_linear_tile_depth_bilinear(inLinear, pos + off, C);
-        float w = comp_camera_dof_depth_weight(depth, sampleDepth);
-        sum += w * comp_sample_linear_tile_bilinear(inLinear, pos + off, C);
-        wSum += w;
-    }
-    return max(sum / max(wSum, 1e-6), float3(0.0));
-}
-
 static inline float3 comp_add_cinematic_flare_tile(float3 base,
                                                    device const float4* inLinear,
                                                    float2 localPos,
@@ -3970,7 +3986,7 @@ static inline float3 comp_sample_linear_psf_tile(device const float4* inLinear,
     float3 cRD = comp_linear_tile_rgb(inLinear, xR, yD, C);
     float3 cRU = comp_linear_tile_rgb(inLinear, xR, yU, C);
     center = comp_eye_caustic_spike_filter(center, cL, cR, cD, cU, cLD, cLU, cRD, cRU, C);
-    center = comp_sample_linear_dof_tile(inLinear, lx, ly, center, C);
+    center = comp_sample_linear_dof<false>(inLinear, lx, ly, center, C);
     if (profile == 0u || !(C.cameraPsfSigmaPx > 1e-6)) return center;
 
     float3 sum = center * w0;
@@ -4388,49 +4404,27 @@ static inline float3 comp_eye_local_adaptation_apply(float3 center,
     return clamp(center * scale, 0.0, 1.0);
 }
 
-static inline float comp_eye_scene_surround_full(device const float4* inLinear,
+template <bool kFull>
+static inline float comp_eye_scene_surround(device const float4* inLinear,
                                                  uint srcX,
                                                  uint srcY,
                                                  constant ComposeParams& C)
 {
     int ix = int(srcX);
     int iy = int(srcY);
-    int maxX = int(max(C.fullInputWidth, 1u)) - 1;
-    int maxY = int(max(C.fullInputHeight, 1u)) - 1;
+    int maxX = int(max(comp_lin_w<kFull>(C), 1u)) - 1;
+    int maxY = int(max(comp_lin_h<kFull>(C), 1u)) - 1;
     int rNear = max(2, int(max(C.downsample, 1u)) * 3);
     int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
     const float3 lumaW = float3(0.2126, 0.7152, 0.0722);
 
     float y = 0.0;
-    y += dot(max(comp_linear_full_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_full_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_full_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_full_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), 0.0), lumaW);
-    return y / 6.0;
-}
-
-static inline float comp_eye_scene_surround_tile(device const float4* inLinear,
-                                                 uint lx,
-                                                 uint ly,
-                                                 constant ComposeParams& C)
-{
-    int ix = int(lx);
-    int iy = int(ly);
-    int maxX = int(max(C.tileWidth, 1u)) - 1;
-    int maxY = int(max(C.tileHeight, 1u)) - 1;
-    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
-    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
-    const float3 lumaW = float3(0.2126, 0.7152, 0.0722);
-
-    float y = 0.0;
-    y += dot(max(comp_linear_tile_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_tile_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_tile_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), 0.0), lumaW);
-    y += dot(max(comp_linear_tile_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), 0.0), lumaW);
+    y += dot(max(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), 0.0), lumaW);
     return y / 6.0;
 }
 
@@ -4482,15 +4476,24 @@ static inline float comp_eye_glare_weight(float radiusPx,
     return clamp(pow(refTheta / max(theta, 1e-6), falloff), 0.035, 1.0);
 }
 
-static inline float comp_eye_scene_glare_full(device const float4* inLinear,
+template <bool kFull>
+static inline float comp_eye_glare_at(device const float4* inLinear, int ix, int iy, int maxX, int maxY,
+                                      constant ComposeParams& C)
+{
+    return kFull ? comp_eye_glare_full_at(inLinear, ix, iy, maxX, maxY, C)
+                 : comp_eye_glare_tile_at(inLinear, ix, iy, maxX, maxY, C);
+}
+
+template <bool kFull>
+static inline float comp_eye_scene_glare(device const float4* inLinear,
                                               uint srcX,
                                               uint srcY,
                                               constant ComposeParams& C)
 {
     int ix = int(srcX);
     int iy = int(srcY);
-    int maxX = int(max(C.fullInputWidth, 1u)) - 1;
-    int maxY = int(max(C.fullInputHeight, 1u)) - 1;
+    int maxX = int(max(comp_lin_w<kFull>(C), 1u)) - 1;
+    int maxY = int(max(comp_lin_h<kFull>(C), 1u)) - 1;
     int rNear = max(2, int(max(C.downsample, 1u)) * 3);
     int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
     float nearW = 1.0;
@@ -4500,61 +4503,22 @@ static inline float comp_eye_scene_glare_full(device const float4* inLinear,
     float y = 0.0;
     float yMax = 0.0;
 
-    float s = comp_eye_glare_full_at(inLinear, ix - rNear, iy, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
-    s = comp_eye_glare_full_at(inLinear, ix + rNear, iy, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
-    s = comp_eye_glare_full_at(inLinear, ix, iy - rNear, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
-    s = comp_eye_glare_full_at(inLinear, ix, iy + rNear, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
-    s = comp_eye_glare_full_at(inLinear, ix - rNear, iy - rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
-    s = comp_eye_glare_full_at(inLinear, ix + rNear, iy - rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
-    s = comp_eye_glare_full_at(inLinear, ix - rNear, iy + rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
-    s = comp_eye_glare_full_at(inLinear, ix + rNear, iy + rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
-    s = comp_eye_glare_full_at(inLinear, ix - rFar, iy, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
-    s = comp_eye_glare_full_at(inLinear, ix + rFar, iy, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
-    s = comp_eye_glare_full_at(inLinear, ix, iy - rFar, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
-    s = comp_eye_glare_full_at(inLinear, ix, iy + rFar, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
-    s = comp_eye_glare_full_at(inLinear, ix - rFar, iy - rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
-    s = comp_eye_glare_full_at(inLinear, ix + rFar, iy - rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
-    s = comp_eye_glare_full_at(inLinear, ix - rFar, iy + rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
-    s = comp_eye_glare_full_at(inLinear, ix + rFar, iy + rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
-    float yAvg = y / max(4.0 * nearW + 4.0 * nearDiagW + 4.0 * farW + 4.0 * farDiagW, 1e-6);
-    float maxMix = clamp((C.cameraGlareParams.w > 1e-6) ? C.cameraGlareParams.w : 0.55, 0.0, 0.85);
-    return max(yAvg, maxMix * yMax);
-}
-
-static inline float comp_eye_scene_glare_tile(device const float4* inLinear,
-                                              uint lx,
-                                              uint ly,
-                                              constant ComposeParams& C)
-{
-    int ix = int(lx);
-    int iy = int(ly);
-    int maxX = int(max(C.tileWidth, 1u)) - 1;
-    int maxY = int(max(C.tileHeight, 1u)) - 1;
-    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
-    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
-    float nearW = 1.0;
-    float nearDiagW = comp_eye_glare_weight(float(rNear) * 1.41421356, float(rNear), C);
-    float farW = comp_eye_glare_weight(float(rFar), float(rNear), C);
-    float farDiagW = comp_eye_glare_weight(float(rFar) * 1.41421356, float(rNear), C);
-    float y = 0.0;
-    float yMax = 0.0;
-
-    float s = comp_eye_glare_tile_at(inLinear, ix - rNear, iy, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix + rNear, iy, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix, iy - rNear, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix, iy + rNear, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix - rNear, iy - rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix + rNear, iy - rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix - rNear, iy + rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix + rNear, iy + rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix - rFar, iy, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix + rFar, iy, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix, iy - rFar, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix, iy + rFar, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix - rFar, iy - rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix + rFar, iy - rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix - rFar, iy + rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
-    s = comp_eye_glare_tile_at(inLinear, ix + rFar, iy + rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
+    float s = comp_eye_glare_at<kFull>(inLinear, ix - rNear, iy, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix + rNear, iy, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix, iy - rNear, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix, iy + rNear, maxX, maxY, C); y += nearW * s; yMax = max(yMax, nearW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix - rNear, iy - rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix + rNear, iy - rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix - rNear, iy + rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix + rNear, iy + rNear, maxX, maxY, C); y += nearDiagW * s; yMax = max(yMax, nearDiagW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix - rFar, iy, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix + rFar, iy, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix, iy - rFar, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix, iy + rFar, maxX, maxY, C); y += farW * s; yMax = max(yMax, farW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix - rFar, iy - rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix + rFar, iy - rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix - rFar, iy + rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
+    s = comp_eye_glare_at<kFull>(inLinear, ix + rFar, iy + rFar, maxX, maxY, C); y += farDiagW * s; yMax = max(yMax, farDiagW * s);
     float yAvg = y / max(4.0 * nearW + 4.0 * nearDiagW + 4.0 * farW + 4.0 * farDiagW, 1e-6);
     float maxMix = clamp((C.cameraGlareParams.w > 1e-6) ? C.cameraGlareParams.w : 0.55, 0.0, 0.85);
     return max(yAvg, maxMix * yMax);
@@ -4587,46 +4551,26 @@ static inline float3 comp_eye_scene_adapt_rgb(float3 rgb,
     return max(rgb * gain + float3(veilScene), 0.0);
 }
 
-static inline float3 comp_eye_surround_full(device const float4* inLinear,
+template <bool kFull>
+static inline float3 comp_eye_surround(device const float4* inLinear,
                                             uint srcX,
                                             uint srcY,
                                             constant ComposeParams& C)
 {
     int ix = int(srcX);
     int iy = int(srcY);
-    int maxX = int(max(C.fullInputWidth, 1u)) - 1;
-    int maxY = int(max(C.fullInputHeight, 1u)) - 1;
+    int maxX = int(max(comp_lin_w<kFull>(C), 1u)) - 1;
+    int maxY = int(max(comp_lin_h<kFull>(C), 1u)) - 1;
     int rNear = max(2, int(max(C.downsample, 1u)) * 3);
     int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
 
     float3 acc = float3(0.0);
-    acc += comp_shade_linear(comp_linear_full_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_full_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_full_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_full_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_full_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), C);
+    acc += comp_shade_linear(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
+    acc += comp_shade_linear(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
+    acc += comp_shade_linear(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), C);
+    acc += comp_shade_linear(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), C);
+    acc += comp_shade_linear(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), C);
+    acc += comp_shade_linear(comp_linear_rgb<kFull>(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), C);
     return acc / 6.0;
 }
 
-static inline float3 comp_eye_surround_tile(device const float4* inLinear,
-                                            uint lx,
-                                            uint ly,
-                                            constant ComposeParams& C)
-{
-    int ix = int(lx);
-    int iy = int(ly);
-    int maxX = int(max(C.tileWidth, 1u)) - 1;
-    int maxY = int(max(C.tileHeight, 1u)) - 1;
-    int rNear = max(2, int(max(C.downsample, 1u)) * 3);
-    int rFar = max(rNear + 2, int(max(C.downsample, 1u)) * 9);
-
-    float3 acc = float3(0.0);
-    acc += comp_shade_linear(comp_linear_tile_rgb(inLinear, uint(clamp(ix - rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_tile_rgb(inLinear, uint(clamp(ix + rNear, 0, maxX)), uint(clamp(iy, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy - rNear, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_tile_rgb(inLinear, uint(clamp(ix, 0, maxX)), uint(clamp(iy + rNear, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_tile_rgb(inLinear, uint(clamp(ix - rFar, 0, maxX)), uint(clamp(iy - rFar, 0, maxY)), C), C);
-    acc += comp_shade_linear(comp_linear_tile_rgb(inLinear, uint(clamp(ix + rFar, 0, maxX)), uint(clamp(iy + rFar, 0, maxY)), C), C);
-    return acc / 6.0;
-}
