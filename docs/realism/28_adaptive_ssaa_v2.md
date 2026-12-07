@@ -1,6 +1,7 @@
 # Adaptive SSAA 2 v2 (observation pipeline: sampling, performance)
 
-Status: contract v1 fixed 2026-12-08, before any validation run.
+Status: contract v1 fixed 2026-12-08, before any validation run.  Result v1
+(2026-12-08): Y0 - Y3 PASS.
 
 Parent: `6b220a9` (doc 27, branch `exp/volume-path-cache`).  Lumi chose
 adaptive SSAA (2026-12-08) and then lowered the Kerr volume video target to
@@ -123,6 +124,49 @@ Per scene: `--ssaa 2` (S2), adaptive (A), `--ssaa 1` at W x H (C) and
 
 A failure is reported as a failure.  Thresholds are not changed after a
 result; a follow-up needs a new contract version written before its run.
+
+## Result v1 (2026-12-08)
+
+Product `953d219` (wt_asv / dd_asv, every tracked file under `Blackhole/`
+and `scripts/` checked against the commit); parent `b8b0945` (dd_pcv).
+Runner, logs, outputs: /private/tmp/bh_ks/val28 (`val.sh`, `val.out`,
+`score.py`).
+
+Reruns allowed by the contract: Z1_S2_R and Z4_A_1 each exited with code 3
+(GPU hang on the shared machine) once and were rerun; their logs are kept
+as `*_fail1.log`.  No kept run had a cancelled tile, backoff or retried
+adaptive chunk.
+
+Runner fix (after the run, no scene or threshold change): the runner adds
+`--hdr-intermediate --hdr-out` to every direct run, and on that path the
+binary writes no `--collisions-out` file (the doc 26 runner note), so the
+N2 comparison ran on two missing files and printed DIFF.  N2 was rerun for
+both products through the pipeline without the HDR flags, as doc 27 did:
+collision files (10,240,000 B) and PNGs byte-identical.  The first-pass N2
+HDR raws are byte-identical too.
+
+**Y0 PASS.**  N1, N2 (rerun), N3 and Z1 `--ssaa 2` byte-identical between
+parent and product.
+
+**Y1 to Y3**, `--adaptive-ssaa 0.1`:
+
+| scene | refined | Y1 | flux error A / S2 | p99 A / S2 | wall A / S2 (s) | ratio |
+| --- | --- | --- | --- | --- | --- | --- |
+| Z1 | 33.0 % | PASS | 0.889 % / 0.885 % (1.005) | 1.000 | 53.0 / 70.1 | 0.755 |
+| Z2 | 41.4 % | PASS | 1.782 % / 1.781 % (1.000) | 1.004 | 79.7 / 95.0 | 0.839 |
+| Z3 | 18.2 % | PASS | 0.979 % / 0.957 % (1.023) | 1.000 | 28.8 / 52.1 | 0.553 |
+| Z4 | 38.1 % | PASS | 0.453 % / 0.420 % (1.079) | 1.011 | 79.9 / 98.7 | 0.810 |
+
+Y3 geometric mean 0.730 (gate 0.85).  Y1: no block is neither an S2 block
+nor four copies of the C pixel; the non-copy blocks are fewer than the
+refined count on every scene.  Walls per run: Z1 A 53.04, 52.87 / S2 70.01,
+70.23; Z2 79.92, 79.52 / 95.24, 94.70; Z3 28.76, 28.79 / 51.49, 52.66; Z4
+80.15, 79.72 / 99.29, 98.16.
+
+Speed against the refined fraction: the wall ratio is about 0.35 + rays
+ratio x 0.75 here; dense chunks trace about 25 % slower per ray than full
+64-pixel tiles, so a frame that refines more than about 60 % of its pixels
+would not gain.
 
 ## Risks
 
