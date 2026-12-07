@@ -336,18 +336,15 @@ def evaluate_static(texts: dict[str, str]) -> tuple[list[str], dict[str, bool]]:
                 "static inline void disk_set_fast_light_procedural_source_at_event",
             )
         )
-        schwarzschild = without_comments(
+        # Both surface routes store their hit through one shared function;
+        # each route passes only its own coordinate time (ctLen).
+        shared_store = without_comments(
             function_text(
                 texts["volume"],
-                "static inline void trace_store_schwarzschild_surface_hit",
+                "static inline void trace_store_surface_hit",
             )
         )
-        kerr = without_comments(
-            function_text(
-                texts["volume"],
-                "static inline void trace_store_kerr_surface_hit",
-            )
-        )
+        schwarzschild = kerr = shared_store
         cloud_raw = without_comments(
             function_text(texts["spectrum"], "static inline float comp_cloud_raw")
         )
@@ -433,6 +430,11 @@ def evaluate_static(texts: dict[str, str]) -> tuple[list[str], dict[str, bool]]:
             and "hitState.dxy" in trace
             and "hitState.phiHit" in trace
         )
+
+    checks["both_routes_store_through_shared_function"] = (
+        "trace_store_surface_hit(\n        info, hitState, P.c * hitState.pHit.x," in texts["volume"]
+        and "trace_store_surface_hit(\n        info, hitState, hitState.hitState.t * massLen," in texts["volume"]
+    )
 
     checks["fc0_zero_noise_does_not_use_transfer_lanes"] = bool(
         re.search(

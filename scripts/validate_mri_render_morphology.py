@@ -171,10 +171,8 @@ def atlas_visible_trace_bypasses_procedural_bridge() -> bool:
         )
     ):
         return False
-    for function in (
-        "trace_store_schwarzschild_surface_hit",
-        "trace_store_kerr_surface_hit",
-    ):
+    # The Schwarzschild and Kerr surface routes share one store function.
+    for function in ("trace_store_surface_hit",):
         function_block = balanced_block_after(source, f"static inline void {function}")
         atlas_block = balanced_block_after(function_block, "if (atlasVisibleReference)")
         sampled_atlas_block = balanced_block_after(

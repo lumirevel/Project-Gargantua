@@ -1,13 +1,17 @@
-static inline void trace_store_schwarzschild_surface_hit(thread CollisionInfo& info,
-                                                         thread const SchwarzschildSurfaceHitState& hitState,
-                                                         float g_factor,
-                                                         float vrRatio,
-                                                         float T,
-                                                         float3 obsDir,
-                                                         constant Params& P,
-                                                         texture2d<float, access::sample> diskAtlasTex)
+// Shared by the Schwarzschild and Kerr surface routes.  ctLen is the
+// route's coordinate time in metres (Schwarzschild: P.c * pHit.x; Kerr:
+// t * massLen); everything else is the same for both hit states.
+template <typename HitState>
+static inline void trace_store_surface_hit(thread CollisionInfo& info,
+                                           thread const HitState& hitState,
+                                           float ctLen,
+                                           float g_factor,
+                                           float vrRatio,
+                                           float T,
+                                           float3 obsDir,
+                                           constant Params& P,
+                                           texture2d<float, access::sample> diskAtlasTex)
 {
-    float ctLen = P.c * hitState.pHit.x;
     info.hit = 1;
     info.terminalStatus = RayTerminalStatusDiskHit;
     info.ct  = ctLen;
@@ -78,89 +82,7 @@ static inline void trace_store_schwarzschild_surface_hit(thread CollisionInfo& i
     }
 }
 
-static inline void trace_store_kerr_surface_hit(thread CollisionInfo& info,
-                                                thread const KerrSurfaceHitState& hitState,
-                                                float massLen,
-                                                float g_factor,
-                                                float vrRatio,
-                                                float T,
-                                                float3 obsDir,
-                                                constant Params& P,
-                                                texture2d<float, access::sample> diskAtlasTex)
-{
-    float ctLen = hitState.hitState.t * massLen;
-    info.hit = 1;
-    info.terminalStatus = RayTerminalStatusDiskHit;
-    info.ct  = ctLen;
-    info.T   = T;
-    info.v_disk = float4(g_factor, hitState.dxy, vrRatio, 0.0);
-    info.direct_world = float4(obsDir, 0.0);
-    // As in the Schwarzschild route, the refined Kerr event owns the source
-    // coordinate lanes before any optional source sampler runs.
-    info.emit_r_norm = hitState.dxy / max(P.rs, 1e-6);
-    info.emit_phi = hitState.phiHit;
-    info.emit_z_norm = hitState.hitPos.z / max(P.rs, 1e-6);
-    if (FC_PHYSICS_MODE == 0u) {
-        bool atlasVisibleReference = (P.visibleTeffModel == 3u || P.visibleTeffModel == 4u)
-                                  && P.diskAtlasMode != 0u;
-        // Keep the physical event coordinates tied to the refined Kerr
-        // equatorial crossing even when a legacy procedural probe supplies the
-        // optional source-noise lane.
-        if (atlasVisibleReference) {
-            // See the Schwarzschild path above: every procedural bridge output
-            // is overwritten in this data-backed source branch, so evaluating
-            // it cannot affect the authoritative Kerr hit record.
-            info.noise = 0.0;
-            if (P.diskAtlasDensityBlend > 1e-6) {
-                float2 atlasSource = disk_mri_atlas_surface_source(
-                    hitState.dxy,
-                    hitState.phiHit,
-                    P,
-                    diskAtlasTex
-                );
-                info.noise = atlasSource.y;
-                // The atlas temperature channel is a positive hot-skin activity
-                // proxy in thin-visible-reference mode. It is not allowed to lower
-                // the analytic body photosphere; compose uses it only for additive
-                // skin temperature/activity.
-                info.T = T * atlasSource.x;
-            }
-        } else {
-            disk_set_fast_light_procedural_source_at_event(
-                info,
-                hitState.hitPos,
-                P,
-                diskAtlasTex
-            );
-            if (P.diskAtlasMode != 0u) {
-                info.noise = clamp(disk_sample_atlas(hitState.dxy, hitState.phiHit, P, diskAtlasTex).y, 0.0, 1.0);
-            }
-        }
-        return;
-    }
-    disk_set_fast_light_procedural_source_at_event(
-        info,
-        hitState.hitPos,
-        P,
-        diskAtlasTex
-    );
-    if (P.diskAtlasMode != 0u) {
-        // For GRMHD-derived surface atlases, preserve the source/column
-        // structure at the actual geodesic hit. The probe position is useful for
-        // procedural volume clouds, but it can over-smooth a thin photosphere
-        // atlas and hide the data-driven flow structure.
-        info.noise = clamp(disk_sample_atlas(hitState.dxy, hitState.phiHit, P, diskAtlasTex).y, 0.0, 1.0);
-    }
-}
-
-struct SchwarzschildSurfacePrepared {
-    float vrRatio;
-    float vphiScale;
-    float tempScale;
-    float3 obsDir;
-};
-
-struct KerrSurfacePrepared {
+struct SurfacePrepared {
     float vrRatio;
     float vphiScale;
     float tempScale;
@@ -323,35 +245,12 @@ static inline bool trace_commit_kerr_surface_hit_impl(constant Params& P,
                                                       thread bool& surfaceRootUnresolved,
                                                       thread CollisionInfo& info);
 
-static inline SchwarzschildSurfacePrepared trace_prepare_schwarzschild_surface(thread const SchwarzschildSurfaceHitState& hitState,
-                                                                               float3 dir,
-                                                                               constant Params& P,
-                                                                               texture2d<float, access::sample> diskAtlasTex,
-                                                                               bool allowAtlasOverrides)
-{
-    float4 atlas = disk_sample_atlas(hitState.dxy, hitState.phiHit, P, diskAtlasTex);
-    float vrRatio = 0.0;
-    float rRs = hitState.dxy / max(P.rs, 1e-6);
-    float vphiScale = disk_orbital_boost_at_r(rRs, P);
-    float tempScale = 1.0;
-    bool useAtlasKinematics = allowAtlasOverrides && !(FC_PHYSICS_MODE == 0u && (P.visibleTeffModel == 3u || P.visibleTeffModel == 4u));
-    if (useAtlasKinematics) {
-        vrRatio = clamp(atlas.z * P.diskAtlasVrScale, -1.0, 1.0);
-        vphiScale = clamp(atlas.w * P.diskAtlasVphiScale, 0.0, 4.0);
-        tempScale = clamp(atlas.x * P.diskAtlasTempScale, 0.05, 20.0);
-    }
-
-    float3 segDir = hitState.segEnd - hitState.segStart;
-    float segLen2 = dot(segDir, segDir);
-    float3 obsDir = -((segLen2 > 1e-20) ? normalize(segDir) : normalize(dir));
-    return { vrRatio, vphiScale, tempScale, obsDir };
-}
-
-static inline KerrSurfacePrepared trace_prepare_kerr_surface(thread const KerrSurfaceHitState& hitState,
-                                                             float3 dir,
-                                                             constant Params& P,
-                                                             texture2d<float, access::sample> diskAtlasTex,
-                                                             bool allowAtlasOverrides)
+template <typename HitState>
+static inline SurfacePrepared trace_prepare_surface(thread const HitState& hitState,
+                                                    float3 dir,
+                                                    constant Params& P,
+                                                    texture2d<float, access::sample> diskAtlasTex,
+                                                    bool allowAtlasOverrides)
 {
     float4 atlas = disk_sample_atlas(hitState.dxy, hitState.phiHit, P, diskAtlasTex);
     float vrRatio = 0.0;
@@ -466,7 +365,7 @@ static inline bool trace_commit_schwarzschild_surface_hit_impl(constant Params& 
     float invDxy = 1.0 / max(hitState.dxy, 1e-6);
     float3 er = float3(hitState.hitPos.x * invDxy, hitState.hitPos.y * invDxy, 0.0);
     float3 ephi = float3(hitState.hitPos.y * invDxy, -hitState.hitPos.x * invDxy, 0.0);
-    SchwarzschildSurfacePrepared prepared = trace_prepare_schwarzschild_surface(
+    SurfacePrepared prepared = trace_prepare_surface(
         hitState, dir, P, diskAtlasTex, allowAtlasOverrides
     );
     float vrRatio = prepared.vrRatio;
@@ -556,8 +455,9 @@ static inline bool trace_commit_schwarzschild_surface_hit_impl(constant Params& 
         T *= disk_mri_heating_factor_amp(hitState.dxy, hitState.phiHit, hitState.hitPos.z, mriAmp_s, lightTravel_s, P);
     }
 
-    trace_store_schwarzschild_surface_hit(
-        info, hitState, g_factor, vrRatio, T, prepared.obsDir, P, diskAtlasTex
+    trace_store_surface_hit(
+        info, hitState, P.c * hitState.pHit.x,
+        g_factor, vrRatio, T, prepared.obsDir, P, diskAtlasTex
     );
     if (FC_PHYSICS_MODE == 0u) {
         info.direct_world.w = -(1.0 + muEmit);
@@ -661,7 +561,7 @@ static inline bool trace_commit_kerr_refined_surface_hit(constant Params& P,
                                                          bool allowPlunge,
                                                          thread CollisionInfo& info)
 {
-    KerrSurfacePrepared prepared = trace_prepare_kerr_surface(
+    SurfacePrepared prepared = trace_prepare_surface(
         hitState, dir, P, diskAtlasTex, allowAtlasOverrides
     );
     float vrRatio = prepared.vrRatio;
@@ -721,8 +621,9 @@ static inline bool trace_commit_kerr_refined_surface_hit(constant Params& P,
         info.noise = 23.0; // commit stage: emission angle mu
         return false;
     }
-    trace_store_kerr_surface_hit(
-        info, hitState, massLen, g_factor, vrRatio, T, prepared.obsDir, P, diskAtlasTex
+    trace_store_surface_hit(
+        info, hitState, hitState.hitState.t * massLen,
+        g_factor, vrRatio, T, prepared.obsDir, P, diskAtlasTex
     );
     if (FC_PHYSICS_MODE == 0u) {
         info.direct_world.w = -(1.0 + muEmit);
