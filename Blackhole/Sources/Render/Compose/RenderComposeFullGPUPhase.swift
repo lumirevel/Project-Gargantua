@@ -317,8 +317,10 @@ enum RenderComposeFullGPUPhase {
         let collisionWorkingSetBytes = input.directLinearEnabled ? 0 : (input.collisionLite32Enabled ? frameResources.collisionStorageSize : outSize)
         let estimatedWorkingSet = collisionWorkingSetBytes + frameResources.slotBytes * frameResources.maxInFlight + approxTextureBytes + cloudHistBytes + lumHistBytes + fullComposeOutBytes
         let tileFirstCompose = (policy.composeStrategyPreference == .tileFirst) && !input.directLinearEnabled
-        let preferFullLinear = !tileFirstCompose &&
-            (input.directLinearEnabled || (autoExposureEnabled || input.collisionLite32Enabled))
+        // Every exposure mode composes through the full-frame HDR32 linear
+        // intermediate when it fits, so fixed and auto exposure share one
+        // record-encoding and presentation implementation.
+        let preferFullLinear = !tileFirstCompose
             && (policy.workingSetCap <= 0 || (estimatedWorkingSet + fullLinearBytes) <= Int(Double(policy.workingSetCap) * 0.92))
         let preferSingleReadback = !tileFirstCompose &&
             (policy.workingSetCap <= 0 || estimatedWorkingSet <= Int(Double(policy.workingSetCap) * 0.92))
@@ -569,6 +571,25 @@ enum RenderComposeFullGPUPhase {
                 lastProgressPrint = lumNow
                 while nextProgressMark <= lumDone { nextProgressMark += input.progressStep }
             }
+        } else if !input.directLinearEnabled, let composeLinearFullBuf {
+            // Fixed/photographic exposure takes the same collision -> HDR32 ->
+            // composeBHLinear route as auto exposure, so the record encoding,
+            // cloud resolve, sky, and camera/eye optics run through one
+            // implementation regardless of the exposure mode.
+            guard let collisionBufferForCompose else {
+                fail("gpu-full-compose linear prepass missing collision buffer")
+            }
+            let linearCmd = queue.makeCommandBuffer()!
+            let linearEnc = linearCmd.makeComputeCommandEncoder()!
+            linearEnc.setComputePipelineState(activeComposeLinearPipeline)
+            linearEnc.setBuffer(composeBaseBuf, offset: 0, index: 0)
+            linearEnc.setBuffer(composeParamBuf, offset: 0, index: 1)
+            linearEnc.setBuffer(collisionBufferForCompose, offset: 0, index: 2)
+            linearEnc.setBuffer(composeLinearFullBuf, offset: 0, index: 3)
+            linearEnc.dispatchThreads(MTLSize(width: count, height: 1, depth: 1), threadsPerThreadgroup: tgLinear1D)
+            linearEnc.endEncoding()
+            linearCmd.commit()
+            linearCmd.waitUntilCompleted()
         }
 
         let solvedComposeParams = composeParamBuf.contents().bindMemory(to: ComposeParams.self, capacity: 1).pointee
