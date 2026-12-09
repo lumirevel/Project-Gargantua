@@ -5,8 +5,8 @@ Inputs are physical: M [Msun], accretion rate (mdot = Mdot / Mdot_Edd with
 Mdot_Edd = L_Edd / (0.1 c^2), or Mdot in Msun/yr), spin a*, viscosity alpha,
 feeding (binary: P_orb + donor mass; agn: self-gravity radius; or explicit).
 Outputs: regime + boundary flag, derived disk parameters, renderer route.
-Thresholds and the self-gravity formula are literature values still to be
-characterised (P1); nothing here is a contract.
+Thresholds are the P1 literature values (see the design doc); nothing here is a
+contract.
 """
 import math, sys, json
 
@@ -24,25 +24,33 @@ def eta_nt(a):
 def l_edd(m):  # erg/s
     return 4*math.pi*G*m*MSUN*C/KAPPA_ES
 
+# P1 literature values (docs/realism/accretion_regime_selector_design_v1.md, "P1 literature check").
+ADAF_CRIT_COEF = 0.2   # Mdot_crit,ADAF ~ (0.1-0.3) alpha^2 Mdot_Edd, Yuan & Narayan 2014 eq. 26
+LHAF_CRIT_COEF = 0.07  # Mdot_crit,LHAF ~ (0.06-0.08) alpha Mdot_Edd, Yuan & Narayan 2014 eq. 27
+THIN_MAX_L = 0.3       # L/L_Edd <= 0.3 keeps H/R <~ 0.1 at all radii, McClintock et al. 2006
+SLIM_MAX_L = 1.0       # convention: above Mdot_Edd(eta) advection dominates (Lasota 2016 Sec. 4); no sharp value
+
 def classify(m, mdot, a, alpha):
-    """mdot in units of L_Edd/(0.1 c^2).  Returns (regime, boundary, notes)."""
+    """mdot = Mdot / Mdot_Edd with Mdot_Edd = 10 L_Edd / c^2 (Yuan & Narayan 2014).
+    Returns (regime, boundary, eta, L/L_Edd if thin, mdot_crit_adaf, mdot_crit_lhaf)."""
     eta = eta_nt(a)
-    l_ratio_thin = mdot * eta / 0.1          # L/L_Edd if the flow were a thin disk
-    mdot_crit = alpha**2                       # Narayan & Yi 1995 order of magnitude (P1: verify, Esin+1997 ~1.3 alpha^2)
-    notes = []
-    bounds = [("riaf", 0.0, mdot_crit), ("thin", mdot_crit, None), ("slim", None, 10.0), ("super-eddington", 10.0, math.inf)]
-    if mdot < mdot_crit:
-        reg = "riaf"
-    elif l_ratio_thin <= 0.3:                  # McClintock+2006 continuum-fitting thin-disk bound
+    l_thin = mdot * eta / 0.1                 # L/L_Edd if the flow were a thin disk = Mdot/Mdot_Edd(eta)
+    adaf = ADAF_CRIT_COEF * alpha**2
+    lhaf = LHAF_CRIT_COEF * alpha
+    if mdot < adaf:
+        reg = "hot-adaf"
+    elif mdot < lhaf:
+        reg = "hot-lhaf"
+    elif l_thin <= THIN_MAX_L:
         reg = "thin"
-    elif mdot <= 10.0:
+    elif l_thin <= SLIM_MAX_L:
         reg = "slim"
     else:
         reg = "super-eddington"
-    # boundary zone: within a factor 3 of a threshold (state transitions, hysteresis)
-    edges = [("riaf|thin", mdot / mdot_crit), ("thin|slim", l_ratio_thin / 0.3), ("slim|super", mdot / 10.0)]
+    edges = [("adaf|lhaf", mdot / adaf), ("hot|thin", mdot / lhaf),
+             ("thin|slim", l_thin / THIN_MAX_L), ("slim|super", l_thin / SLIM_MAX_L)]
     boundary = [n for n, x in edges if 1/3 <= x <= 3]
-    return reg, boundary, eta, l_ratio_thin, mdot_crit
+    return reg, boundary, eta, l_thin, adaf, lhaf
 
 def h_over_r_rad(r_rs, mdot, eta, r_in_rs):
     # H_rad = 3 kappa Mdot /(8 pi c) * (1 - sqrt(r_in/r));  Mdot = mdot L_Edd/(0.1 c^2)
@@ -52,10 +60,11 @@ def h_over_r_rad(r_rs, mdot, eta, r_in_rs):
     return 0.75 * (mdot / 0.1) * f / r_rs
 
 def h_over_r_gas(r_rs, m, mdot_gs, alpha, r_in_rs):
-    # Frank, King & Raine (2002) eq. 5.49 (gas pressure, Kramers opacity)
+    # Gas pressure, Kramers opacity: Lasota 2016 (arXiv:1505.02172) eq. 82,
+    # H/R = 2.4e-2 alpha^-1/10 m^-3/8 R10^1/8 Mdot17^3/20 f^3/20, f = 1 - (R_in/R)^1/2
     r_cm = r_rs * 2*G*m*MSUN/C**2
-    f = max(1 - math.sqrt(r_in_rs / r_rs), 1e-6)**0.25
-    return 1.7e-2 * alpha**-0.1 * (mdot_gs/1e16)**0.15 * m**-0.375 * (r_cm/1e10)**0.125 * f**0.6
+    f = max(1 - math.sqrt(r_in_rs / r_rs), 1e-6)
+    return 2.4e-2 * alpha**-0.1 * m**-0.375 * (r_cm/1e10)**0.125 * (mdot_gs/1e17)**0.15 * f**0.15
 
 def teff_peak(m, mdot_gs, r_in_rs):
     rs = 2*G*m*MSUN/C**2
@@ -67,7 +76,7 @@ def r_out(m, mdot, alpha, a, feeding, regime):
     rs = 2*G*m*MSUN/C**2
     if feeding.get("kind") == "explicit":
         return feeding["r_out_rs"], "explicit"
-    if regime == "riaf":
+    if regime.startswith("hot"):
         # A hot flow has no thin-disk edge; it extends to roughly the Bondi radius.
         # The GRMHD route renders its own data domain, so no r_out is derived.
         return float("nan"), "n/a (RIAF: data domain / Bondi radius)"
@@ -76,11 +85,16 @@ def r_out(m, mdot, alpha, a, feeding, regime):
         p = feeding["p_orb_days"] * 86400
         sep = (G*(m + feeding["donor_msun"])*MSUN*p*p/(4*math.pi**2))**(1/3)
         rl = sep * 0.49*q**(2/3)/(0.6*q**(2/3) + math.log(1 + q**(1/3)))   # Eggleton 1983
-        return 0.8*rl/rs, "0.8 R_L (tidal truncation, Paczynski 1977; Eggleton R_L)"
+        if feeding.get("wind_fed"):
+            return float("nan"), "n/a (wind-fed: disk set by circularisation, not the Roche lobe)"
+        return 0.9*rl/rs, "0.9 R_L (tidal truncation ~90% of R_L, arXiv:astro-ph/0208527; Eggleton 1983 R_L)"
     if feeding.get("kind") == "agn":
         l_ratio = max(mdot * eta_nt(a)/0.1, 1e-6)
-        rsg = 2150 * (m/1e9)**(-2/9) * l_ratio**(4/9) * alpha**(2/9)   # Laor & Netzer 1989 (P1: verify)
-        return rsg, "self-gravity radius (Laor & Netzer 1989, to verify)"
+        # r_sg / R_g = 2150 M9^-2/9 (L_bol/L_Edd)^4/9 alpha^2/9 with R_g = GM/c^2 (Laor & Netzer 1989,
+        # as quoted by Collinson et al. 2017 eq. 1); converted to r_s.  Collinson et al. measure
+        # r_out ~ 10^-0.66 r_sg in their sample: an upper bound, not the edge.
+        rsg = 0.5 * 2150 * (m/1e9)**(-2/9) * l_ratio**(4/9) * alpha**(2/9)
+        return rsg, "self-gravity radius r_sg (Laor & Netzer 1989; Collinson+2017 measure ~0.22 r_sg)"
     return feeding["r_out_rs"], "explicit"
 
 def run(name, m, mdot=None, mdot_msun_yr=None, a=0.0, alpha=0.1, feeding=None):
@@ -89,14 +103,15 @@ def run(name, m, mdot=None, mdot_msun_yr=None, a=0.0, alpha=0.1, feeding=None):
     if mdot is None:
         mdot = mdot_msun_yr*MSUN/YR / mdot_edd_gs
     mdot_gs = mdot * mdot_edd_gs
-    reg, boundary, eta, lthin, mcrit = classify(m, mdot, a, alpha)
+    reg, boundary, eta, lthin, mcrit, lcrit = classify(m, mdot, a, alpha)
     r_in_rs = r_isco_m(a)/2
     ro, ro_src = r_out(m, mdot, alpha, a, feeding or {"kind": "agn"}, reg)
-    if reg == "riaf":
+    if reg.startswith("hot"):
         return dict(name=name, M=m, mdot=mdot, L_over_LEdd_if_thin=lthin, mdot_crit=mcrit, regime=reg,
                     boundary=boundary, a=a, eta=eta, r_isco_rs=r_in_rs, r_out_rs=ro, r_out_source=ro_src,
                     max_HoverR_rad=float("nan"), HoverR_gas_at_rout=float("nan"), Teff_peak_K=float("nan"))
-    rs_grid = [r_in_rs*1.0001*(ro/(r_in_rs*1.0001))**(i/199) for i in range(200)]
+    ro_grid = ro if math.isfinite(ro) else 1e3   # unknown edge: the radiation-pressure peak lies well inside 1e3 r_s
+    rs_grid = [r_in_rs*1.0001*(ro_grid/(r_in_rs*1.0001))**(i/199) for i in range(200)]
     hr_rad = max(h_over_r_rad(r, mdot, eta, r_in_rs) for r in rs_grid)
     hr_gas_out = h_over_r_gas(ro, m, mdot_gs, alpha, r_in_rs)
     out = dict(name=name, M=m, mdot=mdot, L_over_LEdd_if_thin=lthin, mdot_crit=mcrit, regime=reg,
@@ -107,7 +122,7 @@ def run(name, m, mdot=None, mdot_msun_yr=None, a=0.0, alpha=0.1, feeding=None):
 CASES = [
     ("Sgr A*", 4.3e6, None, 1e-8, 0.5, 0.1, {"kind": "agn"}),
     ("M87*", 6.5e9, None, 1e-3, 0.9, 0.1, {"kind": "agn"}),
-    ("Cyg X-1 (soft ~0.02 L_Edd)", 21.0, 0.02*0.1/eta_nt(0.95), None, 0.95, 0.1, {"kind": "binary", "p_orb_days": 5.6, "donor_msun": 40.0}),
+    ("Cyg X-1 (soft ~0.02 L_Edd)", 21.0, 0.02*0.1/eta_nt(0.95), None, 0.95, 0.1, {"kind": "binary", "p_orb_days": 5.6, "donor_msun": 40.0, "wind_fed": True}),
     ("LMC X-3 (thin, ~0.1 L_Edd)", 7.0, 0.1*0.1/eta_nt(0.25), None, 0.25, 0.1, {"kind": "binary", "p_orb_days": 1.7, "donor_msun": 3.6}),
     ("quasar 1e8, L=0.1 L_Edd", 1e8, 0.1*0.1/eta_nt(0.8), None, 0.8, 0.1, {"kind": "agn"}),
     ("NLS1 1e6, mdot 5", 1e6, 5.0, None, 0.5, 0.1, {"kind": "agn"}),
