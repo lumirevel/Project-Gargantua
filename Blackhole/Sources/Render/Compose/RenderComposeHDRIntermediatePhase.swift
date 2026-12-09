@@ -75,7 +75,14 @@ enum RenderComposeHDRIntermediatePhase {
         var exposureDebugPHigh: Float?
         var exposureDebugPMid: Float?
         var exposureDebugLumSamples: UInt32?
-        if input.traceResult.linearCloudSampleCount > 0 {
+        // Cloud normalization is an image-statistics solve, like the exposure
+        // solve: run it only with auto exposure.  Fixed/photographic exposure
+        // keeps the fixed q10=0/q90=1 span, matching the full-frame and tiled
+        // GPU compose phases, so a render does not change its cloud contrast
+        // when large frames auto-switch to the HDR32 intermediate.
+        let solveCloudNormalization =
+            config.autoExposureEnabled && input.traceResult.linearCloudSampleCount > 0
+        if solveCloudNormalization {
             linearGlobalCloudQ10 = input.traceResult.linearCloudHistGlobal.withUnsafeBufferPointer {
                 quantileFromUniformHistogram($0, 0.08, 0.0, 1.0)
             }
@@ -404,7 +411,7 @@ enum RenderComposeHDRIntermediatePhase {
             luminanceLogMax: linearLumLogMax,
             cloudQ10: linearGlobalCloudQ10,
             cloudQ90: linearGlobalCloudQ90,
-            cloudSamples: input.traceResult.linearCloudSampleCount > 0 ? UInt32(min(input.traceResult.linearCloudSampleCount, UInt64(UInt32.max))) : nil
+            cloudSamples: solveCloudNormalization ? UInt32(min(input.traceResult.linearCloudSampleCount, UInt64(UInt32.max))) : nil
         )
 
         return RenderComposeHDRIntermediatePhaseResult(
