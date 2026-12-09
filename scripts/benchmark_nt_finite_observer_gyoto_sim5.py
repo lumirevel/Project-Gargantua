@@ -961,9 +961,9 @@ int main() {
                 event_state[4], event_state[5],
                 event_state[6], event_state[7]};
             double emitter[4] = {0.0, 0.0, 0.0, 0.0};
-            // The renderer's Schwarzschild thin lane has negative coordinate
-            // phi for orbital scale +1 under its stored e_phi convention.
-            metric->circularVelocity(position, emitter, -1.0);
+            // The renderer's Schwarzschild disk orbits +phi about world +z
+            // (doc 26), as its Kerr disks do for a > 0.
+            metric->circularVelocity(position, emitter, +1.0);
             double normal[4] = {0.0, 0.0, 1.0/event_state[1], 0.0};
             double const nu_emit =
                 -metric->ScalarProd(position, tangent, emitter);
@@ -1317,7 +1317,7 @@ def gyoto_smoke(binary: Path, out_dir: Path) -> dict[str, Any]:
                 "Gyoto orbit-sign smoke unexpectedly has zero angular momentum"
             )
         emitter_ut = 1.0 / math.sqrt(1.0 - 3.0 / radius)
-        renderer_omega = -(radius ** -1.5)
+        renderer_omega = radius ** -1.5
         emitted_frequency = emitter_ut * (
             energy - renderer_omega * angular_momentum
         )
@@ -1729,7 +1729,7 @@ def self_test(contract: dict[str, Any]) -> dict[str, Any]:
     orbit_energy = 0.9899494936611666
     orbit_lz = -3.5355339059327373
     orbit_ut = 1.0 / math.sqrt(1.0 - 3.0 / orbit_radius)
-    renderer_omega = -(orbit_radius ** -1.5)
+    renderer_omega = orbit_radius ** -1.5
     renderer_g = 1.0 / (
         orbit_ut * (orbit_energy - renderer_omega * orbit_lz)
     )

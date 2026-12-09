@@ -364,7 +364,7 @@ static inline bool trace_commit_schwarzschild_surface_hit_impl(constant Params& 
     float absV = sqrt(P.G * P.M / hitState.dxy);
     float invDxy = 1.0 / max(hitState.dxy, 1e-6);
     float3 er = float3(hitState.hitPos.x * invDxy, hitState.hitPos.y * invDxy, 0.0);
-    float3 ephi = float3(hitState.hitPos.y * invDxy, -hitState.hitPos.x * invDxy, 0.0);
+    float3 ephi = float3(-hitState.hitPos.y * invDxy, hitState.hitPos.x * invDxy, 0.0);
     SurfacePrepared prepared = trace_prepare_surface(
         hitState, dir, P, diskAtlasTex, allowAtlasOverrides
     );
@@ -384,7 +384,7 @@ static inline bool trace_commit_schwarzschild_surface_hit_impl(constant Params& 
     float betaRef = sqrt(max(1.0 / max(rM, 1e-6), 1e-8));
     float betaRefPhi = min(sqrt(max(1.0 / max(rM - 2.0, 1e-2), 1e-8)), 0.999);
     float betaRCoord = vrRatio * betaRef;
-    float betaPhiCoord = -vphiScale * betaRefPhi;
+    float betaPhiCoord = vphiScale * betaRefPhi;
     float3 v_disk = absV * (vrRatio * er + vphiScale * ephi);
     if (allowPlunge && hitState.dxy < diskInner * (1.0 - 1e-4)) {
         float rMsM = diskInner / max(massLen, 1e-12);

@@ -75,7 +75,7 @@ static inline bool volume_integrate_thick_sample(float3 pos,
         float betaRef = sqrt(max(1.0 / max(rM, 1e-6), 1e-8));
         float betaRefPhi = min(sqrt(max(1.0 / max(rM - 2.0, 1e-2), 1e-8)), 0.999);
         float betaRCoord = vrRatio * betaRef;
-        float betaPhiCoord = -vphiScale * betaRefPhi;
+        float betaPhiCoord = vphiScale * betaRefPhi;
         if (r < diskInner * (1.0 - 1e-4)) {
             float rMsM = diskInner / max(massLen, 1e-12);
             float betaR = 0.0;
