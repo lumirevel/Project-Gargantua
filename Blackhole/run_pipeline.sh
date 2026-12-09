@@ -4,6 +4,73 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ORIGINAL_CLI_ARGS=("$@")
 SCRIPT_DIR="$ROOT_DIR/Blackhole/scripts"
+
+# Accretion regime selector pre-pass (docs/realism/25_accretion_regime_selector_v1.md).
+# --accretion auto|classify turns physical accretion inputs into the existing
+# source flags (or refuses, exit 2).  Without --accretion nothing here runs.
+ACCRETION_MODE=""
+for acc_arg in "$@"; do
+  if [[ "$acc_arg" == "--accretion" || "$acc_arg" == --accretion=* ]]; then ACCRETION_MODE="pending"; fi
+done
+if [[ -n "$ACCRETION_MODE" ]]; then
+  acc_rest=()
+  acc_sel=()
+  ACCRETION_MODE=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --accretion=*) ACCRETION_MODE="${1#*=}"; shift; continue ;;
+      --accretion|--accretion-mdot|--accretion-mdot-msun-yr|--accretion-alpha|--accretion-feeding|--accretion-override)
+        if [[ $# -lt 2 ]]; then echo "error: accretion: $1 needs a value" >&2; exit 2; fi
+        case "$1" in
+          --accretion) ACCRETION_MODE="$2" ;;
+          --accretion-mdot) acc_sel+=(--mdot "$2") ;;
+          --accretion-mdot-msun-yr) acc_sel+=(--mdot-msun-yr "$2") ;;
+          --accretion-alpha) acc_sel+=(--alpha "$2") ;;
+          --accretion-feeding) acc_sel+=(--feeding "$2") ;;
+          --accretion-override) acc_sel+=(--override "$2") ;;
+        esac
+        shift 2; continue ;;
+    esac
+    acc_rest+=("$1"); shift
+  done
+  case "$ACCRETION_MODE" in
+    auto|classify) ;;
+    *) echo "error: accretion: --accretion must be auto or classify" >&2; exit 2 ;;
+  esac
+  # First occurrence, as the renderer reads it; the selector refuses duplicates.
+  acc_first() {
+    local key="$1" i=0
+    while [[ $i -lt ${#acc_rest[@]} ]]; do
+      if [[ "${acc_rest[$i]}" == "$key" && $((i + 1)) -lt ${#acc_rest[@]} ]]; then
+        printf '%s' "${acc_rest[$((i + 1))]}"
+        return 0
+      fi
+      i=$((i + 1))
+    done
+    return 0
+  }
+  acc_cmd=("${BH_PYTHON:-python3}" -I "$ROOT_DIR/scripts/accretion_regime_selector_v1.py" --mode "$ACCRETION_MODE")
+  acc_v="$(acc_first --bh-mass)"; if [[ -n "$acc_v" ]]; then acc_cmd+=(--mass-kg "$acc_v"); fi
+  acc_v="$(acc_first --spin)"; if [[ -n "$acc_v" ]]; then acc_cmd+=(--spin "$acc_v"); fi
+  acc_v="$(acc_first --metric)"; if [[ -n "$acc_v" ]]; then acc_cmd+=(--metric "$acc_v"); fi
+  acc_out="$(acc_first --output)"
+  if [[ -n "$acc_out" ]]; then acc_cmd+=(--sidecar "$acc_out.accretion.json"); fi
+  if [[ ${#acc_sel[@]} -gt 0 ]]; then acc_cmd+=("${acc_sel[@]}"); fi
+  acc_cmd+=(--)
+  if [[ ${#acc_rest[@]} -gt 0 ]]; then acc_cmd+=("${acc_rest[@]}"); fi
+  if [[ "$ACCRETION_MODE" == "classify" ]]; then
+    exec "${acc_cmd[@]}"
+  fi
+  acc_emitted_text="$("${acc_cmd[@]}")" || exit $?
+  acc_emitted=()
+  while IFS= read -r acc_line; do
+    if [[ -n "$acc_line" ]]; then acc_emitted+=("$acc_line"); fi
+  done <<< "$acc_emitted_text"
+  if [[ ${#acc_emitted[@]} -eq 0 ]]; then echo "error: accretion: the selector emitted no flags" >&2; exit 2; fi
+  echo "info: accretion: regime thin, emitted ${acc_emitted[*]}" >&2
+  if [[ ${#acc_rest[@]} -gt 0 ]]; then set -- "${acc_rest[@]}" "${acc_emitted[@]}"; else set -- "${acc_emitted[@]}"; fi
+  ORIGINAL_CLI_ARGS=("$@")
+fi
 PROJECT_PATH="$ROOT_DIR/Blackhole.xcodeproj"
 SCHEME="Blackhole"
 CONFIGURATION="${BH_BUILD_CONFIGURATION:-Release}"
