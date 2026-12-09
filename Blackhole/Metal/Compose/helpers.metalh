@@ -2535,6 +2535,13 @@ static inline float3 comp_apply_linear_cloud_from_raw(float3 rgb,
     if (comp_linear_rgb_is_final_sentinel(cloudRaw)) {
         return rgb;
     }
+    // Mirror comp_linear_rgb: thick/slim (FC1/FC2) radiance carries no legacy
+    // cloud material multiplier.  The only FC1/FC2 cloud term is the
+    // --disk-precision-clouds surrogate (analysisMode 2), which the linear tile
+    // kernel already bakes in before the HDR32 seam.
+    if (FC_PHYSICS_MODE == 1u || FC_PHYSICS_MODE == 2u) {
+        return rgb;
+    }
     if (FC_PHYSICS_MODE == 0u && C.diskNoiseModel == 5u) {
         float rawCloud = clamp(cloudRaw, 0.0, 1.0);
         float density = 0.72 + 0.68 * rawCloud;
