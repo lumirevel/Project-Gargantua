@@ -62,3 +62,23 @@ Both HDR raws are finite; the render sidecars' `diskMdotEdd`, `rcp` and
 - The Schwarzschild route's disk orbits the opposite way to the Kerr routes'
   (found in this work, handled separately on exp/schwarzschild-orbit-sense);
   the selector does not render a = 0, so it is not affected.
+
+## Rebase onto doc 26 before merge (2026-12-09)
+
+To merge into wip by fast-forward, this branch was rebased from fe13602 onto
+exp/schwarzschild-orbit-sense (abfa62a, doc 26 PASS).  Content unchanged;
+commit ids above refer to the pre-rebase history:
+
+| pre-rebase | after rebase | commit |
+| --- | --- | --- |
+| 04c12b6 | 1007860 | design v1 + P0 prototype |
+| b9848a4 | b962d4a | P1 literature check |
+| 1c0d9d3 | 085caae | P1 thin bound and self-gravity cross-check |
+| 3ec1758 | beb6321 | doc 25 contract v1 |
+| 68a96aa | 521009d | selector and `--accretion` pre-pass |
+| 2cb6548 | 86e290d | doc 25 result v1 |
+
+All six gates were rerun on the rebased tree (product built from 86e290d,
+parent checkout abfa62a for R-G5 and R-G6): R-G1 to R-G6 PASS, R-G4 Q and X
+with 0 invalid and 0 step-limit rays, R-G5 byte-identical.  The rebase does
+not touch the R-G4 routes (Kerr KS; doc 26 S-G5 shows them byte-identical).
