@@ -695,7 +695,6 @@ enum RenderSetup {
             label: "diskVol1"
         )
 
-        let useInMemoryCollisions = config.composeGPU && config.gpuFullCompose
         let resourcePolicy = RenderResourcePolicy(config: config, params: params, device: device)
         let setupFlags = RenderExecutionPlanning.makeFlags(config: config, policy: resourcePolicy)
         let mriAtlasTransportCache = mriAtlasTransportCacheContract(
@@ -804,7 +803,13 @@ enum RenderSetup {
             traceKernelBase =
                 config.rayBundleActive ? "renderBHBundle" : "renderBHClassic"
         }
-        let traceKernelName = useInMemoryCollisions ? "\(traceKernelBase)Global" : traceKernelBase
+        // Global kernels write at full-frame indices into the frame collision
+        // buffer; local kernels write at tile indices into the per-slot tile
+        // buffer.  The trace encoder binds by the *effective* flag (tile-first
+        // compose drops the in-memory buffer), so the kernel must follow the
+        // same flag or a tiled render stores past its tile buffer.
+        let traceKernelName = setupFlags.effectiveUseInMemoryCollisions
+            ? "\(traceKernelBase)Global" : traceKernelBase
         let liteTraceKernelName: String
         if config.ksPrimaryCandidateEnabled {
             liteTraceKernelName = traceKernelName.hasSuffix("Global")
