@@ -10,13 +10,17 @@
 // Thin-surface trace records encode the invariant comoving emission cosine in
 // the formerly unused padding lane. Other source families keep their existing
 // coordinate-direction fallback until they export a versioned local normal.
-static inline float comp_emitter_limb_mu(const CollisionInfo rec) {
-    float encoded = rec.direct_world.w;
+static inline float comp_emitter_limb_mu_from_direct(float4 directWorld) {
+    float encoded = directWorld.w;
     if (FC_PHYSICS_MODE == 0u && encoded <= -1.0 && encoded >= -2.0001) {
         return clamp(-encoded - 1.0, 0.0, 1.0);
     }
-    float3 d = rec.direct_world.xyz;
+    float3 d = directWorld.xyz;
     return abs(d.z) / max(length(d), 1e-30);
+}
+
+static inline float comp_emitter_limb_mu(const CollisionInfo rec) {
+    return comp_emitter_limb_mu_from_direct(rec.direct_world);
 }
 
 static inline bool comp_precision_cloud_euclidean_los_surrogate_enabled(
@@ -2327,7 +2331,7 @@ static inline float comp_cloud_raw_fast(float noise,
 
 static inline float3 comp_linear_rgb_precloud_legacy_fast(float T_emit,
                                                           float3 vDisk,
-                                                          float3 directWorld,
+                                                          float4 directWorld,
                                                           constant Params& P,
                                                           constant ComposeParams& C)
 {
@@ -2335,7 +2339,7 @@ static inline float3 comp_linear_rgb_precloud_legacy_fast(float T_emit,
     if (C.spectralEncoding == 1u) {
         g_total = clamp(vDisk.x, 1e-4, 1e4);
     } else {
-        float3 d = directWorld;
+        float3 d = directWorld.xyz;
         float v_norm = length(vDisk);
         float d_norm = length(d);
         float dot_vd = dot(vDisk, d);
@@ -2393,14 +2397,17 @@ static inline float3 comp_linear_rgb_precloud_legacy_fast(float T_emit,
     }
 
     float3 rgb = comp_xyz_to_rgb(float3(X, Y, Z));
-    float mu = abs(directWorld.z) / max(length(directWorld), 1e-30);
+    // Same limb cosine as comp_emitter_limb_mu: the invariant comoving
+    // emission cosine when the thin-surface trace encoded it, else the
+    // coordinate-direction fallback.
+    float mu = comp_emitter_limb_mu_from_direct(directWorld);
     rgb *= comp_limb_factor(mu, P);
     return rgb;
 }
 
 static inline float3 comp_linear_rgb_legacy_fast(float T_emit,
                                                  float3 vDisk,
-                                                 float3 directWorld,
+                                                 float4 directWorld,
                                                  float noise,
                                                  constant Params& P,
                                                  constant ComposeParams& C,
