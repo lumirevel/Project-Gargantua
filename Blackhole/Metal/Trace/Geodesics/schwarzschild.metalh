@@ -296,7 +296,8 @@ static inline bool trace_schwarzschild_volume_ray(constant Params& P,
             volume_integrate_segment(world0, worldPos, volumeObsDir, diskInner, P, U, diskVol0Tex, diskVol1Tex, volumeA,
                                      qPrev, qNow, transferConstants, 0.0, 0.0,
                                      schwarzschild_hamiltonian_bl_time_m(statePrev) * massLen,
-                                     schwarzschild_hamiltonian_bl_time_m(state) * massLen);
+                                     schwarzschild_hamiltonian_bl_time_m(state) * massLen,
+                                     cross(newX, newY));
         }
 
         hasPrev = true;

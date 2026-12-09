@@ -18,7 +18,8 @@ static inline void volume_integrate_segment(float3 p0,
                                             float pr0,
                                             float pr1,
                                             float ctSeg0,
-                                            float ctSeg1);
+                                            float ctSeg1,
+                                            float3 rayPlaneNormal);
 static inline bool volume_integrate_kerr_covariant_segment_v1(
     thread const KerrState& state0,
     thread const KerrState& state1,

@@ -39,6 +39,7 @@ static inline bool volume_integrate_thick_sample(float3 pos,
                                                  KerrRayConstants rayConstants,
                                                  float pr0,
                                                  float pr1,
+                                                 float3 rayPlaneNormal,
                                                  thread VolumeAccum& A)
 {
     float tauCtrl = max(P.diskCloudOpticalDepth, 0.0) * max(P.diskVolumeTauScale, 0.0);
@@ -87,8 +88,8 @@ static inline bool volume_integrate_thick_sample(float3 pos,
         }
         float4 backwardQDeriv = mix(rayV0, rayV1, t);
         float rObs = max(length(P.camPos), 1.0001 * P.rs);
-        if (!disk_schwarzschild_direct_gfactor(r, rObs, backwardQDeriv,
-                                               betaRCoord, betaPhiCoord,
+        if (!disk_schwarzschild_direct_gfactor(pos, rObs, backwardQDeriv,
+                                               betaRCoord, betaPhiCoord, rayPlaneNormal,
                                                rayConstants.qObs, P, g)) {
             return false;
         }

@@ -36,7 +36,8 @@ static inline void volume_integrate_segment(float3 p0,
                                             float pr0,
                                             float pr1,
                                             float ctSeg0,
-                                            float ctSeg1)
+                                            float ctSeg1,
+                                            float3 rayPlaneNormal)
 {
     if (!disk_volume_mode_enabled_fc(P)) return;
     // A payload that claims calibration but violates the versioned basis
@@ -114,7 +115,7 @@ static inline void volume_integrate_segment(float3 p0,
         if (FC_PHYSICS_MODE == 1u) {
             if (volume_integrate_thick_sample(
                 pos, obs, r, phi, t, diskInner, verticalEdgeGate * radialEdgeGate, ds, tauScaleLegacy,
-                P, rayV0, rayV1, rayConstants, pr0, pr1, A
+                P, rayV0, rayV1, rayConstants, pr0, pr1, rayPlaneNormal, A
             )) break;
             continue;
         }
@@ -1475,11 +1476,12 @@ static inline void volume_integrate_segment(float3 p0,
             }
             float4 backwardQDeriv = mix(rayV0, rayV1, t);
             float rObs = max(length(P.camPos), 1.0001 * P.rs);
-            if (!disk_schwarzschild_direct_gfactor(r,
+            if (!disk_schwarzschild_direct_gfactor(pos,
                                                    rObs,
                                                    backwardQDeriv,
                                                    betaRCoord,
                                                    betaPhiCoord,
+                                                   rayPlaneNormal,
                                                    rayConstants.qObs,
                                                    P,
                                                    g)) {

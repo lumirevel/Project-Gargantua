@@ -269,7 +269,8 @@ static inline bool trace_kerr_volume_ray(constant Params& P,
                 trace_update_volume_obs_dir(world0, worldPos, volumeObsDir, info);
                 volume_integrate_segment(world0, worldPos, volumeObsDir, diskInner, P, U, diskVol0Tex, diskVol1Tex, volumeA,
                                          float4(0.0), float4(0.0), rayConstants, prevState.pr, state.pr,
-                                         prevState.t * massLen, state.t * massLen);
+                                         prevState.t * massLen, state.t * massLen,
+                                         float3(0.0) /* Schwarzschild-only ray-plane normal; unused on Kerr */);
             }
 
             hasPrev = true;

@@ -863,16 +863,28 @@ static inline bool disk_kerr_plunge_kinematics(float rM,
 // contraction: g=(u_obs.k)/(u_emit.k). The geodesic state is the
 // past-directed q=-k, so every covariant photon component below is formed
 // from the physical future-directed k=-q before either contraction.
-static inline bool disk_schwarzschild_direct_gfactor(float rEmit,
+//
+// The photon state lives in the ray's own orbital plane: spherical radius
+// r = |x| and phi measured from newX toward newY, with plane normal
+// n = newX x newY (rayPlaneNormal).  The emitter moves in the disk frame:
+// betaRCoord along the cylindrical radial direction rho_hat and
+// betaPhiCoord along z_hat x rho_hat (+phi about world +z), both local
+// static-observer speeds.  The photon has no component normal to its plane
+// (k^theta = 0 there), so k.u needs only the emitter velocity's projections
+// on the plane's r_hat and e_phi = n x r_hat; this is exact at any height.
+// gamma keeps the full speed.
+static inline bool disk_schwarzschild_direct_gfactor(float3 emitPos,
                                                      float rObs,
                                                      float4 backwardQDeriv,
                                                      float betaRCoord,
                                                      float betaPhiCoord,
+                                                     float3 rayPlaneNormal,
                                                      float observerEnergyScale,
                                                      constant Params& P,
                                                      thread float& gOut)
 {
-    float rE = max(rEmit, 1.0001 * P.rs);
+    float rSph = length(emitPos);
+    float rE = max(rSph, 1.0001 * P.rs);
     float wE = clamp(1.0 - P.rs / rE, 1e-8, 1.0);
 
     float br = clamp(betaRCoord, -0.9999, 0.9999);
@@ -886,9 +898,18 @@ static inline bool disk_schwarzschild_direct_gfactor(float rEmit,
     }
     float gamma = 1.0 / sqrt(max(1.0 - b2, 1e-12));
 
+    float rho = length(emitPos.xy);
+    float3 rhoHat = (rho > 1e-12) ? float3(emitPos.xy / rho, 0.0) : float3(1.0, 0.0, 0.0);
+    float3 zCrossRho = float3(-rhoHat.y, rhoHat.x, 0.0);
+    float3 betaWorld = br * rhoHat + bp * zCrossRho;
+    float3 rHat = emitPos / max(rSph, 1e-12);
+    float3 ePhiPlane = cross(rayPlaneNormal, rHat);
+    float brPlane = dot(betaWorld, rHat);
+    float bpPlane = dot(betaWorld, ePhiPlane);
+
     float u_t = gamma / sqrt(wE);
-    float u_r = gamma * (br * P.c) * sqrt(wE);
-    float u_phi = gamma * (bp * P.c) / max(rE, 1e-9);
+    float u_r = gamma * (brPlane * P.c) * sqrt(wE);
+    float u_phi = gamma * (bpPlane * P.c) / max(rE, 1e-9);
 
     float k_t = wE * P.c * P.c * backwardQDeriv.x;
     float k_r = -backwardQDeriv.y / wE;
