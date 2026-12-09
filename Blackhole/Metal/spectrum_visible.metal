@@ -74,6 +74,10 @@ struct ComposeParams {
     device const float4* skyCatalog;
     uint  skyCatalogStarColorOffset; // float4 units from the file start
     float skyCatalogGain; // display-like integrated flux of a V = 0 star at unit strength
+    // --disk-precision-texture strength for the GRMHD (FC3) visible cloud
+    // texture in comp_apply_linear_cloud_from_raw.  Mirrors
+    // Params.diskPrecisionTexture so the cloud resolve needs only C.
+    float diskPrecisionTexture;
 };
 
 struct ComposeSolveParams {

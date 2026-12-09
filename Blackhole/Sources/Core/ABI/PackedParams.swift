@@ -675,6 +675,9 @@ struct ComposeParams {
     var skyCatalogAddress: UInt64 = 0
     var skyCatalogStarColorOffset: UInt32 = 0
     var skyCatalogGain: Float = 0
+    // Mirrors Params.diskPrecisionTexture for the GRMHD (FC3) visible cloud
+    // texture in the compose cloud resolve.
+    var diskPrecisionTexture: Float = 0
 }
 
 struct ComposeSolveParams {
@@ -736,8 +739,8 @@ func validatePackedParamsABIOrThrow() throws {
     let expectedSize = 768
     let expectedStride = 768
     let expectedAlignment = 16
-    let expectedComposeSize = 400
-    let expectedComposeStride = 400
+    let expectedComposeSize = 404
+    let expectedComposeStride = 416
     let expectedComposeAlignment = 16
     let expectedObserverSize = 128
     let expectedObserverStride = 128
@@ -824,6 +827,7 @@ func validatePackedParamsABIOrThrow() throws {
         "skyCatalogAddress": 384,
         "skyCatalogStarColorOffset": 392,
         "skyCatalogGain": 396,
+        "diskPrecisionTexture": 400,
     ]
     for (name, expected) in expectedComposeOffsets {
         guard composeOffsets[name] == expected else {
@@ -1051,5 +1055,6 @@ private func composeParamsCriticalOffsets() -> [String: Int] {
         "skyCatalogAddress": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.skyCatalogAddress) ?? -1,
         "skyCatalogStarColorOffset": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.skyCatalogStarColorOffset) ?? -1,
         "skyCatalogGain": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.skyCatalogGain) ?? -1,
+        "diskPrecisionTexture": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.diskPrecisionTexture) ?? -1,
     ]
 }

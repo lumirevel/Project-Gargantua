@@ -203,6 +203,7 @@ extension Resources {
                 cameraColorParams: config.cameraColorParams,
                 cameraGlareParams: config.cameraGlareParams
             )
+            directLinearParams.diskPrecisionTexture = params.diskPrecisionTexture
             directLinearParamBuf = device.makeBuffer(bytes: &directLinearParams, length: MemoryLayout<ComposeParams>.stride, options: [])
             if directLinearParamBuf == nil {
                 fail("failed to allocate direct linear compose param buffer")

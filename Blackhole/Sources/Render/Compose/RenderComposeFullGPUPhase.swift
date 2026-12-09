@@ -272,6 +272,7 @@ enum RenderComposeFullGPUPhase {
             cameraPhotonParams: config.cameraPhotonParams,
             cameraDiffractionParams: config.cameraDiffractionParams
         )
+        composeParamsTemplate.diskPrecisionTexture = params.diskPrecisionTexture
 
         guard let composeParamBuf = device.makeBuffer(length: MemoryLayout<ComposeParams>.stride, options: .storageModeShared) else {
             fail("failed to allocate compose param buffer")

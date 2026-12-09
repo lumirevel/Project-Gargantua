@@ -82,6 +82,7 @@ enum RenderTraceTileSupport {
             cameraColorParams: input.cameraColorParams,
             cameraGlareParams: input.cameraGlareParams
         )
+        linearTileParams.diskPrecisionTexture = input.params.diskPrecisionTexture
         updateBuffer(linearParamBuf, with: &linearTileParams)
     }
 

@@ -123,6 +123,7 @@ enum RenderComposeHDRIntermediatePhase {
             cameraPhotonParams: config.cameraPhotonParams,
             cameraDiffractionParams: config.cameraDiffractionParams
         )
+        composeParamsTemplate.diskPrecisionTexture = input.params.diskPrecisionTexture
 
         // Catalog starfield (interpreter): the deferred sky reads it through
         // the compose parameters; resident on this queue for the phase.

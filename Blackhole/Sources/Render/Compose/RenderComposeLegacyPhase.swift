@@ -463,6 +463,7 @@ enum RenderComposeLegacyPhase {
             cameraPhotonParams: config.cameraPhotonParams,
             cameraDiffractionParams: config.cameraDiffractionParams
         )
+        composeParamsTemplate.diskPrecisionTexture = params.diskPrecisionTexture
         let composeBaseBuf = device.makeBuffer(bytes: &composeParamsBase, length: MemoryLayout<PackedParams>.stride, options: [])!
         let rawComposeRows = max(1, composeChunkArg / max(width, 1))
         var composeRows = max(downsampleArg, (rawComposeRows / downsampleArg) * downsampleArg)
