@@ -99,11 +99,12 @@ Sources read for this check (full text where stated):
 | LHAF limit | Mdot_crit,LHAF ~ (0.06-0.08) alpha Mdot_Edd | same, eq. 27 | full text |
 | eADAF | Mdot ~ 0.001 alpha^2 Mdot_Edd (below it electrons are inefficient too) | same, eq. 25 | full text; not a regime switch here |
 | older ADAF limit | ~alpha^2 (Narayan & Yi 1995), ~0.3 alpha^2 (Mahadevan 1997) | citing papers | abstracts / citations only |
-| thin-disk bound | L/L_Edd < 0.3 "most appropriate for the thin alpha-disk model" | McClintock et al. 2006 (arXiv:astro-ph/0606076), abstract and Sec. 4.2.1 | abstract verbatim; the H/R <~ 0.1 rationale (Sec. 6.1, appendix) read only as a summary |
+| thin-disk bound | errors "non-negligible once H/R>0.1"; Newtonian H/R ~ 3 mdot[(R_in/R) - (R_in/R)^3/2] gives l <~ 0.25; relativistic (H/R)_max <~ 0.1 needs l <~ 0.3 for any a*, with l = L/L_Edd = Mdot/Mdot_Edd(eps(a*)) | McClintock et al. 2006 (arXiv:astro-ph/0606076) Sec. 6.1 eq. 5, appendix eqs. A13-A14 | full text (ar5iv) |
 | thin bound, other uses | Eddington ratio >= 0.3 breaks the thin approximation | quasar SED papers citing Laor & Netzer 1989; Reynolds 2021 | citations only |
 | slim onset | advection dominant "at super-Eddington rates"; transition and trapping radii proportional to mdot | Lasota 2016 (arXiv:1505.02172) Sec. 4 eqs. 129-132 | full text; no sharp threshold, so l = 1 is a convention |
 | gas-pressure H/R | eq. 82 above | Lasota 2016 | full text |
 | self-gravity radius | eq. above, R_g units, mdot = L_bol/L_Edd, alpha = 0.1 | Collinson et al. 2017 (arXiv:1610.04221) eq. 1 quoting Laor & Netzer 1989 | full text; original paper not read |
+| self-gravity, independent | r_sg ~ 2.1e3 (alpha_0.3 beta^b l_E^2 kappa^3 / (eps_0.1^2 M_8))^2/9 R_S (radiation-pressure dominated, beta << 1); "thin disks may not exist beyond a thousand Schwarzschild radii or so (0.01 parsec)" | Goodman 2003, MNRAS 339, 937 (arXiv:astro-ph/0201001) eq. 9 | full text (ar5iv) |
 | self-gravity spread | another citing paper gives ~500 alpha^2/9 M_7^-2/9 mdot^4/9 R_Sch, ~6x below the Collinson form at M = 1e7 | arXiv:1711.00025 (via search) | not confirmed in that paper's text |
 | Roche lobe | R_L/a = 0.49 q^2/3 / (0.6 q^2/3 + ln(1 + q^1/3)), q = M_accretor / M_donor | Eggleton 1983, ApJ 268, 368 | via citing papers; standard |
 | tidal truncation | ~0.9 R_L; or 0.60 a / (1 + q) | arXiv:astro-ph/0208527; arXiv:2005.12595 citing Paczynski 1977, Warner 1995 | citations only |
@@ -124,9 +125,17 @@ per a summary of Yuan & Narayan Sec. 3.2, not read verbatim); thin bound 0.3
 is a convention tied to H/R <~ 0.1; self-gravity radius at least a factor 5
 (Collinson measured edges, the 500 vs 2150 normalisations).
 
-Still to read before P2: McClintock et al. 2006 Sec. 6.1 and the appendix
-(the H/R <= 0.1 derivation), Laor & Netzer 1989 eq. 18 itself, Goodman 2003
-for an independent self-gravity radius, and the Eggleton paper.
+Cross-check of the two self-gravity forms for the quasar case (M 1e8, l 0.1,
+alpha 0.1, eps 0.122, beta^b = 1): Laor & Netzer via Collinson gives 386 r_s,
+Goodman eq. 9 gives ~540 r_s (my arithmetic), a factor 1.4; beta^b < 1
+(b = 1) lowers Goodman's value.  Together with Collinson's measured edges
+(~0.22 r_sg) the physical outer radius of a quasar disk is ~10^2-10^3 r_s.
+
+The thin-disk bound uses the same l as the selector: McClintock et al. define
+Mdot_Edd with the spin-dependent efficiency, so l = mdot eta / 0.1 here.
+
+Still to read before P2: Laor & Netzer 1989 itself (eq. 18) and the
+Eggleton 1983 paper; both are used here only through citing papers.
 
 ## Prototype results (P1 values)
 
@@ -171,7 +180,7 @@ the thin model must not be used there.
 | phase | work | exit |
 | --- | --- | --- |
 | P0 | standalone prototype (this doc) | done: named objects classify as expected |
-| P1 | characterise references: thresholds, conventions, outer-radius rules, with source and spread | done 2026-12-09 (table above); four readings still open |
+| P1 | characterise references: thresholds, conventions, outer-radius rules, with source and spread | done 2026-12-09 (table above); two originals still read only through citations |
 | P2 | contract: inputs, conventions, thresholds with tolerance, refusal rules, sidecar fields | contract doc, Verification Agent audit |
 | P3 | Swift resolver + run_pipeline mapping; no ABI change | the eight P0 cases give the same regime and derived values in the sidecar as the prototype (relative 1e-6), and contradicting flags are refused |
 | P4 | thin regime end to end with a physical r_out: render a quasar and an X-ray binary case | 0 failed terminals, `thinDiskValid` true, no taper in frame |
