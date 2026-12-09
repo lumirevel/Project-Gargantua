@@ -3237,7 +3237,11 @@ static inline float3 comp_eye_caustic_spike_filter(float3 center,
     return max(mix(center, finitePupilAverage, strength), float3(0.0));
 }
 
-static inline float3 comp_linear_full_rgb(device const float4* inLinear,
+// noinline: the camera PSF / optics / bilinear filters call this up to 9
+// times per pixel, and each inlined copy carries the deferred-sky footprint
+// and the cloud resolve; inlined, composeBHLinear{,Tile} took minutes to
+// compile (same failure as composeBH, fixed in 191ee3d).
+static __attribute__((noinline)) float3 comp_linear_full_rgb(device const float4* inLinear,
                                           uint srcX,
                                           uint srcY,
                                           constant ComposeParams& C)
@@ -3306,7 +3310,7 @@ static inline float comp_sample_linear_full_depth_bilinear(device const float4* 
 // Full-frame vs tile view of the linear input.  kFull selects the
 // accessor and the bounds at compile time; each instantiation is the same
 // code as the former _full / _tile twin.
-static inline float3 comp_linear_tile_rgb(device const float4* inLinear, uint lx, uint ly,
+static __attribute__((noinline)) float3 comp_linear_tile_rgb(device const float4* inLinear, uint lx, uint ly,
                                           constant ComposeParams& C);
 static inline float comp_linear_tile_depth(device const float4* inLinear, uint lx, uint ly,
                                            constant ComposeParams& C);
@@ -3713,7 +3717,11 @@ static inline float3 comp_sample_linear_psf_full(device const float4* inLinear,
     return comp_add_cinematic_flare_pyr(out, pyrGlow, pyr, float2(float(srcX), float(srcY)), C);
 }
 
-static inline float3 comp_linear_tile_rgb(device const float4* inLinear,
+// noinline: the camera PSF / optics / bilinear filters call this up to 9
+// times per pixel, and each inlined copy carries the deferred-sky footprint
+// and the cloud resolve; inlined, composeBHLinear{,Tile} took minutes to
+// compile (same failure as composeBH, fixed in 191ee3d).
+static __attribute__((noinline)) float3 comp_linear_tile_rgb(device const float4* inLinear,
                                           uint lx,
                                           uint ly,
                                           constant ComposeParams& C)
