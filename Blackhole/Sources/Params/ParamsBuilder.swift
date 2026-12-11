@@ -650,6 +650,9 @@ enum ParamsBuilder {
         heightOverride: diskAtlasHeightArg,
         requireMRIContract: realismProfileID == 7
     )
+    if diskAtlasResource.isMosaic && !diskAtlasStackPathArg.isEmpty {
+        fail("an MRI mosaic atlas (\(ParamsBuilderAssets.mriMosaicContract)) cannot be combined with --disk-atlas-stack")
+    }
     let diskAtlasStack = ParamsBuilderAssets.loadDiskAtlasStack(
         path: diskAtlasStackPathArg,
         expectedWidth: diskAtlasResource.width,
@@ -1452,6 +1455,7 @@ enum ParamsBuilder {
         config.diskAtlasWidth = diskAtlasWidth
         config.diskAtlasHeight = diskAtlasHeight
         config.diskAtlasWrapPhi = diskAtlasWrapPhi
+        config.diskAtlasMosaic = diskAtlasEnabled && diskAtlasResource.isMosaic
         config.diskAtlasTempScaleArg = diskAtlasTempScaleArg
         config.diskAtlasDensityBlendArg = diskAtlasDensityBlendArg
         config.diskAtlasVrScaleArg = resolvedDiskAtlasVrScaleArg

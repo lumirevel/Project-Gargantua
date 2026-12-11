@@ -171,6 +171,9 @@ struct ResolvedRenderConfig {
     var diskAtlasWidth: Int = 1
     var diskAtlasHeight: Int = 1
     var diskAtlasWrapPhi: UInt32 = 1
+    /// Validated local-realization-mosaic-v1 atlas (profile 7 only): atlas
+    /// mode 3 with footprint-filtered sampling.
+    var diskAtlasMosaic: Bool = false
     var diskAtlasTempScaleArg: Double = 1.0
     var diskAtlasDensityBlendArg: Double = 0.0
     var diskAtlasVrScaleArg: Double = 0.0

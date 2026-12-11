@@ -20,6 +20,49 @@ struct DiskAtlasResourceResolution {
     let rNormMin: Double?
     let rNormMax: Double?
     let rNormWarp: Double?
+    /// True when the atlas carries a validated local-realization-mosaic-v1
+    /// sidecar (atlas mode 3, docs/realism/mri_local_realization_mosaic_v1.md).
+    var isMosaic: Bool = false
+}
+
+private struct MRIMosaicSidecar: Decodable {
+    struct Mapping: Decodable {
+        let contract: String
+        let tiles: Int
+    }
+    struct Guards: Decodable {
+        let metricsScriptSHA256: String
+        let mosaicFailures: [String]
+        let negativeControlFailures: [String]
+        let pass: Bool
+    }
+    struct Source: Decodable {
+        let path: String
+        let sha256: String
+    }
+    struct Builder: Decodable {
+        let name: String
+        let scriptSHA256: String
+    }
+    let contract: String
+    let schemaVersion: Int
+    let model: String
+    let width: Int
+    let height: Int
+    let format: String
+    let channels: [String]
+    let rNormWarp: Double
+    let atlasSHA256: String
+    let scientificPromotion: Bool
+    let arbitraryNoiseInjected: Bool
+    let mapping: Mapping
+    let guards: Guards
+    let sources: [Source]
+    let builder: Builder
+}
+
+private struct MRIAtlasContractProbe: Decodable {
+    let contract: String?
 }
 
 private struct MRISimulationInitialPerturbation: Decodable {
@@ -920,6 +963,93 @@ enum ParamsBuilderAssets {
         }
     }
 
+    static let mriMosaicContract = "local-realization-mosaic-v1"
+
+    /// Returns true when the atlas sidecar declares the mosaic contract.  The
+    /// payload is validated by validateMRIMosaicAtlasResource before use.
+    private static func atlasDeclaresMosaic(path: String) -> Bool {
+        let url = URL(fileURLWithPath: path + ".json")
+        guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
+              let probe = try? JSONDecoder().decode(MRIAtlasContractProbe.self, from: data) else {
+            return false
+        }
+        return probe.contract == mriMosaicContract
+    }
+
+    private static func activeMosaicHashes() -> (builder: String, metrics: String)? {
+        guard let root = repositoryRootContainingMRIBuilders(),
+              let builderData = try? Data(
+                contentsOf: root.appendingPathComponent("Blackhole/scripts/build_mri_mosaic_atlas.py"),
+                options: [.mappedIfSafe]
+              ),
+              let metricsData = try? Data(
+                contentsOf: root.appendingPathComponent("scripts/mri_morphology_metrics.py"),
+                options: [.mappedIfSafe]
+              ) else { return nil }
+        return (sha256Hex(builderData), sha256Hex(metricsData))
+    }
+
+    private static func validateMRIMosaicAtlasResource(
+        path: String,
+        data: Data,
+        width: Int,
+        height: Int
+    ) {
+        let atlasURL = URL(fileURLWithPath: path)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let sidecarURL = URL(fileURLWithPath: atlasURL.path + ".json")
+        guard let sidecarData = try? Data(contentsOf: sidecarURL, options: [.mappedIfSafe]),
+              let sidecar = try? JSONDecoder().decode(MRIMosaicSidecar.self, from: sidecarData),
+              let active = activeMosaicHashes(),
+              sidecar.contract == mriMosaicContract,
+              sidecar.schemaVersion == 1,
+              sidecar.model == "mri-shearing-box-disk-v1",
+              sidecar.width == width,
+              sidecar.height == height,
+              sidecar.format == "float4",
+              sidecar.channels == ["teffFactor", "zero", "zero", "one"],
+              sidecar.rNormWarp == 1.0,
+              sidecar.atlasSHA256 == sha256Hex(data),
+              sidecar.scientificPromotion == false,
+              sidecar.arbitraryNoiseInjected == false,
+              sidecar.mapping.contract == mriMosaicContract,
+              sidecar.builder.name == "build_mri_mosaic_atlas.py",
+              sidecar.builder.scriptSHA256 == active.builder,
+              sidecar.guards.metricsScriptSHA256 == active.metrics,
+              sidecar.guards.pass,
+              sidecar.guards.mosaicFailures.isEmpty,
+              !sidecar.guards.negativeControlFailures.isEmpty else {
+            fail("MRI mosaic atlas requires a hash-bound \(mriMosaicContract) sidecar with passing periodicity guards")
+        }
+        guard sidecar.sources.count >= 8,
+              sidecar.mapping.tiles == sidecar.sources.count else {
+            fail("MRI mosaic atlas needs at least 8 recorded source tiles")
+        }
+        for source in sidecar.sources {
+            guard source.path.hasPrefix("/"), validLowerSHA256(source.sha256),
+                  let sourceData = try? Data(
+                    contentsOf: URL(fileURLWithPath: source.path),
+                    options: [.mappedIfSafe]
+                  ),
+                  sha256Hex(sourceData) == source.sha256 else {
+                fail("MRI mosaic source tile is missing or changed: \(source.path)")
+            }
+        }
+        // The stored T_eff factor must lie inside the shader clamp so the
+        // clamp never alters the field (contract gate M4).
+        let lo = Float(exp(-1.5)), hi = Float(exp(1.5))
+        let inRange = data.withUnsafeBytes { raw -> Bool in
+            let texels = raw.bindMemory(to: SIMD4<Float>.self)
+            for t in texels where !(t.x >= lo && t.x <= hi && t.x.isFinite) {
+                return false
+            }
+            return true
+        }
+        guard inRange else {
+            fail("MRI mosaic T_eff factor lies outside [e^-1.5, e^1.5]")
+        }
+    }
+
     static func loadDiskAtlasResource(
         enabled: Bool,
         path: String,
@@ -930,7 +1060,15 @@ enum ParamsBuilderAssets {
         if enabled {
             do {
                 let loaded = try loadDiskAtlas(path: path, widthOverride: widthOverride, heightOverride: heightOverride)
-                if requireMRIContract {
+                let isMosaic = requireMRIContract && atlasDeclaresMosaic(path: path)
+                if isMosaic {
+                    validateMRIMosaicAtlasResource(
+                        path: path,
+                        data: loaded.data,
+                        width: loaded.width,
+                        height: loaded.height
+                    )
+                } else if requireMRIContract {
                     validateSingleMRIAtlasResource(
                         path: path,
                         data: loaded.data,
@@ -944,7 +1082,8 @@ enum ParamsBuilderAssets {
                     height: loaded.height,
                     rNormMin: loaded.rNormMin,
                     rNormMax: loaded.rNormMax,
-                    rNormWarp: loaded.rNormWarp
+                    rNormWarp: loaded.rNormWarp,
+                    isMosaic: isMosaic
                 )
             } catch {
                 fail("failed to load --disk-atlas: \(error.localizedDescription)")

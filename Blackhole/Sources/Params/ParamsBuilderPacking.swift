@@ -65,7 +65,9 @@ extension ParamsBuilder {
             // azimuthal high-pass filter used by the phenomenological
             // profile-5/6 hot-skin source.
             diskAtlasMode: config.diskAtlasEnabled
-                ? (config.realismProfileID == 7 ? 2 : 1)
+                ? (config.realismProfileID == 7
+                    ? (config.diskAtlasMosaic ? 3 : 2)
+                    : 1)
                 : 0,
             diskAtlasWidth: UInt32(config.diskAtlasWidth),
             diskAtlasHeight: UInt32(config.diskAtlasHeight),
