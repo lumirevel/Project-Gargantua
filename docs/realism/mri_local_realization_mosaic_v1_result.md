@@ -1,0 +1,129 @@
+# MRI Local-Realization Mosaic V1 — Result (formal run 1)
+
+Contract: `mri_local_realization_mosaic_v1.md`.
+Base: `cbbe5a0`. Isolated derived data was used for every build.
+
+## Inputs
+
+- **Atlas.** `build_mri_mosaic_atlas.py` was run on AthenaK 64/H box 1
+  (seed 1). It used A100 run orbits 8.5–10 and H100 limiter run orbits
+  10–16.65.
+  - 31 tiles, 4340 tile uses, seed 7.
+  - h/r = 0.05, r = 1–30 r_s, 4096×1536.
+- **Atlas statistics.**
+  - sd(ln F) = 0.476.
+  - T_eff factor range 0.425–1.539.
+- **Renders.** 1920×1080, `render_mosaic_v1.sh`, with no environment
+  variables: mode 3 is selected by the sidecar contract alone.
+- **Prototype match.** The formal route reproduces the prototype filtered
+  renders bit for bit at SSAA 1 and SSAA 4.
+
+## Gates
+
+| Gate | Result | Value |
+|---|---|---|
+| M1 guards | PASS | All 7 pass; predictedBoxModeBandFraction = 0.055 (limit 0.20) |
+| M2 control | PASS | Negative control fails 4 guards (e.g. globalDominantHighModeFraction = 0.905, limit 0.08) |
+| M3 ring flux | PASS | Enforced in the builder, ≤ 1e-4 on the stored float32 |
+| M4 range | PASS | 0.425–1.539 inside [0.223, 4.48]; also enforced in the loader |
+| M5 provenance | PASS | Rejected: byte flip, builder hash, missing source, guards.pass false, mapping contract string (all exit 3) |
+| M6 regression | PASS | Default profile-7 axisymmetric route PNG is byte-identical to the `cbbe5a0` build |
+| M7a SSAA1 filtered vs SSAA4 filtered | **FAIL** | Float linear buffer: rms ln = 0.0723 (limit 0.045); bias −0.0006 |
+| M7b SSAA4 filtered vs SSAA4 unfiltered | PASS | rms 0.0053, bias +0.0003. Measured on 8-bit PNG at matched exposure; no float unfiltered build remains |
+| M8 aliasing ratio | PASS | 0.711 (limit 0.75). Measured on 8-bit PNG at matched exposure |
+| M9 Doppler monotonic | **FAIL** | Linear brightness per g decile rises to decile 8 (1.351× mean), then decile 9 is 1.271× |
+
+## Diagnosis of the failures (not a gate change)
+
+### M7a
+
+- The error is concentrated in geometric edges: occlusion boundaries
+  between disk images, the inner edge and the photon ring.
+- These lie inside the 3-pixel-eroded "interior" mask.
+- Pixels with |∇ ln I| ≥ 0.5 per pixel are 1.3 % of the mask.
+  - Their rms is 0.57.
+  - The remaining 98.7 % have rms 0.034.
+- The footprint filter does not act on those edges; only SSAA does.
+- The prototype's lower numbers came from 8-bit display-mapped PNGs. That
+  mapping compresses ln contrast, so those numbers were too optimistic.
+
+### M9
+
+- The gate does not control for intrinsic emission. The top g decile sits
+  at smaller mean radius with a different T_emit.
+- In the visible band a hot blackbody is near Rayleigh–Jeans. There the
+  luminance scales roughly like g, not g⁴.
+- A diagnostic check compares the rendered linear luminance with
+  Y_bb(g·T_emit):
+  - Correlation of log I with log Y_bb(gT) is 0.990.
+  - Correlation of log I with log Y_bb(T) (no Doppler) is 0.925.
+- So Doppler is applied. The residual decile ratio 0.67–1.20 is not
+  explained by this crude V(λ) check.
+
+## Status
+
+**V1 is not validated.** Thresholds are unchanged. Any gate redefinition
+(an edge-excluded M7a, an intrinsic-emission-controlled M9) needs Science
+Architect approval and a new formal run. It must not be applied to this
+result after the fact.
+
+---
+
+# Formal run 2 (gates V1.1)
+
+The V1.1 gate amendment was approved by the user and written into the
+contract before this run.
+
+## Setup
+
+- **Atlas.** Same `mosaic64_v1.bin` as run 1.
+- **Filtered renders (`F_s`).** Formal build (`dd_mosaic`).
+- **Unfiltered renders (`U_s`).** A measurement-only build with the mip
+  chain disabled (`dd_nomip`). Its one-line source patch was reverted after
+  the build and is not part of any commit.
+- **Measurement.** All image gates use the float linear buffers at
+  1920×1080; SSAA references are box means.
+- **Scripts.** Renders came from `~/bh_toolchain/mri_tools/formal_run2.sh`.
+  Gates were evaluated by `eval_mosaic_gates_v11.py`, which writes
+  `gates_v11.json`.
+
+## Results
+
+| Gate | Result | Value |
+|---|---|---|
+| Edge fraction | PASS | 1.24 % of 237,889 interior pixels (limit 3 %) |
+| M7a′ SSAA1 filtered vs SSAA4, non-edge | PASS | rms 0.0339 (≤ 0.045); bias −0.0001 |
+| M7b′ SSAA4 filtered vs unfiltered | PASS | rms 0.0037 (≤ 0.015); bias +0.00004 |
+| M7c SSAA2 filtered vs SSAA4, edges included | PASS | rms 0.0156 (≤ 0.045); bias −0.0003 |
+| M8′ aliasing, non-edge | PASS | 0.0339 vs 0.0626 unfiltered, ratio 0.54 (limit 0.75) |
+| M9′ Doppler, 265,161 hits | PASS | See below |
+
+M9′ detail:
+
+| Quantity | Value | Requirement |
+|---|---|---|
+| Predicted Doppler slope `s_pred` | 2.380 | — |
+| Residual slope with Doppler | −0.0001 | ≤ 0.119 |
+| rms of ln(I/P) | 0.0082 | ≤ 0.03 |
+| No-Doppler slope | 2.380 | ≥ 1.904 |
+
+M1–M6 are carried over from run 1 unchanged: same atlas and same code.
+The only change since run 1 is a comment-free restore of `RenderSetup.swift`.
+
+## Status
+
+**V1 contract with V1.1 gates: PASS.** As stated in the contract, the edge
+threshold and the M9′ tolerances were set after characterizing run 1, so
+run 2 confirms the pipeline. M7c was the untuned requirement and passes
+with margin.
+
+Recommended production setting: SSAA 2 with footprint filtering. SSAA 1 is
+acceptable for previews; its residual error sits on geometric edges.
+
+Open limits (unchanged):
+
+- Single 64/H box, 31 tiles reused about 4,300 times. Seeds 2–4 are pending
+  on GPU.
+- Constant h/r.
+- No time evolution.
+- The footprint filter ignores lensing magnification.
