@@ -676,7 +676,10 @@ enum RenderSetup {
             width: Int(max(params.diskAtlasWidth, 1)),
             height: Int(max(params.diskAtlasHeight, 1)),
             data: config.diskAtlasData,
-            label: "diskAtlas"
+            label: "diskAtlas",
+            // Mosaic atlases are footprint-filtered (atlas mode 3); every other
+            // atlas keeps a single base level.
+            mipmappedWrapX: params.diskAtlasMode == 3
         )
         let diskVol0Tex = makeFloat4Texture3D(
             device: device,

@@ -403,14 +403,15 @@ func makeFloat4Texture2D(device: MTLDevice,
                          width: Int,
                          height: Int,
                          data: Data,
-                         label: String) -> MTLTexture {
+                         label: String,
+                         mipmappedWrapX: Bool = false) -> MTLTexture {
     let w = max(width, 1)
     let h = max(height, 1)
     let expectedBytes = w * h * MemoryLayout<SIMD4<Float>>.stride
     if data.count != expectedBytes {
         fail("\(label) size mismatch: got \(data.count), expected \(expectedBytes) for \(w)x\(h) float4")
     }
-    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: false)
+    let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: w, height: h, mipmapped: mipmappedWrapX)
     desc.usage = [.shaderRead]
     desc.storageMode = .shared
     guard let tex = device.makeTexture(descriptor: desc) else {
@@ -420,6 +421,33 @@ func makeFloat4Texture2D(device: MTLDevice,
     data.withUnsafeBytes { raw in
         guard let base = raw.baseAddress else { return }
         tex.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: rowBytes)
+    }
+    if mipmappedWrapX && tex.mipmapLevelCount > 1 {
+        // Mosaic footprint filtering: 2x2 box-filtered mip chain,
+        // periodic in x (azimuth) and clamped in y (radius).  Built on the CPU
+        // once at setup so no blit encoder or GPU sync is added to the frame.
+        var src = [SIMD4<Float>](repeating: .zero, count: w * h)
+        src.withUnsafeMutableBytes { dst in
+            data.withUnsafeBytes { raw in dst.copyMemory(from: raw) }
+        }
+        var sw = w, sh = h
+        for level in 1..<tex.mipmapLevelCount {
+            let dw = max(sw / 2, 1), dh = max(sh / 2, 1)
+            var dstLevel = [SIMD4<Float>](repeating: .zero, count: dw * dh)
+            for j in 0..<dh {
+                let y0 = min(2 * j, sh - 1), y1 = min(2 * j + 1, sh - 1)
+                for i in 0..<dw {
+                    let x0 = (2 * i) % sw, x1 = (2 * i + 1) % sw
+                    let sum = src[y0 * sw + x0] + src[y0 * sw + x1] + src[y1 * sw + x0] + src[y1 * sw + x1]
+                    dstLevel[j * dw + i] = sum * 0.25
+                }
+            }
+            dstLevel.withUnsafeBytes { raw in
+                tex.replace(region: MTLRegionMake2D(0, 0, dw, dh), mipmapLevel: level,
+                            withBytes: raw.baseAddress!, bytesPerRow: dw * MemoryLayout<SIMD4<Float>>.stride)
+            }
+            src = dstLevel; sw = dw; sh = dh
+        }
     }
     return tex
 }

@@ -41,9 +41,11 @@ static inline void trace_store_surface_hit(thread CollisionInfo& info,
             // source evaluation while preserving identical stored values.
             info.noise = 0.0;
             if (P.diskAtlasDensityBlend > 1e-6) {
-                float2 atlasSource = disk_mri_atlas_surface_source(
+                float2 atlasSource = disk_mri_atlas_surface_source_footprint(
                     hitState.dxy,
                     hitState.phiHit,
+                    ctLen,
+                    obsDir,
                     P,
                     diskAtlasTex
                 );

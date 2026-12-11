@@ -1469,6 +1469,15 @@ constexpr sampler ATLAS_REPEAT_PHI_SAMPLER(coord::normalized,
                                            s_address::repeat,
                                            t_address::clamp_to_edge,
                                            filter::linear);
+// Mosaic footprint filtering: trilinear + anisotropic sampling of
+// a mipmapped MRI mosaic atlas.  Only used when the atlas texture carries mip
+// levels; every other route keeps the base-level samplers above.
+constexpr sampler ATLAS_MIP_REPEAT_PHI_SAMPLER(coord::normalized,
+                                               s_address::repeat,
+                                               t_address::clamp_to_edge,
+                                               filter::linear,
+                                               mip_filter::linear,
+                                               max_anisotropy(16));
 constexpr sampler VOLUME_SAMPLER(coord::normalized,
                                  s_address::clamp_to_edge,
                                  t_address::repeat,
@@ -1583,6 +1592,15 @@ static inline float2 disk_mri_atlas_surface_source(float r,
                                                    constant Params& P,
                                                    texture2d<float, access::sample> diskAtlasTex)
 {
+    if (P.diskAtlasMode == 3u) {
+        // Local-realization mosaic: x is the T_eff factor F^(1/4) of an
+        // already photospherically filtered, ring-mean-preserving flux map.
+        // Sample it directly; the axisymmetric-moment footprint and the
+        // certified-Teff clamp below do not apply (ln F is bounded by +-6
+        // as in the profile-8 flux factor).
+        float x = disk_sample_atlas(r, phi, P, diskAtlasTex).x;
+        return float2(clamp(x, exp(-1.5), exp(1.5)), 0.0);
+    }
     float4 filtered = disk_sample_atlas_source_filtered(
         r, phi, P, diskAtlasTex
     );
@@ -1595,6 +1613,63 @@ static inline float2 disk_mri_atlas_surface_source(float r,
         : filtered.y;
     return float2(clamp(filtered.x, 0.65, 1.80),
                   clamp(activity, 0.0, 1.0));
+}
+
+// Mosaic footprint filtering (docs/realism/mri_local_realization_mosaic_v1.md).
+// Mode-3 mosaic sample prefiltered
+// over the pixel footprint on the disk plane.  The footprint is a ray cone of
+// angular width pixelAngle evaluated at the emission event (width = angle *
+// path length; lensing magnification is ignored), projected onto the disk:
+// minor axis w across the in-plane photon direction, major axis w/mu along it.
+// The two axes become texture-space derivatives for hardware anisotropic
+// trilinear filtering of the mipmapped atlas.  Falls back to the point sample
+// when the atlas has no mip chain.
+static inline float2 disk_mri_atlas_surface_source_footprint(float r,
+                                                             float phi,
+                                                             float pathLen,
+                                                             float3 toObserver,
+                                                             constant Params& P,
+                                                             texture2d<float, access::sample> diskAtlasTex)
+{
+    if (P.diskAtlasMode != 3u || diskAtlasTex.get_num_mip_levels() <= 1u ||
+        P.diskAtlasWrapPhi == 0u || !(P.d > 0.0)) {
+        return disk_mri_atlas_surface_source(r, phi, P, diskAtlasTex);
+    }
+    float rs = max(P.rs, 1e-6);
+    float atlasRMin = max(P.diskAtlasRNormMin, 0.0);
+    float atlasRMax = max(P.diskAtlasRNormMax, atlasRMin + 1e-6);
+    float r01 = clamp((r / rs - atlasRMin) / max(atlasRMax - atlasRMin, 1e-6), 0.0, 1.0);
+    float rWarp = max(P.diskAtlasRNormWarp, 1e-3);
+    float rNorm = pow(r01, rWarp);
+    float W = float(max(P.diskAtlasWidth, 1u));
+    float H = float(max(P.diskAtlasHeight, 1u));
+    float u = (fract(phi * (0.5 / M_PI)) * (W - 1.0) + 0.5) / W;
+    float v = (rNorm * (H - 1.0) + 0.5) / H;
+
+    float pixelAngle = length(P.planeX) / P.d;
+    // The trace stores coordinate time with the backward-integration sign, so
+    // the cone length is its magnitude.
+    float w = pixelAngle * abs(pathLen);
+    if (!isfinite(w)) w = 0.0;
+    float3 d = normalize(toObserver);
+    float mu = clamp(abs(d.z), 0.02, 1.0);
+    float2 dp = d.xy;
+    float dpLen = length(dp);
+    float2 major = (dpLen > 1e-6) ? dp / dpLen : float2(1.0, 0.0);
+    float2 minor = float2(-major.y, major.x);
+    float2 er = float2(cos(phi), sin(phi));
+    float2 ephi = float2(-er.y, er.x);
+    // d(rNorm)/d(r) for the warp, then texel-space scale factors.
+    float dRNormDr = rWarp * pow(max(r01, 1e-6), rWarp - 1.0) / (rs * max(atlasRMax - atlasRMin, 1e-6));
+    float duDphi = (W - 1.0) / (W * 2.0 * M_PI);
+    float dvDr = (H - 1.0) / H * dRNormDr;
+    float rSafe = max(r, 1e-6);
+    float2 a = major * (w / mu);
+    float2 b = minor * w;
+    float2 ga = float2(dot(a, ephi) / rSafe * duDphi, dot(a, er) * dvDr);
+    float2 gb = float2(dot(b, ephi) / rSafe * duDphi, dot(b, er) * dvDr);
+    float x = diskAtlasTex.sample(ATLAS_MIP_REPEAT_PHI_SAMPLER, float2(u, v), gradient2d(ga, gb)).x;
+    return float2(clamp(x, exp(-1.5), exp(1.5)), 0.0);
 }
 
 static inline float4 disk_sample_volume_grid(float rNorm,
