@@ -1,0 +1,248 @@
+#!/usr/bin/env python3
+"""Build a local-realization-mosaic-v1 MRI surface atlas.
+
+Contract: docs/realism/mri_local_realization_mosaic_v1.md
+
+Inputs are upper-half-column cooling-flux maps F(y, x) of a stratified
+shearing box (one .npz per snapshot with keys t, F; y azimuthal, x radial),
+e.g. the AthenaK strat_cool post-processor output.  Every saturated snapshot
+becomes one zero-mean ln F tile.  Tiles are laid out in disk coordinates
+(u = ln r, phi): a box of Lx x Ly scale heights covers du = Lx*h and
+dphi = Ly*h with h = H/r.  Tiles overlap by half in both directions with sin
+windows, so sum(w^2) = 1 and independent tiles keep the one-point variance of
+ln F.  Each tile draws a random snapshot and a random periodic azimuthal shift;
+each radial row gets a random phi offset so no global lattice is imposed.
+
+The atlas stores x = F^(1/4) (the T_eff factor) with the ring mean of F equal
+to one, so the analytic radial flux profile is preserved on every ring.
+Channels: (teffFactor, 0, 0, 1).  The atlas is written only if the high-order
+periodicity guards of scripts/mri_morphology_metrics.py pass on the built map
+and fail on a repeated-single-tile negative control.
+"""
+from __future__ import annotations
+
+import argparse
+import glob
+import hashlib
+import json
+import os
+import sys
+from pathlib import Path
+
+import numpy as np
+
+CONTRACT = "local-realization-mosaic-v1"
+MODEL = "mri-shearing-box-disk-v1"
+X_MIN, X_MAX = float(np.exp(-1.5)), float(np.exp(1.5))
+REPO = Path(__file__).resolve().parents[2]
+METRICS_PATH = REPO / "scripts" / "mri_morphology_metrics.py"
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def bilinear_periodic(img: np.ndarray, fy: np.ndarray, fx: np.ndarray) -> np.ndarray:
+    """Bilinear sample, periodic in y (azimuth), clamped in x (radius)."""
+    ny, nx = img.shape
+    y = fy * ny - 0.5
+    x = fx * nx - 0.5
+    y0 = np.floor(y).astype(int)
+    x0 = np.floor(x).astype(int)
+    ty = y - y0
+    tx = x - x0
+
+    def at(j, i):
+        return img[np.mod(j, ny), np.clip(i, 0, nx - 1)]
+
+    return ((1 - ty) * (1 - tx) * at(y0, x0) + (1 - ty) * tx * at(y0, x0 + 1)
+            + ty * (1 - tx) * at(y0 + 1, x0) + ty * tx * at(y0 + 1, x0 + 1))
+
+
+def mosaic(tiles: np.ndarray, u: np.ndarray, phi: np.ndarray, h: float,
+           lx: float, ly: float, rng) -> tuple[np.ndarray, int]:
+    U, P = np.meshgrid(u, phi, indexing="ij")
+    du = lx * h
+    nphi = max(int(round(2 * np.pi / (ly * h))), 1)
+    dphi = 2 * np.pi / nphi
+    out = np.zeros_like(U)
+    uses = 0
+    for u0 in np.arange(u[0] - du, u[-1] + du, du / 2):
+        su = (U - u0) / du
+        inu = (su >= 0) & (su < 1)
+        if not inu.any():
+            continue
+        wu = np.where(inu, np.sin(np.pi * su), 0.0)
+        row_off = rng.uniform(0, dphi)
+        for k in range(2 * nphi):
+            sp = np.mod(P - (row_off + k * dphi / 2), 2 * np.pi) / dphi
+            m = inu & (sp < 1)
+            if not m.any():
+                continue
+            t = tiles[rng.integers(len(tiles))]
+            shift = rng.uniform()
+            out[m] += wu[m] * np.sin(np.pi * sp[m]) * bilinear_periodic(t, np.mod(sp[m] + shift, 1.0), su[m])
+            uses += 1
+    return out, uses
+
+
+class _FixedRng:
+    """Negative control: one tile, no shifts, no row offsets."""
+
+    def uniform(self, a=0.0, b=1.0):
+        return a
+
+    def integers(self, n):
+        return 0
+
+
+def load_metrics():
+    sys.path.insert(0, str(METRICS_PATH.parent))
+    import mri_morphology_metrics as M  # noqa: E402
+    return M
+
+
+def guard_report(M, field_ln: np.ndarray, radii: np.ndarray, mapping: dict, label: str):
+    metrics = M.high_order_periodicity_metrics(field_ln, radii, mapping)
+    failures = M.high_order_failures(metrics, label)
+    return {k: float(v) for k, v in metrics.items()}, failures
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--flux", nargs="+", required=True,
+                    help="DIR:ORBIT_MIN:ORBIT_MAX, DIR holding flux/flux.*.npz (or *.npz)")
+    ap.add_argument("--source-provenance", required=True,
+                    help="JSON file describing the simulation (code, version, problem, resolution, physics)")
+    ap.add_argument("--h-over-r", type=float, required=True)
+    ap.add_argument("--tile-lx-h", type=float, default=2.0)
+    ap.add_argument("--tile-ly-h", type=float, default=4.0)
+    ap.add_argument("--rmin", type=float, required=True, help="atlas inner radius in r_s")
+    ap.add_argument("--rmax", type=float, required=True, help="atlas outer radius in r_s")
+    ap.add_argument("--width", type=int, default=4096)
+    ap.add_argument("--height", type=int, default=1536)
+    ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args()
+
+    tiles, sources = [], []
+    for spec in a.flux:
+        d, omin, omax = spec.rsplit(":", 2)
+        omin, omax = float(omin), float(omax)
+        files = sorted(glob.glob(os.path.join(d, "flux", "flux.*.npz"))) or sorted(glob.glob(os.path.join(d, "*.npz")))
+        for p in files:
+            z = np.load(p)
+            orbit = float(z["t"]) / (2 * np.pi)
+            F = np.asarray(z["F"], dtype=np.float64)
+            if not (omin <= orbit < omax) or not np.all(np.isfinite(F)) or F.mean() <= 0:
+                continue
+            ln = np.log(np.maximum(F / F.mean(), 1e-4))
+            tiles.append(ln - ln.mean())
+            sources.append({"path": str(Path(p).resolve()), "sha256": sha256_file(Path(p)), "orbit": orbit})
+    if len(tiles) < 8:
+        print(f"error: only {len(tiles)} saturated tiles; need at least 8", file=sys.stderr)
+        return 2
+    shapes = {t.shape for t in tiles}
+    if len(shapes) != 1:
+        print(f"error: tiles have different shapes {shapes}", file=sys.stderr)
+        return 2
+    tiles = np.array(tiles)
+
+    r = np.linspace(a.rmin, a.rmax, a.height)
+    phi = np.arange(a.width) / (a.width - 1) * 2 * np.pi  # texel centres of disk_sample_atlas
+    delta, uses = mosaic(tiles, np.log(r), phi, a.h_over_r, a.tile_lx_h, a.tile_ly_h, np.random.default_rng(a.seed))
+    F = np.exp(delta)
+    F /= F.mean(axis=1, keepdims=True)
+    x = F ** 0.25
+    if x.min() < X_MIN or x.max() > X_MAX:
+        print(f"error: T_eff factor range [{x.min():.3f}, {x.max():.3f}] exceeds [{X_MIN:.3f}, {X_MAX:.3f}]", file=sys.stderr)
+        return 2
+
+    M = load_metrics()
+    mapping = {"r0": float(np.sqrt(a.rmin * a.rmax)), "hOverR": a.h_over_r, "hPower": 0.0,
+               "lxH": a.tile_lx_h, "lyH": a.tile_ly_h}
+    built_metrics, built_fail = guard_report(M, np.log(F), r, mapping, "mosaic")
+    control, _ = mosaic(tiles[:1], np.log(r), phi, a.h_over_r, a.tile_lx_h, a.tile_ly_h, _FixedRng())
+    control_metrics, control_fail = guard_report(M, control, r, mapping, "negative-control")
+    if built_fail or not control_fail:
+        print("error: periodicity guards rejected the mosaic" if built_fail else
+              "error: negative control passed the guards; guards are not sensitive", file=sys.stderr)
+        for f in built_fail:
+            print("  " + f, file=sys.stderr)
+        return 3
+
+    atlas = np.zeros((a.height, a.width, 4), np.float32)
+    atlas[..., 0] = x
+    atlas[..., 3] = 1.0
+    ring_err = float(np.abs((atlas[..., 0].astype(np.float64) ** 4).mean(axis=1) - 1.0).max())
+    if ring_err > 1e-4 or atlas[..., 0].min() < X_MIN or atlas[..., 0].max() > X_MAX:
+        print(f"error: stored atlas violates ring flux (max err {ring_err:.2e}) or range gates", file=sys.stderr)
+        return 2
+    out = Path(a.out)
+    atlas.tofile(out)
+    provenance = json.loads(Path(a.source_provenance).read_text())
+    sidecar = {
+        "contract": CONTRACT,
+        "schemaVersion": 1,
+        "model": MODEL,
+        "width": a.width,
+        "height": a.height,
+        "format": "float4",
+        "channels": ["teffFactor", "zero", "zero", "one"],
+        "rNormMin": a.rmin,
+        "rNormMax": a.rmax,
+        "rNormWarp": 1.0,
+        "atlasSHA256": sha256_file(out),
+        "scientificPromotion": False,
+        "arbitraryNoiseInjected": False,
+        "scientificLabel": "local-realization mosaic of shearing-box cooling-flux maps; "
+                           "one-point and local two-point statistics of the boxes, not a global disk simulation",
+        "mapping": {
+            "contract": CONTRACT,
+            "coordinates": "u = ln r, phi",
+            "hOverR": a.h_over_r,
+            "tileLxH": a.tile_lx_h,
+            "tileLyH": a.tile_ly_h,
+            "window": "sin, half overlap, sum w^2 = 1",
+            "ringMeanFluxNormalized": True,
+            "seed": a.seed,
+            "tiles": len(tiles),
+            "tileUses": uses,
+        },
+        "statistics": {
+            "tileSdLnFMean": float(tiles.std(axis=(1, 2)).mean()),
+            "atlasSdLnF": float(np.log(F).std()),
+            "teffFactorRange": [float(x.min()), float(x.max())],
+            "ringMeanFluxMaxError": ring_err,
+        },
+        "guards": {
+            "metricsScriptSHA256": sha256_file(METRICS_PATH),
+            "thresholds": dict(M.HIGH_MODE_THRESHOLDS),
+            "mapping": mapping,
+            "mosaic": built_metrics,
+            "mosaicFailures": built_fail,
+            "negativeControl": control_metrics,
+            "negativeControlFailures": control_fail,
+            "pass": True,
+        },
+        "sourceProvenance": provenance,
+        "sources": sources,
+        "builder": {
+            "name": "build_mri_mosaic_atlas.py",
+            "scriptSHA256": sha256_file(Path(__file__).resolve()),
+            "config": {k: v for k, v in vars(a).items() if k != "out"},
+        },
+    }
+    Path(str(out) + ".json").write_text(json.dumps(sidecar, indent=1) + "\n")
+    print(json.dumps({"tiles": len(tiles), "tileUses": uses, "atlasSdLnF": sidecar["statistics"]["atlasSdLnF"],
+                      "teffFactorRange": sidecar["statistics"]["teffFactorRange"],
+                      "negativeControlFailures": len(control_fail)}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
