@@ -193,6 +193,33 @@ Requirements:
 3. Sensitivity check: the same slope computed with `P_noDoppler`
    (g = 1 in P) is ≥ 0.8 × `s_pred`.
 
+## Kerr extension V1.2 (approved by the user on 2026-12-12, before the Kerr formal run)
+
+The mosaic and footprint filter need no code change for `--metric kerr`.
+Both Kerr surface-hit routes commit through the same `trace_store_surface_hit`:
+
+- **Atlas coordinates.** The atlas is addressed in Boyer–Lindquist
+  coordinates: `dxy = r_BL · M`, and `φ` is the BL azimuth wrapped to
+  [0, 2π).
+- **Footprint length.** The ray-cone length is the BL coordinate time from
+  the observer event.
+
+V1.2 states this mapping and adds Kerr gates. No earlier gate or threshold
+changes.
+
+### Gates
+
+| Gate | Requirement |
+|---|---|
+| K1 | All V1.1 image gates (edge fraction, M7a′, M7b′, M7c, M8′, M9′) at spin a = 0.9, with the formal-run camera and the V1.1 thresholds and measurement rules. M9′ uses the Kerr record's g, T and encoded μ in the same CPU model. |
+| K2 radial coverage | At a = 0.998, the smallest disk-hit `r_BL / r_s` is at least the atlas `rNormMin`, so no clamped atlas rows are sampled. Atlases intended for Kerr therefore use `rNormMin ≤ r_ISCO(a)/r_s`. |
+
+### Independence
+
+The M9′ tolerances and the edge threshold were characterized on
+Schwarzschild data only. The Kerr run is the first measurement of these gates
+on Kerr frames.
+
 ## Debug outputs
 
 The existing collision buffer, hit mask, g-factor and raw-radiance outputs

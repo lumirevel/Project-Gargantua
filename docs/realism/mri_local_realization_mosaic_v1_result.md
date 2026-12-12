@@ -127,3 +127,68 @@ Open limits (unchanged):
 - Constant h/r.
 - No time evolution.
 - The footprint filter ignores lensing magnification.
+
+---
+
+# Kerr formal run (gates V1.2)
+
+The Kerr extension and gates K1–K2 were written into the contract, with the
+user's approval, before this run.
+
+## Atlas
+
+`mosaic64_v3.bin`:
+
+- 187 tiles from 64/H boxes with seeds 1–4.
+  - Seeds 2–4 cover orbits 8.5–20.
+  - Seed 1 covers A100 orbits 8.5–10, then the H100 limiter restarts for
+    10–15 and 15–20.
+- Each tile is used about 28 times.
+- h/r = 0.05, r = 0.5–30 r_s, 4096×1536, seed 7.
+- Atlas sd(ln F) = 0.424.
+- Builder gates:
+  - All 7 periodicity guards pass.
+  - The negative control fails 4 guards.
+  - Ring flux and range gates pass.
+
+## Renders
+
+- Same camera and scripts as formal run 2, plus `--metric kerr --spin 0.9`.
+- Script: `~/bh_toolchain/mri_tools/formal_kerr09.sh`.
+- The binaries are unchanged: `dd_mosaic` (filtered) and `dd_nomip`
+  (measurement only).
+
+## Results
+
+| Gate | Result | Value |
+|---|---|---|
+| Edge fraction | PASS | 0.44 % of 316,518 interior pixels |
+| M7a′ | PASS | rms 0.0342 (≤ 0.045); bias −0.0008 |
+| M7b′ | PASS | rms 0.0042 (≤ 0.015); bias +0.00002 |
+| M7c | PASS | rms 0.0117 (≤ 0.045); bias −0.0002 |
+| M8′ | PASS | 0.0342 vs 0.0584 unfiltered, ratio 0.59 |
+| M9′ | PASS | See below |
+| K2 coverage (a = 0.998) | PASS | Smallest hit r_BL/r_s = 0.6185, which is the ISCO 0.6185 and above rNormMin 0.5 (380,369 hits) |
+
+M9′ detail (351,267 hits):
+
+| Quantity | Value | Requirement |
+|---|---|---|
+| Predicted Doppler slope `s_pred` | 2.267 | — |
+| Residual slope with Doppler | −0.0003 | ≤ 0.113 |
+| rms of ln(I/P) | 0.0094 | ≤ 0.03 |
+| No-Doppler slope | 2.266 | ≥ 1.813 |
+
+## Status
+
+**Kerr extension V1.2: PASS.** This is the first gate measurement on Kerr
+frames; no tolerance was characterized on Kerr data.
+
+For spins up to 0.998, use an atlas with rNormMin ≤ 0.5 r_s.
+
+Remaining Kerr-specific limits:
+
+- **Shear.** The box shear is Keplerian (q = 1.5). The relativistic shear
+  near the ISCO is not represented.
+- **Temperature profile.** Profile 7 keeps its analytic T_eff profile, not
+  Kerr Novikov–Thorne. This predates the mosaic.
