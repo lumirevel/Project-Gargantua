@@ -190,5 +190,8 @@ Remaining Kerr-specific limits:
 
 - **Shear.** The box shear is Keplerian (q = 1.5). The relativistic shear
   near the ISCO is not represented.
-- **Temperature profile.** Profile 7 keeps its analytic T_eff profile, not
-  Kerr Novikov–Thorne. This predates the mosaic.
+- **Temperature profile.** ~~Profile 7 keeps its analytic T_eff profile, not
+  Kerr Novikov–Thorne.~~ Corrected (V1.3): the record T follows the Kerr
+  Page–Thorne shape for the actual spin within ±2 % over 1.4–7.8 r_s. Only
+  the normalization is the T0 calibration. A physically normalized route is
+  available (see contract V1.3).

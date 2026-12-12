@@ -220,6 +220,43 @@ The M9′ tolerances and the edge threshold were characterized on
 Schwarzschild data only. The Kerr run is the first measurement of these gates
 on Kerr frames.
 
+## T_eff backbones V1.3
+
+Mode 3 applies the footprint-filtered mosaic factor **once**, for every thin
+T_eff backbone:
+
+1. **`grmhd-hybrid` (default profile-7 pipeline route).**
+   - Radial shape: Kerr Page–Thorne `f(r, a)` for the actual spin.
+   - Normalization: `T_eff(r0) = T0`, a calibration. The absolute level does
+     not follow M, Ṁ or spin.
+2. **Physically normalized Page–Thorne (`--teff-model parametric` → `thin_teff`).**
+   - The absolute flux comes from `--bh-mass`, `--disk-mdot-edd` and η.
+   - Ṁ = ṁ_Edd · L_Edd / (η c²), with κ_es = 0.04 m² kg⁻¹.
+   - η is a fixed definition parameter (default 0.1), not the spin-dependent
+     efficiency.
+
+Mode 3 never supplies atlas kinematics, and never supplies a second,
+unfiltered temperature scale (`tempScale`).
+
+**Verification** (after implementation; not pre-registered gates):
+
+- **Regression.** These routes are byte-identical to their outputs before
+  V1.3:
+  - default axisymmetric profile-7 (`cbbe5a0`),
+  - Kerr a = 0.9 mosaic on the grmhd-hybrid route.
+- **Same residual field.** On both backbones the mosaic residual field
+  (ln T minus its radial median) is the same: correlation 0.9995 at
+  640×360, a = 0.9.
+- **Absolute level.** Against an independent Page–Thorne implementation, at
+  M = 1e9 M☉ and ṁ_Edd = 0.1:
+  - median T/T_PT is 0.986 at a = 0 and 0.985 at a = 0.9. This equals the
+    mosaic's median factor.
+  - T(4.8 r_s) is 33,783 K at a = 0 and 47,175 K at a = 0.9. The ratio is
+    1.396; Page–Thorne predicts 1.402 after the median-factor correction.
+
+**Not run.** The V1.1/V1.2 image gates were not run on the physically
+normalized route.
+
 ## Debug outputs
 
 The existing collision buffer, hit mask, g-factor and raw-radiance outputs
