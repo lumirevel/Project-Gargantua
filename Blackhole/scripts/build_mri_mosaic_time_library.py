@@ -9,7 +9,10 @@ from this library; nothing is pre-composed.  One float4 texture carries:
   row 0           header (float4 texels H0..H7, see HEADER below)
   radial table    nR texels, rNorm uniform in [rNormMin, rNormMax]: (s(r), 0, 0, 0)
   inverse table   nS texels, s uniform in [0, sMax]: (rNorm(s), dphiTile(s), 0, 0)
-  lnM table       nW x nF texels: ln E[exp(w v_f)] of an interpolated tile value
+  lnM table       nSeq x (nSnap-1) x nF x nW texels: ln E[exp(w v) | seq, n0, f], the
+                  expectation over tile position of an interpolated tile value between
+                  snapshots n0 and n0+1 at fraction f (conditioning on the snapshot pair
+                  makes E[F] = 1 hold for any placement start time)
   wrap table      nSeq x nSnap texels: (frac(q Lx t_n / Ly), 0, 0, 0), the shearing-periodic
                   azimuthal offset of each snapshot: F(x + Lx, y) = F(x, y + q Lx t_n)
   library         nSeq x nSnap snapshot blocks of tileNX x tileNY texels: (F, 0, 0, 0),
@@ -28,7 +31,7 @@ disk_mri_mosaic_time_ln_f):
     own Omega(r); tile content is read at its Lagrangian label (box shear q_b removed);
   - shear-compensated, variance-normalised interpolation between snapshots;
   - per-placement random numbers from a 32-bit integer hash;
-  - expectation normalisation: ln F = sum w_i v_i - sum ln M(w_i, f_i), so E[F] = 1
+  - expectation normalisation: ln F = sum w_i v_i - sum ln M(w_i | seq_i, n0_i, f_i), so E[F] = 1
     at every point and time (instantaneous ring means fluctuate, as in a real disk).
 """
 from __future__ import annotations
@@ -98,7 +101,7 @@ class Library:
         self.radial_s = radial_s
         self.inv_r = inv_r
         self.inv_dphi = inv_dphi
-        self.lnm = lnm              # [nF, nW]
+        self.lnm = lnm              # [nSeq, nSnap-1, nF, nW]
         self.snaps = snaps          # [nSeq, nSnap, tileNY, tileNX] linear F
         self.wrap = wrap            # [nSeq, nSnap] frac(q Lx t_n / Ly)
 
@@ -120,7 +123,8 @@ class Library:
             return flat[:n].astype(np.float64)
         rad = lin(h["rowRadial"], h["nR"])
         inv = lin(h["rowInverse"], h["nS"])
-        lnm = lin(h["rowLnM"], h["nW"] * h["nF"])[:, 0].reshape(h["nF"], h["nW"])
+        lnm = lin(h["rowLnM"], h["nSeq"] * (h["nSnap"] - 1) * h["nW"] * h["nF"])[:, 0].reshape(
+            h["nSeq"], h["nSnap"] - 1, h["nF"], h["nW"])
         nx, ny, bpr = h["tileNX"], h["tileNY"], h["blocksPerRow"]
         snaps = np.empty((h["nSeq"], h["nSnap"], ny, nx))
         for g in range(h["nSeq"] * h["nSnap"]):
@@ -165,7 +169,7 @@ def _ln_bilinear(L: Library, seq, snap, fy, fx):
     return sheared_ln_bilinear(L.snaps, L.wrap, L.h["tileNY"], L.h["tileNX"], seq, snap, fy, fx)
 
 
-def _lnm(L: Library, w, f):
+def _lnm(L: Library, w, f, seq, n0):
     nW, nF = L.h["nW"], L.h["nF"]
     xw = np.clip(w, 0, 1) * (nW - 1)
     xf = np.clip(f, 0, 1) * (nF - 1)
@@ -173,8 +177,8 @@ def _lnm(L: Library, w, f):
     jf = np.minimum(np.floor(xf).astype(int), nF - 2)
     a, b = xw - iw, xf - jf
     T = L.lnm
-    return ((1 - a) * (1 - b) * T[jf, iw] + a * (1 - b) * T[jf, iw + 1]
-            + (1 - a) * b * T[jf + 1, iw] + a * b * T[jf + 1, iw + 1])
+    return ((1 - a) * (1 - b) * T[seq, n0, jf, iw] + a * (1 - b) * T[seq, n0, jf, iw + 1]
+            + (1 - a) * b * T[seq, n0, jf + 1, iw] + a * b * T[seq, n0, jf + 1, iw + 1])
 
 
 def reference_ln_f(L: Library, r_norm, phi, t):
@@ -232,7 +236,7 @@ def reference_ln_f(L: Library, r_norm, phi, t):
                 v = ((1 - f) * va + f * vb) / np.sqrt((1 - f) ** 2 + f ** 2 + 2 * f * (1 - f) * rho1)
                 w = ws * wt * wp
                 acc += w * v
-                lnn += _lnm(L, w, f)
+                lnn += _lnm(L, w, f, seq, n0)
     return np.clip(acc - lnn, -6.0, 6.0)
 
 
@@ -300,7 +304,8 @@ def main() -> int:
     ap.add_argument("--rmax", type=float, required=True, help="outer radius in r_s")
     ap.add_argument("--life-orbits", type=float, required=True, help="placement life T in box orbits")
     ap.add_argument("--table-rows", type=int, default=4096)
-    ap.add_argument("--lnm-samples", type=int, default=400000)
+    ap.add_argument("--lnm-grid", type=int, default=2,
+                    help="quadrature points per texel and axis for the lnM table")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     K = _kerr()
@@ -328,27 +333,30 @@ def main() -> int:
     inv_r = np.interp(s_grid, s, r)
     inv_dphi = np.interp(s_grid, s, dphi_tile)
 
-    # lnM(w, f): expectation of exp(w v) for the interpolated tile value v
+    # lnM(w | seq, n0, f): deterministic midpoint quadrature over tile position.
+    # fy is uniform; the content column fx = su + xshift has the triangular
+    # density of a sum of two uniforms on [0, 2).
     nW, nF = 33, 9
-    rng = np.random.default_rng(12345)
-    M = a.lnm_samples
-    sq = rng.integers(n_seq, size=M)
-    n0 = rng.integers(n_snap - 1, size=M)
-    fy = rng.uniform(size=M)
-    fx = rng.uniform(size=M) + rng.uniform(size=M)      # su + xshift, as in the synthesis
+    gy, gx = a.lnm_grid * ny, 2 * a.lnm_grid * nx
+    qy = (np.arange(gy) + 0.5) / gy
+    qx = 2.0 * (np.arange(gx) + 0.5) / gx
+    fy = np.repeat(qy, gx)
+    fx = np.tile(qx, gy)
+    wq = 1.0 - np.abs(fx - 1.0)
+    wq /= wq.sum()
     xx = (fx - 0.5) * lx
-
-    def lnbil(snap_idx, yy):
-        return sheared_ln_bilinear(Fsn, wrap, ny, nx, sq, snap_idx, yy, fx)
-
-    lnm = np.empty((nF, nW))
     ws = np.linspace(0, 1, nW)
-    for j, f in enumerate(np.linspace(0, 1, nF)):
-        va = lnbil(n0, np.mod(fy + a.box_q * xx * f * dt / ly, 1.0))
-        vb = lnbil(n0 + 1, np.mod(fy - a.box_q * xx * (1 - f) * dt / ly, 1.0))
-        v = ((1 - f) * va + f * vb) / math.sqrt((1 - f) ** 2 + f ** 2 + 2 * f * (1 - f) * rho1)
-        for i, w in enumerate(ws):
-            lnm[j, i] = math.log(np.mean(np.exp(w * v)))
+    lnm = np.empty((n_seq, n_snap - 1, nF, nW))
+    for sqi in range(n_seq):
+        sq = np.full(fy.size, sqi)
+        for n0 in range(n_snap - 1):
+            for j, f in enumerate(np.linspace(0, 1, nF)):
+                va = sheared_ln_bilinear(Fsn, wrap, ny, nx, sq, np.full(fy.size, n0),
+                                         np.mod(fy + a.box_q * xx * f * dt / ly, 1.0), fx)
+                vb = sheared_ln_bilinear(Fsn, wrap, ny, nx, sq, np.full(fy.size, n0 + 1),
+                                         np.mod(fy - a.box_q * xx * (1 - f) * dt / ly, 1.0), fx)
+                v = ((1 - f) * va + f * vb) / math.sqrt((1 - f) ** 2 + f ** 2 + 2 * f * (1 - f) * rho1)
+                lnm[sqi, n0, j] = np.log(np.exp(np.outer(ws, v)) @ wq)
 
     # texture layout
     bpr = TEX_W // nx
@@ -357,7 +365,7 @@ def main() -> int:
     row_radial = 1
     row_inverse = row_radial + rows_for(nR)
     row_lnm = row_inverse + rows_for(nS)
-    row_wrap = row_lnm + rows_for(nW * nF)
+    row_wrap = row_lnm + rows_for(lnm.size)
     row_lib = row_wrap + rows_for(n_seq * n_snap)
     tex_h = row_lib + lib_rows
     tex = np.zeros((tex_h, TEX_W, 4), np.float32)
@@ -425,7 +433,7 @@ def main() -> int:
             "lifeBoxTime": life,
             "snapshotDtBoxTime": dt,
             "adjacentShearCompensatedCorrelation": rho1,
-            "normalization": "expectation: ln F = sum w v - sum ln M(w, f)",
+            "normalization": "expectation: ln F = sum w v - sum ln M(w | seq, n0, f)",
             "windows": "sin, half overlap in s, phi (Lagrangian) and tau",
             "radialContentShift": "random per placement, through the shearing-periodic boundary",
             "sequences": n_seq,

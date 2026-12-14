@@ -1677,7 +1677,7 @@ static inline float2 disk_mri_atlas_surface_source_footprint(float r,
 // Atlas mode 4: local-realization-mosaic-time-v1
 // (docs/realism/mri_time_evolving_mosaic_v1_design.md).  The texture is a
 // library, not an atlas: header / radial s(r) / inverse r(s) / lnM(w,f) /
-// shearing-periodic wrap / snapshot blocks, written by
+// shearing-periodic wrap / snapshot blocks (lnM per snapshot pair), written by
 // Blackhole/scripts/build_mri_mosaic_time_library.py, whose reference_ln_f is
 // the exact CPU mirror of disk_mri_mosaic_time_ln_f below.  ln F is
 // synthesised per disk hit at its BL emission time; no point-sample footprint
@@ -1770,17 +1770,20 @@ static inline float mosaic_time_ln_bilinear(texture2d<float, access::sample> tex
     return log((1.0 - tx) * col[0] + tx * col[1]);
 }
 
+// ln E[exp(w v) | seq, n0, f]: one nF x nW block per snapshot pair.
 static inline float mosaic_time_lnm(texture2d<float, access::sample> tex,
-                                    thread const MosaicTimeHeader& H, float w, float f) {
+                                    thread const MosaicTimeHeader& H, float w, float f,
+                                    uint seq, uint n0) {
     float xw = clamp(w, 0.0, 1.0) * float(H.nW - 1u);
     float xf = clamp(f, 0.0, 1.0) * float(H.nF - 1u);
     uint iw = min(uint(floor(xw)), H.nW - 2u);
     uint jf = min(uint(floor(xf)), H.nF - 2u);
     float a = xw - float(iw), b = xf - float(jf);
-    float t00 = mosaic_time_texel(tex, H.rowLnM, jf * H.nW + iw).x;
-    float t01 = mosaic_time_texel(tex, H.rowLnM, jf * H.nW + iw + 1u).x;
-    float t10 = mosaic_time_texel(tex, H.rowLnM, (jf + 1u) * H.nW + iw).x;
-    float t11 = mosaic_time_texel(tex, H.rowLnM, (jf + 1u) * H.nW + iw + 1u).x;
+    uint base = (seq * (H.nSnap - 1u) + n0) * H.nF * H.nW;
+    float t00 = mosaic_time_texel(tex, H.rowLnM, base + jf * H.nW + iw).x;
+    float t01 = mosaic_time_texel(tex, H.rowLnM, base + jf * H.nW + iw + 1u).x;
+    float t10 = mosaic_time_texel(tex, H.rowLnM, base + (jf + 1u) * H.nW + iw).x;
+    float t11 = mosaic_time_texel(tex, H.rowLnM, base + (jf + 1u) * H.nW + iw + 1u).x;
     return (1.0 - a) * (1.0 - b) * t00 + a * (1.0 - b) * t01 + (1.0 - a) * b * t10 + a * b * t11;
 }
 
@@ -1840,7 +1843,7 @@ static inline float disk_mri_mosaic_time_ln_f(float rNorm, float phi, float tM,
                 float v = ((1.0 - f) * va + f * vb) / sqrt((1.0 - f) * (1.0 - f) + f * f + 2.0 * f * (1.0 - f) * H.rho1);
                 float w = ws * wt * wp;
                 acc += w * v;
-                lnn += mosaic_time_lnm(tex, H, w, f);
+                lnn += mosaic_time_lnm(tex, H, w, f, seq, n0);
             }
         }
     }
