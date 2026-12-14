@@ -81,6 +81,15 @@ kernel void refreshMRIAtlasSurfaceSource(
     if (rec.hit == 0u || rec.terminalStatus != RayTerminalStatusDiskHit) return;
 
     float r = rec.emit_r_norm * max(P.rs, 1e-6);
+    if (P.diskAtlasMode == 4u) {
+        // Time-evolving mosaic: the emission time moves with diskFlowTime, so
+        // only this factor changes between playback frames.
+        rec.noise = 0.0;
+        rec.T = disk_thin_surface_teff(r, P)
+              * disk_mri_mosaic_time_teff_factor(rec.emit_r_norm, rec.emit_phi, rec.ct, P, diskAtlasTex);
+        records[gid] = rec;
+        return;
+    }
     float2 atlasSource = disk_mri_atlas_surface_source(
         r,
         rec.emit_phi,

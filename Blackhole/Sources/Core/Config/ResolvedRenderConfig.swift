@@ -174,6 +174,7 @@ struct ResolvedRenderConfig {
     /// Validated local-realization-mosaic-v1 atlas (profile 7 only): atlas
     /// mode 3 with footprint-filtered sampling.
     var diskAtlasMosaic: Bool = false
+    var diskAtlasTimeMosaic: Bool = false
     var diskAtlasTempScaleArg: Double = 1.0
     var diskAtlasDensityBlendArg: Double = 0.0
     var diskAtlasVrScaleArg: Double = 0.0

@@ -198,6 +198,14 @@ enum RenderExecution {
             frameConfig.diskFlowTimeArg = time
             frameParams.diskFlowTime = Float(time)
             let frameStart = Date()
+            if inputParams.diskAtlasMode == 4 {
+                // Time-evolving MRI mosaic: the transport is time-independent
+                // but the intrinsic T_eff factor is evaluated at each hit's
+                // emission time, so refresh it on the cached records first.
+                try refreshMRIAtlasSurfaceSource(
+                    context, config: frameConfig, params: frameParams, runtime: runtime
+                )
+            }
             try runFrame(
                 context, config: frameConfig, params: frameParams, runtime: runtime,
                 quiet: true, cachedTraceResult: trace, composeOnlyFromCachedTrace: true
@@ -467,8 +475,9 @@ enum RenderExecution {
         let traceResult: RenderTracePhaseResult
         if let cachedTraceResult, composeOnlyFromCachedTrace {
             // --disk-time-sweep: the collision records from the first trace are
-            // still in the in-memory buffer and do not depend on diskFlowTime
-            // (checked by executeDiskTimeSweep); only compose re-runs.
+            // still in the in-memory buffer; their transport does not depend on
+            // diskFlowTime (checked by ParamsBuilder).  Atlas mode 4 refreshes
+            // its time-dependent T_eff lane in executeDiskTimeSweep first.
             traceResult = cachedTraceResult
         } else if let cachedTraceResult {
             guard refreshMRIAtlasSource else {

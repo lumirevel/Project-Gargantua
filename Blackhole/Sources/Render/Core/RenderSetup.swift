@@ -419,8 +419,11 @@ enum RenderSetup {
         (config.visibleTeffModelID == 3 || config.visibleTeffModelID == 4) &&
         config.diskModelResolved == "atlas" &&
         config.diskAtlasEnabled &&
-        config.diskAtlasStackFrames.count >= 2 &&
-        config.diskAtlasStackFrames.count == config.diskAtlasStackTimes.count &&
+        // Atlas-stack playback, or a mode-4 mosaic-time library whose T_eff
+        // factor is synthesised at each record's emission time.
+        ((config.diskAtlasStackFrames.count >= 2 &&
+          config.diskAtlasStackFrames.count == config.diskAtlasStackTimes.count) ||
+         params.diskAtlasMode == 4) &&
         config.diskAtlasDensityBlendArg > 1.0e-6 &&
         params.diskAtlasMode != 0 &&
         params.diskAtlasWidth > 1 &&

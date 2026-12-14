@@ -66,7 +66,7 @@ extension ParamsBuilder {
             // profile-5/6 hot-skin source.
             diskAtlasMode: config.diskAtlasEnabled
                 ? (config.realismProfileID == 7
-                    ? (config.diskAtlasMosaic ? 3 : 2)
+                    ? (config.diskAtlasTimeMosaic ? 4 : (config.diskAtlasMosaic ? 3 : 2))
                     : 1)
                 : 0,
             diskAtlasWidth: UInt32(config.diskAtlasWidth),

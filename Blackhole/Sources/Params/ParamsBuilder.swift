@@ -537,8 +537,8 @@ enum ParamsBuilder {
         guard n >= 1 && n <= 100_000 else { fail("--disk-time-sweep: \(n) frames is out of range", code: 2) }
         diskTimeSweepTimes = (0..<n).map { t0 + Double($0) * dt }
         if diskTimeSweepDir.isEmpty { fail("--disk-time-sweep requires --disk-time-sweep-dir", code: 2) }
-        if realismProfileID != 8 {
-            fail("--disk-time-sweep supports only --source-model mri-eddy-thin-disk-v1 (the trace must be time-independent)", code: 2)
+        if realismProfileID != 8 && realismProfileID != 7 {
+            fail("--disk-time-sweep supports only --source-model mri-eddy-thin-disk-v1 or an MRI mosaic-time library (the transport must be time-independent)", code: 2)
         }
         if diskCloudPorosityArg > 0.0 {
             fail("--disk-time-sweep cannot be combined with --disk-cloud-porosity: the gap decision is made in the tracer and depends on time; render porosity frames one by one", code: 2)
@@ -650,6 +650,9 @@ enum ParamsBuilder {
         heightOverride: diskAtlasHeightArg,
         requireMRIContract: realismProfileID == 7
     )
+    if !diskTimeSweepTimes.isEmpty && realismProfileID == 7 && !diskAtlasResource.isTimeMosaic {
+        fail("--disk-time-sweep on the MRI route needs a \(ParamsBuilderAssets.mriMosaicTimeContract) library in --disk-atlas", code: 2)
+    }
     if diskAtlasResource.isMosaic && !diskAtlasStackPathArg.isEmpty {
         fail("an MRI mosaic atlas (\(ParamsBuilderAssets.mriMosaicContract)) cannot be combined with --disk-atlas-stack")
     }
@@ -658,7 +661,7 @@ enum ParamsBuilder {
         // built for another spin would place wrongly sized MRI tiles.
         let renderSpin = metricArg == 0 ? 0.0 : spinArg
         if abs(atlasSpin - renderSpin) > 1.0e-6 {
-            fail(String(format: "MRI mosaic atlas was built for spin %.6f but the render uses spin %.6f; rebuild it with build_mri_mosaic_atlas.py --kerr-spin", atlasSpin, renderSpin))
+            fail(String(format: "MRI mosaic atlas was built for spin %.6f but the render uses spin %.6f; rebuild it with --kerr-spin", atlasSpin, renderSpin))
         }
     }
     let diskAtlasStack = ParamsBuilderAssets.loadDiskAtlasStack(
@@ -1464,6 +1467,7 @@ enum ParamsBuilder {
         config.diskAtlasHeight = diskAtlasHeight
         config.diskAtlasWrapPhi = diskAtlasWrapPhi
         config.diskAtlasMosaic = diskAtlasEnabled && diskAtlasResource.isMosaic
+        config.diskAtlasTimeMosaic = diskAtlasEnabled && diskAtlasResource.isTimeMosaic
         config.diskAtlasTempScaleArg = diskAtlasTempScaleArg
         config.diskAtlasDensityBlendArg = diskAtlasDensityBlendArg
         config.diskAtlasVrScaleArg = resolvedDiskAtlasVrScaleArg

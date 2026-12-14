@@ -32,7 +32,7 @@ static inline void trace_store_surface_hit(thread CollisionInfo& info,
         // footprint-filtered data branch.
         bool atlasVisibleReference = ((P.visibleTeffModel == 3u || P.visibleTeffModel == 4u)
                                       && P.diskAtlasMode != 0u)
-                                  || P.diskAtlasMode == 3u;
+                                  || P.diskAtlasMode == 3u || P.diskAtlasMode == 4u;
         // A zero-thickness thin surface has one authoritative emission event:
         // the refined geodesic/equatorial crossing. Procedural source sampling
         // may use an offset probe for its noise value, but that probe must never
@@ -45,7 +45,12 @@ static inline void trace_store_surface_hit(thread CollisionInfo& info,
             // keeps the profile-7 trace graph free of an irrelevant procedural
             // source evaluation while preserving identical stored values.
             info.noise = 0.0;
-            if (P.diskAtlasDensityBlend > 1e-6) {
+            if (P.diskAtlasMode == 4u && P.diskAtlasDensityBlend > 1e-6) {
+                // Time-evolving mosaic: synthesised at this hit's emission
+                // time (observer time + the stored coordinate-time offset).
+                info.T = T * disk_mri_mosaic_time_teff_factor(
+                    info.emit_r_norm, hitState.phiHit, ctLen, P, diskAtlasTex);
+            } else if (P.diskAtlasDensityBlend > 1e-6) {
                 float2 atlasSource = disk_mri_atlas_surface_source_footprint(
                     hitState.dxy,
                     hitState.phiHit,
@@ -264,10 +269,10 @@ static inline SurfacePrepared trace_prepare_surface(thread const HitState& hitSt
     float rRs = hitState.dxy / max(P.rs, 1e-6);
     float vphiScale = disk_orbital_boost_at_r(rRs, P);
     float tempScale = 1.0;
-    // A local-realization mosaic (atlas mode 3) carries only the T_eff factor,
+    // A local-realization mosaic (atlas modes 3 and 4) carries only the T_eff factor,
     // applied once in trace_store_surface_hit with footprint filtering.  It
     // never supplies kinematics or a second (unfiltered) temperature scale.
-    bool useAtlasKinematics = allowAtlasOverrides && P.diskAtlasMode != 3u &&
+    bool useAtlasKinematics = allowAtlasOverrides && P.diskAtlasMode < 3u &&
         !(FC_PHYSICS_MODE == 0u && (P.visibleTeffModel == 3u || P.visibleTeffModel == 4u));
     if (useAtlasKinematics) {
         vrRatio = clamp(atlas.z * P.diskAtlasVrScale, -1.0, 1.0);

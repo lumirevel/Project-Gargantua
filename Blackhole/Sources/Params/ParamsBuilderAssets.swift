@@ -26,6 +26,39 @@ struct DiskAtlasResourceResolution {
     /// Spin a Kerr relativistic-local-box mosaic was built for (nil for the
     /// Newtonian q = 1.5 tile scale).  The tile extents depend on the spin.
     var mosaicKerrSpin: Double? = nil
+    /// True when the texture is a validated local-realization-mosaic-time-v1
+    /// library (atlas mode 4, docs/realism/mri_time_evolving_mosaic_v1_design.md):
+    /// ln F is synthesised per hit at its emission time, so the field evolves.
+    var isTimeMosaic: Bool = false
+}
+
+private struct MRIMosaicTimeSidecar: Decodable {
+    struct Mapping: Decodable {
+        let contract: String
+        let kerrSpin: Double
+        let sequences: Int
+        let snapshotsPerSequence: Int
+    }
+    struct Source: Decodable {
+        let path: String
+        let sha256: String
+    }
+    struct Builder: Decodable {
+        let name: String
+        let scriptSHA256: String
+    }
+    let contract: String
+    let schemaVersion: Int
+    let model: String
+    let width: Int
+    let height: Int
+    let format: String
+    let atlasSHA256: String
+    let scientificPromotion: Bool
+    let arbitraryNoiseInjected: Bool
+    let mapping: Mapping
+    let sources: [Source]
+    let builder: Builder
 }
 
 private struct MRIMosaicSidecar: Decodable {
@@ -968,16 +1001,80 @@ enum ParamsBuilderAssets {
     }
 
     static let mriMosaicContract = "local-realization-mosaic-v1"
+    static let mriMosaicTimeContract = "local-realization-mosaic-time-v1"
 
-    /// Returns true when the atlas sidecar declares the mosaic contract.  The
-    /// payload is validated by validateMRIMosaicAtlasResource before use.
-    private static func atlasDeclaresMosaic(path: String) -> Bool {
+    /// Returns the declared sidecar contract.  A mosaic payload is validated by
+    /// validateMRIMosaicAtlasResource / validateMRIMosaicTimeResource before use.
+    private static func atlasDeclaredContract(path: String) -> String? {
         let url = URL(fileURLWithPath: path + ".json")
         guard let data = try? Data(contentsOf: url, options: [.mappedIfSafe]),
               let probe = try? JSONDecoder().decode(MRIAtlasContractProbe.self, from: data) else {
-            return false
+            return nil
         }
-        return probe.contract == mriMosaicContract
+        return probe.contract
+    }
+
+    private static func activeMosaicTimeBuilderHash() -> String? {
+        guard let root = repositoryRootContainingMRIBuilders(),
+              let data = try? Data(
+                contentsOf: root.appendingPathComponent("Blackhole/scripts/build_mri_mosaic_time_library.py"),
+                options: [.mappedIfSafe]
+              ) else { return nil }
+        return sha256Hex(data)
+    }
+
+    /// Validates a mode-4 library and returns the spin it was built for.
+    private static func validateMRIMosaicTimeResource(
+        path: String,
+        data: Data,
+        width: Int,
+        height: Int
+    ) -> Double {
+        let atlasURL = URL(fileURLWithPath: path)
+            .standardizedFileURL.resolvingSymlinksInPath()
+        let sidecarURL = URL(fileURLWithPath: atlasURL.path + ".json")
+        guard let sidecarData = try? Data(contentsOf: sidecarURL, options: [.mappedIfSafe]),
+              let sidecar = try? JSONDecoder().decode(MRIMosaicTimeSidecar.self, from: sidecarData),
+              let activeBuilder = activeMosaicTimeBuilderHash(),
+              sidecar.contract == mriMosaicTimeContract,
+              sidecar.schemaVersion == 1,
+              sidecar.model == "mri-shearing-box-disk-v1",
+              sidecar.width == width, width == 4096,
+              sidecar.height == height,
+              sidecar.format == "float4",
+              sidecar.atlasSHA256 == sha256Hex(data),
+              sidecar.scientificPromotion == false,
+              sidecar.arbitraryNoiseInjected == false,
+              sidecar.mapping.contract == mriMosaicTimeContract,
+              sidecar.builder.name == "build_mri_mosaic_time_library.py",
+              sidecar.builder.scriptSHA256 == activeBuilder else {
+            fail("MRI mosaic-time library requires a hash-bound \(mriMosaicTimeContract) sidecar from the active builder")
+        }
+        guard sidecar.mapping.sequences >= 1, sidecar.mapping.snapshotsPerSequence >= 2,
+              sidecar.sources.count == sidecar.mapping.sequences * sidecar.mapping.snapshotsPerSequence
+                || sidecar.sources.count >= sidecar.mapping.sequences * sidecar.mapping.snapshotsPerSequence else {
+            fail("MRI mosaic-time library records fewer source snapshots than it packs")
+        }
+        for source in sidecar.sources {
+            guard source.path.hasPrefix("/"), validLowerSHA256(source.sha256),
+                  let sourceData = try? Data(
+                    contentsOf: URL(fileURLWithPath: source.path),
+                    options: [.mappedIfSafe]
+                  ),
+                  sha256Hex(sourceData) == source.sha256 else {
+                fail("MRI mosaic-time source snapshot is missing or changed: \(source.path)")
+            }
+        }
+        // Header texel 0 carries the layout version and the packed counts.
+        let header = data.withUnsafeBytes { raw -> SIMD4<Float> in
+            raw.bindMemory(to: SIMD4<Float>.self)[0]
+        }
+        guard header.x == 4.0,
+              Int(header.y) == sidecar.mapping.sequences,
+              Int(header.z) == sidecar.mapping.snapshotsPerSequence else {
+            fail("MRI mosaic-time library header does not match its sidecar")
+        }
+        return sidecar.mapping.kerrSpin
     }
 
     private static func activeMosaicHashes() -> (builder: String, metrics: String)? {
@@ -1066,9 +1163,18 @@ enum ParamsBuilderAssets {
         if enabled {
             do {
                 let loaded = try loadDiskAtlas(path: path, widthOverride: widthOverride, heightOverride: heightOverride)
-                let isMosaic = requireMRIContract && atlasDeclaresMosaic(path: path)
+                let declared = requireMRIContract ? atlasDeclaredContract(path: path) : nil
+                let isMosaic = declared == mriMosaicContract
+                let isTimeMosaic = declared == mriMosaicTimeContract
                 var mosaicKerrSpin: Double? = nil
-                if isMosaic {
+                if isTimeMosaic {
+                    mosaicKerrSpin = validateMRIMosaicTimeResource(
+                        path: path,
+                        data: loaded.data,
+                        width: loaded.width,
+                        height: loaded.height
+                    )
+                } else if isMosaic {
                     mosaicKerrSpin = validateMRIMosaicAtlasResource(
                         path: path,
                         data: loaded.data,
@@ -1090,8 +1196,9 @@ enum ParamsBuilderAssets {
                     rNormMin: loaded.rNormMin,
                     rNormMax: loaded.rNormMax,
                     rNormWarp: loaded.rNormWarp,
-                    isMosaic: isMosaic,
-                    mosaicKerrSpin: mosaicKerrSpin
+                    isMosaic: isMosaic || isTimeMosaic,
+                    mosaicKerrSpin: mosaicKerrSpin,
+                    isTimeMosaic: isTimeMosaic
                 )
             } catch {
                 fail("failed to load --disk-atlas: \(error.localizedDescription)")

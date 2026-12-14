@@ -1488,7 +1488,8 @@ static inline float4 disk_sample_atlas(float r,
                                        float phi,
                                        constant Params& P,
                                        texture2d<float, access::sample> diskAtlasTex) {
-    if (P.diskAtlasMode == 0u || P.diskAtlasWidth == 0u || P.diskAtlasHeight == 0u) {
+    // Mode 4 textures are a mosaic-time library, not an (r, phi) atlas.
+    if (P.diskAtlasMode == 0u || P.diskAtlasMode == 4u || P.diskAtlasWidth == 0u || P.diskAtlasHeight == 0u) {
         return float4(1.0, 0.0, 0.0, 1.0);
     }
 
@@ -1670,6 +1671,192 @@ static inline float2 disk_mri_atlas_surface_source_footprint(float r,
     float2 gb = float2(dot(b, ephi) / rSafe * duDphi, dot(b, er) * dvDr);
     float x = diskAtlasTex.sample(ATLAS_MIP_REPEAT_PHI_SAMPLER, float2(u, v), gradient2d(ga, gb)).x;
     return float2(clamp(x, exp(-1.5), exp(1.5)), 0.0);
+}
+
+// ---------------------------------------------------------------------------
+// Atlas mode 4: local-realization-mosaic-time-v1
+// (docs/realism/mri_time_evolving_mosaic_v1_design.md).  The texture is a
+// library, not an atlas: header / radial s(r) / inverse r(s) / lnM(w,f) /
+// shearing-periodic wrap / snapshot blocks, written by
+// Blackhole/scripts/build_mri_mosaic_time_library.py, whose reference_ln_f is
+// the exact CPU mirror of disk_mri_mosaic_time_ln_f below.  ln F is
+// synthesised per disk hit at its BL emission time; no point-sample footprint
+// filter is applied yet (SSAA is the reference).
+// ---------------------------------------------------------------------------
+#define MOSAIC_TIME_TEX_W 4096u
+
+static inline uint mosaic_time_lowbias32(uint x) {
+    x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16;
+    return x;
+}
+
+static inline float mosaic_time_hash01(int a, int b, int c, int d) {
+    uint h = mosaic_time_lowbias32(uint(d) + 0x9E3779B9u);
+    h = mosaic_time_lowbias32(uint(c) ^ h);
+    h = mosaic_time_lowbias32(uint(b) ^ h);
+    h = mosaic_time_lowbias32(uint(a) ^ h);
+    return float(h >> 8) * (1.0 / 16777216.0);
+}
+
+static inline float4 mosaic_time_texel(texture2d<float, access::sample> tex, uint row, uint index) {
+    return tex.read(uint2(index % MOSAIC_TIME_TEX_W, row + index / MOSAIC_TIME_TEX_W));
+}
+
+// Linear table interpolation, u in [0,1] over n entries (clamped).
+static inline float4 mosaic_time_table(texture2d<float, access::sample> tex, uint row, uint n, float u) {
+    float x = clamp(u, 0.0, 1.0) * float(n - 1u);
+    uint i0 = min(uint(floor(x)), n - 2u);
+    float f = x - float(i0);
+    return mix(mosaic_time_texel(tex, row, i0), mosaic_time_texel(tex, row, i0 + 1u), f);
+}
+
+struct MosaicTimeHeader {
+    uint nSeq, nSnap, tileNY, tileNX;
+    float dtSnap, qBox, rho1, life, spin, rIscoM;
+    uint nR, nS, nW, nF;
+    float rNormMin, rNormMax, sMax;
+    uint rowRadial, rowInverse, rowLnM, rowLib, rowWrap, blocksPerRow;
+    float boxLx, boxLy;
+};
+
+static inline MosaicTimeHeader mosaic_time_header(texture2d<float, access::sample> tex) {
+    float4 h0 = tex.read(uint2(0, 0)), h1 = tex.read(uint2(1, 0)), h2 = tex.read(uint2(2, 0));
+    float4 h3 = tex.read(uint2(3, 0)), h4 = tex.read(uint2(4, 0)), h5 = tex.read(uint2(5, 0));
+    float4 h6 = tex.read(uint2(6, 0)), h7 = tex.read(uint2(7, 0));
+    MosaicTimeHeader H;
+    H.nSeq = uint(h0.y); H.nSnap = uint(h0.z); H.tileNY = uint(h0.w);
+    H.tileNX = uint(h1.x); H.dtSnap = h1.y; H.qBox = h1.z; H.rho1 = h1.w;
+    H.life = h2.x; H.spin = h2.y; H.rIscoM = h2.w;
+    H.nR = uint(h3.x); H.rNormMin = h3.y; H.rNormMax = h3.z; H.nS = uint(h3.w);
+    H.sMax = h4.y; H.nW = uint(h4.z); H.nF = uint(h4.w);
+    H.rowRadial = uint(h5.x); H.rowInverse = uint(h5.y); H.rowLnM = uint(h5.z); H.rowLib = uint(h5.w);
+    H.boxLx = h6.x; H.boxLy = h6.y; H.blocksPerRow = uint(h6.z);
+    H.rowWrap = uint(h7.x);
+    return H;
+}
+
+static inline float mosaic_time_snapshot_texel(texture2d<float, access::sample> tex,
+                                               thread const MosaicTimeHeader& H,
+                                               uint g, int iy, uint ix) {
+    uint bx = g % H.blocksPerRow, by = g / H.blocksPerRow;
+    int ny = int(H.tileNY);
+    uint y = uint(((iy % ny) + ny) % ny);
+    return tex.read(uint2(bx * H.tileNX + ix, H.rowLib + by * H.tileNY + y)).x;
+}
+
+// ln of the bilinear F sample at tile fraction (fy, fx), fx in [0, 2);
+// columns beyond the box edge go through F(x + Lx, y) = F(x, y + wrap Ly).
+static inline float mosaic_time_ln_bilinear(texture2d<float, access::sample> tex,
+                                            thread const MosaicTimeHeader& H,
+                                            uint seq, uint snap, float fy, float fx) {
+    uint g = seq * H.nSnap + snap;
+    float wrap = mosaic_time_texel(tex, H.rowWrap, g).x;
+    int nx = int(H.tileNX);
+    float x = fx * float(nx) - 0.5;
+    int x0 = int(floor(x));
+    float tx = x - float(x0);
+    float col[2];
+    for (int c = 0; c < 2; ++c) {
+        int i = x0 + c;
+        int k = (i >= 0) ? (i / nx) : -((-i + nx - 1) / nx);
+        float y = (fy + float(k) * wrap) * float(H.tileNY) - 0.5;
+        float yf = floor(y);
+        float ty = y - yf;
+        int y0 = int(yf);
+        uint ic = uint(i - k * nx);
+        col[c] = (1.0 - ty) * mosaic_time_snapshot_texel(tex, H, g, y0, ic)
+               + ty * mosaic_time_snapshot_texel(tex, H, g, y0 + 1, ic);
+    }
+    return log((1.0 - tx) * col[0] + tx * col[1]);
+}
+
+static inline float mosaic_time_lnm(texture2d<float, access::sample> tex,
+                                    thread const MosaicTimeHeader& H, float w, float f) {
+    float xw = clamp(w, 0.0, 1.0) * float(H.nW - 1u);
+    float xf = clamp(f, 0.0, 1.0) * float(H.nF - 1u);
+    uint iw = min(uint(floor(xw)), H.nW - 2u);
+    uint jf = min(uint(floor(xf)), H.nF - 2u);
+    float a = xw - float(iw), b = xf - float(jf);
+    float t00 = mosaic_time_texel(tex, H.rowLnM, jf * H.nW + iw).x;
+    float t01 = mosaic_time_texel(tex, H.rowLnM, jf * H.nW + iw + 1u).x;
+    float t10 = mosaic_time_texel(tex, H.rowLnM, (jf + 1u) * H.nW + iw).x;
+    float t11 = mosaic_time_texel(tex, H.rowLnM, (jf + 1u) * H.nW + iw + 1u).x;
+    return (1.0 - a) * (1.0 - b) * t00 + a * (1.0 - b) * t01 + (1.0 - a) * b * t10 + a * b * t11;
+}
+
+// Expectation-normalised ln F at (r/r_s, BL phi, BL time tM in M).
+static inline float disk_mri_mosaic_time_ln_f(float rNorm, float phi, float tM,
+                                              texture2d<float, access::sample> tex) {
+    MosaicTimeHeader H = mosaic_time_header(tex);
+    const float twoPi = 2.0 * M_PI;
+    float a = H.spin, T = H.life, dt = H.dtSnap, q = H.qBox;
+    float usable = float(H.nSnap - 1u) * dt - T;
+    float s = mosaic_time_table(tex, H.rowRadial, H.nR,
+                                (rNorm - H.rNormMin) / (H.rNormMax - H.rNormMin)).x;
+    float omRow = 1.0 / (pow(max(2.0 * rNorm, H.rIscoM), 1.5) + a);
+    float acc = 0.0, lnn = 0.0;
+    for (int db = 0; db > -2; --db) {
+        int n = int(floor(2.0 * s)) + db;
+        float su = s - 0.5 * float(n);
+        float4 inv = mosaic_time_table(tex, H.rowInverse, H.nS, (0.5 * float(n) + 0.5) / H.sMax);
+        float nphi = max(rint(twoPi / inv.y), 1.0);
+        float dphi = twoPi / nphi;
+        float rcm = max(2.0 * inv.x, H.rIscoM);
+        float rc15 = pow(rcm, 1.5);
+        float omC = 1.0 / (rc15 + a);
+        float ut = (rc15 + a) / sqrt(rcm * rcm * rcm - 3.0 * rcm * rcm + 2.0 * a * rc15);
+        float beta = 1.0 / (rc15 * ut);
+        float ws = sin(M_PI * su);
+        float tau = beta * tM;
+        for (int de = 0; de > -2; --de) {
+            int e = int(floor(tau / (0.5 * T))) + de;
+            float st = (tau - float(e) * 0.5 * T) / T;
+            float wt = sin(M_PI * st);
+            float tb = float(e) * 0.5 * T / beta;
+            float rowOff = mosaic_time_hash01(n, e, -1, 1) * dphi;
+            float ang = phi - omC * tb - omRow * (tM - tb) - rowOff;
+            float pp = (ang - twoPi * floor(ang / twoPi)) / dphi;
+            int twoN = int(2.0 * nphi);
+            for (int dk = 0; dk > -2; --dk) {
+                int k = int(floor(2.0 * pp)) + dk;
+                float sp = pp - 0.5 * float(k);
+                int kk = ((k % twoN) + twoN) % twoN;
+                float wp = sin(M_PI * sp);
+                uint seq = min(uint(floor(mosaic_time_hash01(n, e, kk, 4) * float(H.nSeq))), H.nSeq - 1u);
+                float shift = mosaic_time_hash01(n, e, kk, 2);
+                float start = mosaic_time_hash01(n, e, kk, 3) * usable;
+                float xshift = mosaic_time_hash01(n, e, kk, 5);
+                float tauRel = st * T;
+                float fxc = su + xshift;
+                float x = (fxc - 0.5) * H.boxLx;
+                float ybox = sp + shift - q * x * tauRel / H.boxLy;
+                float idx = (start + tauRel) / dt;
+                uint n0 = uint(clamp(floor(idx), 0.0, float(H.nSnap - 2u)));
+                float f = clamp(idx - float(n0), 0.0, 1.0);
+                float ya = ybox + q * x * f * dt / H.boxLy;
+                float yb = ybox - q * x * (1.0 - f) * dt / H.boxLy;
+                float va = mosaic_time_ln_bilinear(tex, H, seq, n0, ya - floor(ya), fxc);
+                float vb = mosaic_time_ln_bilinear(tex, H, seq, n0 + 1u, yb - floor(yb), fxc);
+                float v = ((1.0 - f) * va + f * vb) / sqrt((1.0 - f) * (1.0 - f) + f * f + 2.0 * f * (1.0 - f) * H.rho1);
+                float w = ws * wt * wp;
+                acc += w * v;
+                lnn += mosaic_time_lnm(tex, H, w, f);
+            }
+        }
+    }
+    return clamp(acc - lnn, -6.0, 6.0);
+}
+
+// T_eff factor F^(1/4) at a disk hit.  tSlow is the record's coordinate-time
+// offset (ctLen, backward-integration sign) converted to M; the emission time
+// is t_obs + tSlow with t_obs = 2 sqrt(2) diskFlowTime (the profile-8 convention).
+static inline float disk_mri_mosaic_time_teff_factor(float rNorm, float phi, float ctLen,
+                                                     constant Params& P,
+                                                     texture2d<float, access::sample> tex) {
+    float tSlow = isfinite(ctLen) ? ctLen / (0.5 * max(P.rs, 1e-6)) : 0.0;
+    float tM = 2.8284271247 * P.diskFlowTime + tSlow;
+    float lnF = disk_mri_mosaic_time_ln_f(rNorm, phi, tM, tex);
+    return clamp(exp(0.25 * lnF), exp(-1.5), exp(1.5));
 }
 
 static inline float4 disk_sample_volume_grid(float rNorm,
