@@ -132,6 +132,58 @@ Saturated α per q-bin needs ≥ 32/H on GPU (§4).
    - the q(r, a) mapping test,
    - the V1.1 image gates at a = 0 and a = 0.9.
 
+## 4a. Tile-scale mapping (implemented as a prototype, not yet under contract)
+
+`build_mri_mosaic_atlas.py --kerr-spin A` sizes each 2H × 4H tile from the
+comoving box:
+
+- **Thickness.** H = c_s/ν_z (proper), with c_s fixed by the Newtonian
+  convention c_s = (H/r)_N · r^(-1/2). It follows that
+  H = (H/r)_N · r / √(2q − 2).
+- **Radial extent.** Proper radial length gives
+  dr_BL = dℓ · √Δ / r, so du/du_N = √Δ / (r √(2q − 2)).
+- **Azimuthal extent.** The box is Lorentz-contracted in the ZAMO frame, so
+  dφ/dφ_N = r² / (√(2q − 2) · γ · √A). γ is the fluid Lorentz factor
+  relative to the ZAMO; it is checked against α·u^t to 1e-6.
+- **Inside the ISCO** there is no circular orbit. The factors are held at
+  their ISCO values there. This continues the texture; it is not a model of
+  the plunging region.
+
+| a = 0.9 | r / r_ISCO = 1.1 | 2 | 8 |
+|---|---|---|---|
+| radial tile extent vs. v3 | 0.43 | 0.66 | 0.90 |
+| azimuthal tile extent vs. v3 | 0.53 | 0.72 | 0.92 |
+
+**Layout.** Tiles are uniform in s(r) = ∫ du/du_tile. Each tile row takes its
+azimuthal tile count from its centre radius.
+
+**Guards.** The periodicity guards receive the per-row tile coordinate
+(`tileCoordinateRows`) and the per-row predicted box mode
+(`predictedBoxModeRows`). This is an optional extension of
+`scripts/mri_morphology_metrics.py`. Without those keys its results are
+unchanged.
+
+**Spin binding.** The sidecar records `mapping.kerrSpin`. The renderer refuses
+a Kerr-scaled mosaic whose spin differs from the render spin by more than
+1e-6. A Schwarzschild metric counts as spin 0.
+
+**Prototype checks.**
+
+- Without `--kerr-spin`, the new builder reproduces `mosaic64_v3.bin`
+  byte for byte.
+- `mosaic64_v4_kerr09.bin` (a = 0.9, same 187 tiles, seed 7):
+  - guards pass, and the negative control fails;
+  - 12,914 tile placements (v3: 5,208);
+  - sd ln F 0.427 (v3: 0.424).
+- The default profile-7 route is still byte-identical to `cbbe5a0`.
+- A spin-0 render with the a = 0.9 atlas is refused with exit code 3.
+- In a 1600 × 900 render at a = 0.9, the per-radius sd ln T is unchanged
+  within realization noise: 0.055–0.15 for both v3 and v4.
+
+**Not done.** The V1.1/V1.2 image gates have not been run on v4. A contract
+amendment fixing this mapping, and its open choice of the c_s convention, comes
+first.
+
 ## 5. Risks
 
 - The box keeps Newtonian thermodynamics and non-relativistic gas. That is
