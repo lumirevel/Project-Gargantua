@@ -23,12 +23,16 @@ struct DiskAtlasResourceResolution {
     /// True when the atlas carries a validated local-realization-mosaic-v1
     /// sidecar (atlas mode 3, docs/realism/mri_local_realization_mosaic_v1.md).
     var isMosaic: Bool = false
+    /// Spin a Kerr relativistic-local-box mosaic was built for (nil for the
+    /// Newtonian q = 1.5 tile scale).  The tile extents depend on the spin.
+    var mosaicKerrSpin: Double? = nil
 }
 
 private struct MRIMosaicSidecar: Decodable {
     struct Mapping: Decodable {
         let contract: String
         let tiles: Int
+        let kerrSpin: Double?
     }
     struct Guards: Decodable {
         let metricsScriptSHA256: String
@@ -989,12 +993,13 @@ enum ParamsBuilderAssets {
         return (sha256Hex(builderData), sha256Hex(metricsData))
     }
 
+    @discardableResult
     private static func validateMRIMosaicAtlasResource(
         path: String,
         data: Data,
         width: Int,
         height: Int
-    ) {
+    ) -> Double? {
         let atlasURL = URL(fileURLWithPath: path)
             .standardizedFileURL.resolvingSymlinksInPath()
         let sidecarURL = URL(fileURLWithPath: atlasURL.path + ".json")
@@ -1048,6 +1053,7 @@ enum ParamsBuilderAssets {
         guard inRange else {
             fail("MRI mosaic T_eff factor lies outside [e^-1.5, e^1.5]")
         }
+        return sidecar.mapping.kerrSpin
     }
 
     static func loadDiskAtlasResource(
@@ -1061,8 +1067,9 @@ enum ParamsBuilderAssets {
             do {
                 let loaded = try loadDiskAtlas(path: path, widthOverride: widthOverride, heightOverride: heightOverride)
                 let isMosaic = requireMRIContract && atlasDeclaresMosaic(path: path)
+                var mosaicKerrSpin: Double? = nil
                 if isMosaic {
-                    validateMRIMosaicAtlasResource(
+                    mosaicKerrSpin = validateMRIMosaicAtlasResource(
                         path: path,
                         data: loaded.data,
                         width: loaded.width,
@@ -1083,7 +1090,8 @@ enum ParamsBuilderAssets {
                     rNormMin: loaded.rNormMin,
                     rNormMax: loaded.rNormMax,
                     rNormWarp: loaded.rNormWarp,
-                    isMosaic: isMosaic
+                    isMosaic: isMosaic,
+                    mosaicKerrSpin: mosaicKerrSpin
                 )
             } catch {
                 fail("failed to load --disk-atlas: \(error.localizedDescription)")

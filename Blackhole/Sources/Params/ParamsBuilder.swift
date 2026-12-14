@@ -653,6 +653,14 @@ enum ParamsBuilder {
     if diskAtlasResource.isMosaic && !diskAtlasStackPathArg.isEmpty {
         fail("an MRI mosaic atlas (\(ParamsBuilderAssets.mriMosaicContract)) cannot be combined with --disk-atlas-stack")
     }
+    if let atlasSpin = diskAtlasResource.mosaicKerrSpin {
+        // Kerr relativistic-local-box tile extents are spin dependent; a mosaic
+        // built for another spin would place wrongly sized MRI tiles.
+        let renderSpin = metricArg == 0 ? 0.0 : spinArg
+        if abs(atlasSpin - renderSpin) > 1.0e-6 {
+            fail(String(format: "MRI mosaic atlas was built for spin %.6f but the render uses spin %.6f; rebuild it with build_mri_mosaic_atlas.py --kerr-spin", atlasSpin, renderSpin))
+        }
+    }
     let diskAtlasStack = ParamsBuilderAssets.loadDiskAtlasStack(
         path: diskAtlasStackPathArg,
         expectedWidth: diskAtlasResource.width,
