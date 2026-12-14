@@ -257,6 +257,93 @@ unfiltered temperature scale (`tempScale`).
 **Not run.** The V1.1/V1.2 image gates were not run on the physically
 normalized route.
 
+## Kerr tile scale and texel filter V1.4 (requested by the user on 2026-12-14, written before the V1.4 formal run)
+
+V1.4 adds two optional builder mappings. Atlases built without them are
+unchanged: the point-sampled Newtonian builder still reproduces
+`mosaic64_v3.bin` byte for byte.
+
+### Kerr tile scale (`--kerr-spin A`, `mapping.tileScale = kerr-relativistic-local-box-v1`)
+
+The tile extents follow the comoving local box of a prograde circular
+orbit. The derivation and the AthenaK verification are in
+`mri_relativistic_local_box_v1_design.md`.
+
+- **Thickness.** H = c_s/ν_z per proper time, with ν_z/Ω_f = √(2q − 2).
+- **Radial extent.** The tile spans proper radial length 2H, so
+  dr_BL = 2H·√Δ/r.
+- **Azimuthal extent.** The tile spans 4H in the comoving frame. In the ZAMO
+  frame that is 4H/γ, so dφ = 4H·r/(γ·√A).
+- **Inside the ISCO**, all factors are held at their ISCO values. This
+  continues the texture; it is not a plunging-region model.
+- **Layout.** Tiles are uniform in s(r) = ∫ du/du_tile. Each tile row takes its
+  azimuthal tile count from its centre radius.
+- **Guards.** The periodicity guards use the per-row tile coordinate and the
+  per-row predicted box mode. The negative control is evaluated with the same
+  per-row mapping.
+- **Spin binding.** The sidecar stores `mapping.kerrSpin`. The loader refuses a
+  render whose spin (0 for Schwarzschild) differs from it by more than 1e-6.
+
+**Model choices.** These are stated here because they are not derived.
+
+1. **Sound speed.** c_s = (H/r)_N · r^(-1/2), i.e. the Newtonian h/r
+   parameter is kept as the sound-speed law. A radiation-pressure-dominated
+   inner disk would have nearly constant H instead. That would be a
+   different V-number.
+2. **Box dynamics.** The tiles are still the q = 1.5 boxes. V1.4 rescales
+   their geometry only. It does not use q-dependent box dynamics.
+   - Basis for this choice: a 32/H q = 1.9 test box changed α by ×1.6.
+   - The normalized texture statistics stayed within single-seed noise of
+     q = 1.5: sd ln F 0.524 vs 0.517, and ACF lengths within 0.03 H.
+   - That test is one seed per q and is not a formal result.
+
+### Texel filter (`--texel-filter area`, `mapping.texelFilter = area-mean-F-v1`)
+
+A V1 atlas texel is a bilinear point sample of ln F at the texel centre.
+
+- **The problem.** Near the ISCO one texel covers up to ~45 × 4 tile cells,
+  so the point sample aliases the field.
+- **Size of the effect.** Measured on 12 tiles, the texel-scale sd ln F is
+  0.47 for a point sample and 0.22–0.32 for the true texel average.
+- **The area mapping.** Each tile contribution is ln of the exact area mean
+  of the cell-constant F over the texel footprint in tile cells.
+  - Computation: summed-area tables, periodic in azimuth, edge-clamped in
+    radius.
+  - The footprint has a floor of one cell, which gives linear interpolation
+    of F.
+- **Unchanged.** The sin-window sum in ln F, the ring-flux normalization and
+  the stored channel are unchanged.
+
+### Gates (V1.4)
+
+No V1–V1.2 threshold changes. The atlas under test is
+`mosaic64_v5_kerr09_area.bin`, built with `--kerr-spin 0.9
+--texel-filter area` from the same 187 tiles and seed 7.
+
+| Gate | Requirement |
+|---|---|
+| R1 mapping | `~/bh_toolchain/mri_tools/check_tile_scale.py` recomputes the radial factor, the azimuthal factor and ν_z/Ω_f from the Kerr metric components by finite differences, with no shared closed form. Max relative error ≤ 1e-5 at a ∈ {0, 0.5, 0.9, 0.998} and r/r_ISCO ∈ {1.1, 1.5, 2, 4, 8}. |
+| R2 texel filter | The builder recomputes 216 texels (9 rows × 24 columns) by explicit cell-overlap integration over the logged tile placements. Max abs error in ln ≤ 1e-9. |
+| R3 spin binding | The v5 atlas is refused at spin 0 and at spin 0.95, and accepted at 0.9. |
+| R4 point regression | With `--texel-filter point`, the builder reproduces `mosaic64_v3.bin` (Newtonian) and `mosaic64_v4_kerr09.bin` (Kerr a = 0.9) byte for byte. |
+| M1–M4 | Builder gates on v5, with the per-row guard mapping. M2 uses the corrected per-row control evaluation. |
+| M6 | The default profile-7 route is byte-identical to `cbbe5a0`. |
+| K1 | All V1.1 image gates at a = 0.9 on v5, with the V1.2 camera, measurement rules and thresholds: edge fraction, M7a′, M7b′, M7c, M8′ and M9′. |
+
+K2 does not apply, because R3 binds v5 to a = 0.9. Its rNormMin 0.5 r_s is
+below r_ISCO(0.9) = 1.16 r_s.
+
+**Independence.**
+
+- R1 was run once while this section was drafted (max error 5.4e-7). It
+  is a deterministic code check.
+- R2 and R4 were run on reduced or earlier builds during development.
+- The K1 image gates have not been measured on any V1.4 atlas before the
+  formal run.
+
+**Reported, not gated.** The per-radius sd ln T of the a = 0.9 render, for
+v3, v4 and v5.
+
 ## Debug outputs
 
 The existing collision buffer, hit mask, g-factor and raw-radiance outputs
@@ -268,7 +355,7 @@ the negative control into the sidecar.
 - **Tile reuse.** One 64/H box gives 31 tiles reused ~4,300 times. More boxes
   (seeds 2–4) reduce reuse; they do not change the contract.
 - **Scale height.** `h = H/r` is a constant parameter, not the renderer's own
-  disk thickness profile.
+  disk thickness profile. Under V1.4 it sets the sound-speed law c_s = h·v_K, and H follows from ν_z.
 - **No time evolution.** There is no Keplerian advection or time evolution of
   the mosaic.
 - **Footprint estimate.** The footprint ignores lensing magnification. At
