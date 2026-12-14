@@ -1,6 +1,7 @@
-# MRI Local-Realization Mosaic, Time-Evolving — Contract V1 (draft)
+# MRI Local-Realization Mosaic, Time-Evolving — Contract V1
 
-Status: **draft; the gates below await user approval before the formal run.**
+Status: **contract. The gates below were approved by the user on 2026-12-15,
+before the formal run, without change to the draft.**
 Physics branch `feat/mri-mosaic-atlas`. Roles follow `06_ai_role_protocol.md`.
 
 Related documents:
