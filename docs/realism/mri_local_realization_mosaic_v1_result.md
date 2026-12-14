@@ -195,3 +195,79 @@ Remaining Kerr-specific limits:
   Page–Thorne shape for the actual spin within ±2 % over 1.4–7.8 r_s. Only
   the normalization is the T0 calibration. A physically normalized route is
   available (see contract V1.3).
+
+# V1.4 formal run (Kerr tile scale + area texel filter, a = 0.9)
+
+Contract V1.4 was committed (`6ca04d8`) before this run. No threshold
+changed.
+
+## Atlas
+
+`mosaic64_v5_kerr09_area.bin` was built with `--kerr-spin 0.9 --texel-filter
+area`. All other inputs are the same as v3: 187 tiles, seed 7, h/r 0.05,
+r = 0.5–30 r_s, 4096×1536.
+
+- SHA-256 (payload): `36de83be…381c`.
+- 12,914 tile placements.
+- sd ln F 0.414 (v3 0.424, v4 0.427).
+- T_eff factor range [0.467, 1.456].
+- Build time: 10 min 26 s on an M1 Pro.
+
+## Results
+
+| Gate | Result | Value |
+|---|---|---|
+| R1 mapping | PASS | max relative error 5.4e-7 (≤ 1e-5) over 4 spins × 5 radii |
+| R2 texel filter | PASS | max abs ln error 2.9e-11 over 216 texels (≤ 1e-9) |
+| R3 spin binding | PASS | refused at spin 0 and 0.95 (exit 3); accepted at 0.9 |
+| R4 point regression | PASS | `--texel-filter point` reproduces v3 and v4 byte for byte |
+| M1 guards | PASS | all 7 pass with the per-row mapping |
+| M2 control | PASS | control fails 2 guards (global dominant / top-two high-mode fraction) |
+| M3 ring flux | PASS | 7.2e-9 |
+| M4 range | PASS | [0.467, 1.456] within [e^-1.5, e^1.5] |
+| M6 regression | PASS (carried) | Same `dd_mosaic` binary as the profile-7 byte-identity check against `cbbe5a0`. Only Python tooling changed since. |
+| Edge fraction | PASS | 0.81 % of 318,281 interior pixels |
+| M7a′ | PASS | rms 0.0326 (≤ 0.045); bias −0.0008 |
+| M7b′ | PASS | rms 0.0037 (≤ 0.015); bias +0.00001 |
+| M7c | PASS | rms 0.0107 (≤ 0.045); bias −0.0003 |
+| M8′ | PASS | 0.0326 vs 0.0586 unfiltered, ratio 0.56 |
+| M9′ | PASS | s_pred 2.251; residual slope −0.0003 (≤ 0.113); rms 0.0091 (≤ 0.03); no-Doppler slope 2.251 (≥ 1.801) |
+
+**Binaries.**
+
+- Filtered renders: `dd_mosaic` (sha `3124d8ed…2cde`).
+- Unfiltered measurement renders: `dd_nomip` (sha `b3d90ae6…4ef4`), the
+  2026-12-12 measurement-only build used in the V1.2 run.
+- Renders ran with `BH_PROJECT_ROOT` set to the feature worktree, so the
+  loader checks the builder hash against the current builder.
+- Script: `~/bh_toolchain/mri_tools/formal_v14.sh`.
+- Gate evaluator: `eval_mosaic_gates_v11.py`, unchanged.
+
+## Reported, not gated
+
+Per-radius sd ln T of the a = 0.9 render (1600×900, radial median removed):
+
+| r / r_s | v3 | v4 | v5 |
+|---|---|---|---|
+| 1.30–1.50 | 0.077 | 0.055 | 0.035 |
+| 1.50–2.00 | 0.060 | 0.065 | 0.053 |
+| 2.00–3.00 | 0.080 | 0.069 | 0.063 |
+| 3.00–5.00 | 0.072 | 0.082 | 0.080 |
+| 5.00–8.00 | 0.080 | 0.080 | 0.079 |
+
+The inner disk is smoother in v5. This is the expected effect of averaging
+F over a texel that covers many tile cells, rather than point-sampling it.
+Beyond about 3 r_s the three atlases agree within realization noise.
+
+## Status
+
+**V1.4: PASS** at a = 0.9.
+
+Remaining limits:
+
+- **Sound-speed law.** The c_s convention is a model choice (contract V1.4).
+- **Box dynamics.** The source boxes are q = 1.5. Only their geometry is
+  rescaled.
+- **Spin-specific atlases.** Each spin needs its own atlas.
+- **Unfiltered binary.** It predates V1.3. M7b′ compares it only on the
+  grmhd-hybrid route, which V1.3 left byte-identical.
