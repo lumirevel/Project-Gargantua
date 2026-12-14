@@ -62,6 +62,13 @@ def _radial_lattice_metrics(
     lx_h = max(_mapping_float(mapping, "lxH", 4.0), 1.0e-9)
     h_over_r = h0 * np.power(np.maximum(radii / r0, 1.0e-6), hp)
     u = np.log(np.maximum(radii / r0, 1.0e-9)) / np.maximum(h_over_r * lx_h, 1.0e-9)
+    rows = mapping.get("tileCoordinateRows")
+    if rows is not None:
+        # Variable-scale mosaics give the per-row tile coordinate explicitly
+        # (one unit per tile), e.g. the Kerr relativistic-local-box mapping.
+        u = np.asarray(rows, dtype=np.float64)
+        if u.shape != radii.shape:
+            raise ValueError("tileCoordinateRows needs one value per radius row")
     if u.size < 16 or not np.all(np.isfinite(u)):
         return {
             "radialLocalBoxCoordinateSpan": 0.0,
@@ -160,6 +167,11 @@ def high_order_periodicity_metrics(
     ly_h = max(_mapping_float(mapping, "lyH", 8.0), 1.0e-9)
     h_over_r = h0 * np.power(np.maximum(radii / r0, 1.0e-6), hp)
     predicted_modes = 2.0 * math.pi / np.maximum(h_over_r * ly_h, 1.0e-9)
+    mode_rows = mapping.get("predictedBoxModeRows")
+    if mode_rows is not None:
+        predicted_modes = np.asarray(mode_rows, dtype=np.float64)
+        if predicted_modes.shape != radii.shape:
+            raise ValueError("predictedBoxModeRows needs one value per radius row")
     predicted_power = 0.0
     for row, predicted_value in enumerate(predicted_modes):
         predicted = int(np.clip(round(float(predicted_value)), HIGH_MODE_MIN, max_mode))

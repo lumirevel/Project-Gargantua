@@ -18,6 +18,14 @@ to one, so the analytic radial flux profile is preserved on every ring.
 Channels: (teffFactor, 0, 0, 1).  The atlas is written only if the high-order
 periodicity guards of scripts/mri_morphology_metrics.py pass on the built map
 and fail on a repeated-single-tile negative control.
+
+With --kerr-spin A the tile extents follow the Kerr relativistic-local-box
+mapping (docs/realism/mri_relativistic_local_box_v1_design.md): H = c_s/nu_z,
+proper radial length and the ZAMO-frame Lorentz contraction of the orbiting
+box.  Tiles are then uniform in the stretched radial coordinate
+s(r) = int du / du_tile(r), and each tile row takes its azimuthal tile count
+from its centre radius.  Without --kerr-spin the Newtonian q = 1.5 mapping is
+used unchanged.
 """
 from __future__ import annotations
 
@@ -36,6 +44,7 @@ MODEL = "mri-shearing-box-disk-v1"
 X_MIN, X_MAX = float(np.exp(-1.5)), float(np.exp(1.5))
 REPO = Path(__file__).resolve().parents[2]
 METRICS_PATH = REPO / "scripts" / "mri_morphology_metrics.py"
+KERR_PATH = Path(__file__).resolve().parent / "kerr_local_box_params.py"
 
 
 def sha256_file(path: Path) -> str:
@@ -90,6 +99,48 @@ def mosaic(tiles: np.ndarray, u: np.ndarray, phi: np.ndarray, h: float,
     return out, uses
 
 
+def kerr_tile_rows(r_rs: np.ndarray, h: float, lx: float, ly: float, spin: float):
+    """Per-row stretched tile coordinate s and azimuthal tile period (Kerr)."""
+    sys.path.insert(0, str(KERR_PATH.parent))
+    import kerr_local_box_params as K  # noqa: E402
+    fu, fp, _ = K.tile_scale_factors(2.0 * r_rs, spin)   # atlas radii are in r_s; BL r in M
+    du_tile = lx * h * fu
+    u = np.log(r_rs)
+    # s(r) = int du / du_tile, trapezoid on the atlas rows (smooth, slowly varying)
+    ds = 0.5 * (1 / du_tile[1:] + 1 / du_tile[:-1]) * np.diff(u)
+    s = np.concatenate([[0.0], np.cumsum(ds)])
+    dphi_tile = ly * h * fp
+    return s, dphi_tile
+
+
+def mosaic_kerr(tiles: np.ndarray, s: np.ndarray, dphi_tile: np.ndarray, phi: np.ndarray,
+                rng) -> tuple[np.ndarray, int]:
+    """Variable-scale mosaic: unit tiles in s, row-wise azimuthal periods."""
+    S, P = np.meshgrid(s, phi, indexing="ij")
+    out = np.zeros_like(S)
+    uses = 0
+    for s0 in np.arange(s[0] - 1.0, s[-1] + 1.0, 0.5):
+        su = S - s0
+        inu = (su >= 0) & (su < 1)
+        if not inu.any():
+            continue
+        wu = np.where(inu, np.sin(np.pi * su), 0.0)
+        centre = float(np.interp(s0 + 0.5, s, dphi_tile))
+        nphi = max(int(round(2 * np.pi / centre)), 1)
+        dphi = 2 * np.pi / nphi
+        row_off = rng.uniform(0, dphi)
+        for k in range(2 * nphi):
+            sp = np.mod(P - (row_off + k * dphi / 2), 2 * np.pi) / dphi
+            m = inu & (sp < 1)
+            if not m.any():
+                continue
+            t = tiles[rng.integers(len(tiles))]
+            shift = rng.uniform()
+            out[m] += wu[m] * np.sin(np.pi * sp[m]) * bilinear_periodic(t, np.mod(sp[m] + shift, 1.0), su[m])
+            uses += 1
+    return out, uses
+
+
 class _FixedRng:
     """Negative control: one tile, no shifts, no row offsets."""
 
@@ -126,6 +177,8 @@ def main() -> int:
     ap.add_argument("--width", type=int, default=4096)
     ap.add_argument("--height", type=int, default=1536)
     ap.add_argument("--seed", type=int, default=7)
+    ap.add_argument("--kerr-spin", type=float, default=None,
+                    help="use the Kerr relativistic-local-box tile mapping for this prograde spin")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
 
@@ -154,7 +207,11 @@ def main() -> int:
 
     r = np.linspace(a.rmin, a.rmax, a.height)
     phi = np.arange(a.width) / (a.width - 1) * 2 * np.pi  # texel centres of disk_sample_atlas
-    delta, uses = mosaic(tiles, np.log(r), phi, a.h_over_r, a.tile_lx_h, a.tile_ly_h, np.random.default_rng(a.seed))
+    if a.kerr_spin is None:
+        delta, uses = mosaic(tiles, np.log(r), phi, a.h_over_r, a.tile_lx_h, a.tile_ly_h, np.random.default_rng(a.seed))
+    else:
+        s_rows, dphi_rows = kerr_tile_rows(r, a.h_over_r, a.tile_lx_h, a.tile_ly_h, a.kerr_spin)
+        delta, uses = mosaic_kerr(tiles, s_rows, dphi_rows, phi, np.random.default_rng(a.seed))
     F = np.exp(delta)
     F /= F.mean(axis=1, keepdims=True)
     x = F ** 0.25
@@ -165,8 +222,22 @@ def main() -> int:
     M = load_metrics()
     mapping = {"r0": float(np.sqrt(a.rmin * a.rmax)), "hOverR": a.h_over_r, "hPower": 0.0,
                "lxH": a.tile_lx_h, "lyH": a.tile_ly_h}
-    built_metrics, built_fail = guard_report(M, np.log(F), r, mapping, "mosaic")
-    control, _ = mosaic(tiles[:1], np.log(r), phi, a.h_over_r, a.tile_lx_h, a.tile_ly_h, _FixedRng())
+    guard_mapping = dict(mapping)
+    if a.kerr_spin is not None:
+        guard_mapping["tileCoordinateRows"] = s_rows.tolist()
+        guard_mapping["predictedBoxModeRows"] = (2 * np.pi / dphi_rows).tolist()
+    built_metrics, built_fail = guard_report(M, np.log(F), r, guard_mapping, "mosaic")
+    if a.kerr_spin is None:
+        control, _ = mosaic(tiles[:1], np.log(r), phi, a.h_over_r, a.tile_lx_h, a.tile_ly_h, _FixedRng())
+    else:
+        control, _ = mosaic_kerr(tiles[:1], s_rows, dphi_rows, phi, _FixedRng())
+        mapping["kerrSpin"] = a.kerr_spin
+        mapping["tileScale"] = "kerr-relativistic-local-box-v1"
+        mapping["kerrParamsSHA256"] = sha256_file(KERR_PATH)
+        mapping["tileCoordinateSpan"] = float(s_rows[-1] - s_rows[0])
+        mapping["predictedBoxModeRange"] = [float((2 * np.pi / dphi_rows).min()),
+                                            float((2 * np.pi / dphi_rows).max())]
+    control_metrics, control_fail = guard_report(M, control, r, guard_mapping, "negative-control")
     control_metrics, control_fail = guard_report(M, control, r, mapping, "negative-control")
     if built_fail or not control_fail:
         print("error: periodicity guards rejected the mosaic" if built_fail else
@@ -207,6 +278,10 @@ def main() -> int:
             "hOverR": a.h_over_r,
             "tileLxH": a.tile_lx_h,
             "tileLyH": a.tile_ly_h,
+            "tileScale": ("newtonian-q1.5" if a.kerr_spin is None
+                          else "kerr-relativistic-local-box-v1: H = c_s/nu_z, c_s = (H/r)_N r^-1/2, "
+                               "proper radial length, ZAMO Lorentz contraction; ISCO values inside the ISCO"),
+            "kerrSpin": a.kerr_spin,
             "window": "sin, half overlap, sum w^2 = 1",
             "ringMeanFluxNormalized": True,
             "seed": a.seed,

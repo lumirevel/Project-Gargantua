@@ -52,6 +52,37 @@ def local_box(r, a):
     }
 
 
+def tile_scale_factors(r, a):
+    """Mosaic tile extents relative to the Newtonian q = 1.5 mapping.
+
+    For a box of Lx x Ly scale heights with H = c_s / nu_z (proper) and the
+    sound speed of the Newtonian convention, c_s = (H/r)_N * r^(-1/2):
+
+      radial    du   / du_N   = sqrt(Delta) / (r nu)            (proper radial length)
+      azimuthal dphi / dphi_N = r^2 / (nu gamma sqrt(A))        (Lorentz-contracted in
+                                                                 the ZAMO frame)
+    with nu = nu_z / Omega_f = sqrt(2q - 2), Delta = r^2 - 2r + a^2,
+    A = (r^2 + a^2)^2 - a^2 Delta and gamma the fluid Lorentz factor relative to
+    the ZAMO.  r is the Boyer-Lindquist radius in M (array), 0 <= a < 1.  Inside
+    the ISCO there is no circular-orbit box; the factors are held at their ISCO
+    values there (a texture continuation, not a plunging-region model).
+    Returns (du_factor, dphi_factor, q).
+    """
+    import numpy as np
+    if not (0.0 <= a < 1.0):
+        raise ValueError("prograde spin 0 <= a < 1 required")
+    r = np.maximum(np.asarray(r, dtype=np.float64), r_isco(a))
+    sr = np.sqrt(r)
+    den = r * r - 3 * r + 2 * a * sr
+    q = 2 - (r * r - 6 * r + 8 * a * sr - 3 * a * a) / den / 2
+    nu = np.sqrt(np.maximum(2 * q - 2, 1e-300))
+    delta = r * r - 2 * r + a * a
+    big_a = (r * r + a * a) ** 2 - a * a * delta
+    v = (1 / (r ** 1.5 + a) - 2 * a * r / big_a) * big_a / (r * r * np.sqrt(delta))
+    gamma = 1 / np.sqrt(1 - v * v)
+    return np.sqrt(delta) / (r * nu), r * r / (nu * gamma * np.sqrt(big_a)), q
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--spin", type=float, required=True)
