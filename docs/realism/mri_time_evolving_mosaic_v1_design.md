@@ -3,6 +3,11 @@
 Status: design and Python prototype only. No renderer change. This addresses
 the "No time evolution" limit of `mri_local_realization_mosaic_v1.md`.
 
+Implemented as atlas mode 4; see `mri_local_realization_mosaic_time_v1.md`.
+§4 below is superseded there: one float4 texture read with `read()`, no
+mip chain, no GPU ring pre-pass (expectation normalization with a
+per-snapshot ln M table instead).
+
 ## 1. What the data say
 
 Every V1–V1.4 tile comes from a flux map saved every 0.25 orbit. Over one
