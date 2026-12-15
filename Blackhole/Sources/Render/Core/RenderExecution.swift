@@ -102,7 +102,6 @@ enum RenderExecution {
                 policy: policy,
                 frameResources: frameResources,
                 directLinearEnabled: false,
-                collisionLite32Enabled: false,
                 traceResult: traceResult,
                 effectiveTile: config.tileSize,
                 totalPixels: totalPixels,
@@ -417,7 +416,6 @@ enum RenderExecution {
                 useLinear32Intermediate: plan.flags.effectiveUseLinear32Intermediate,
                 useInMemoryCollisions: plan.flags.effectiveUseInMemoryCollisions,
                 directLinearEnabled: plan.directLinearEnabled,
-                collisionLite32Enabled: plan.collisionLite32Enabled,
                 discardCollisionOutput: plan.flags.effectiveDiscardCollisionOutput,
                 traceStride: frameResources.traceStride,
                 linearStride: policy.linearStride,
@@ -527,7 +525,6 @@ enum RenderExecution {
                 policy: policy,
                 frameResources: frameResources,
                 directLinearEnabled: plan.directLinearEnabled,
-                collisionLite32Enabled: plan.collisionLite32Enabled,
                 traceResult: traceResult,
                 effectiveTile: plan.effectiveTile,
                 totalPixels: plan.totalPixels,
@@ -591,9 +588,7 @@ enum RenderExecution {
             collisionStride: frameResources.traceStride,
             metalTraceExecutionKernelName: plan.directLinearEnabled
                 ? runtime.linearTraceKernelName
-                : (plan.collisionLite32Enabled
-                    ? runtime.liteTraceKernelName
-                    : runtime.collisionTraceKernelName),
+                : runtime.collisionTraceKernelName,
             worldlineTerminalCounts: traceResult.worldlineTerminalCounts,
             terminalExpectedRays: traceResult.terminalExpectedRays,
             terminalConsistencyFailures: traceResult.terminalConsistencyFailures,
@@ -655,7 +650,6 @@ enum RenderExecution {
               !config.observerWorldlineEnabled,
               context.plan.flags.effectiveUseInMemoryCollisions,
               !context.plan.directLinearEnabled,
-              !context.plan.collisionLite32Enabled,
               !context.plan.flags.effectiveUseLinear32Intermediate,
               context.frameResources.traceStride == MemoryLayout<CollisionInfo>.stride,
               let pipeline = runtime.mriAtlasSourceRefreshPipeline,

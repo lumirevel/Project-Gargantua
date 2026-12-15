@@ -76,7 +76,7 @@ enum RenderComposeLegacyPhase {
         let count = policy.count
         let stride = policy.stride
         let composePipeline = runtime.composePipeline
-        let activeCloudHistPipeline = input.collisionLite32Enabled ? runtime.cloudHistLitePipeline : runtime.cloudHistPipeline
+        let activeCloudHistPipeline = runtime.cloudHistPipeline
         let tg = RenderThreadgroups.twoDimensional(runtime.composePipeline)
         let composeOps = composeGPU ? (outWidth * outHeight) : 0
 

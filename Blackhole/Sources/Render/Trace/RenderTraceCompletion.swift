@@ -46,52 +46,6 @@ enum RenderTraceCompletion {
         if !consistent { consistencyFailures &+= 1 }
     }
 
-    private static func recordLiteTerminal(
-        _ record: CollisionLite32,
-        counts: inout [UInt32],
-        consistencyFailures: inout UInt32
-    ) -> Bool {
-        let encoded = record.noise_dirOct_hit.w
-        guard encoded.isFinite else {
-            recordTerminal(
-                status: RayTerminalStatus.invalidState.rawValue,
-                hit: false,
-                counts: &counts,
-                consistencyFailures: &consistencyFailures
-            )
-            consistencyFailures &+= 1
-            return false
-        }
-        if encoded > 0.5 {
-            recordTerminal(
-                status: RayTerminalStatus.diskHit.rawValue,
-                hit: true,
-                counts: &counts,
-                consistencyFailures: &consistencyFailures
-            )
-            return true
-        }
-
-        let decoded = (-encoded).rounded()
-        let maxStatus = Float(RayTerminalStatus.adaptiveRejectLimit.rawValue)
-        if abs((-encoded) - decoded) > 1.0e-4 || decoded < 0 || decoded > maxStatus {
-            recordTerminal(
-                status: RayTerminalStatus.invalidState.rawValue,
-                hit: false,
-                counts: &counts,
-                consistencyFailures: &consistencyFailures
-            )
-            consistencyFailures &+= 1
-            return false
-        }
-        recordTerminal(
-            status: UInt32(decoded),
-            hit: false,
-            counts: &counts,
-            consistencyFailures: &consistencyFailures
-        )
-        return false
-    }
 
     static func processTile(
         input: RenderTracePhaseInput,
@@ -109,59 +63,34 @@ enum RenderTraceCompletion {
             // the direct-linear GPU kernel.
         } else if input.useInMemoryCollisions {
             if let collisionBase = input.collisionBase {
-                if input.collisionLite32Enabled {
-                    let fullPtr = collisionBase.bindMemory(to: CollisionLite32.self, capacity: input.totalPixels)
-                    for row in 0..<tile.height {
-                        let rowBase = (tile.originY + row) * input.width + tile.originX
-                        for col in 0..<tile.width {
-                            if recordLiteTerminal(
-                                fullPtr[rowBase + col],
-                                counts: &terminalCounts,
-                                consistencyFailures: &terminalConsistencyFailures
-                            ) { localHits += 1 }
-                        }
-                    }
-                } else {
-                    let fullPtr = collisionBase.bindMemory(to: CollisionInfo.self, capacity: input.totalPixels)
-                    for row in 0..<tile.height {
-                        let rowBase = (tile.originY + row) * input.width + tile.originX
-                        for col in 0..<tile.width {
-                            let record = fullPtr[rowBase + col]
-                            let hit = record.hit != 0
-                            if hit { localHits += 1 }
-                            recordTerminal(
-                                status: record.terminalStatus,
-                                hit: hit,
-                                counts: &terminalCounts,
-                                consistencyFailures: &terminalConsistencyFailures
-                            )
-                        }
+                let fullPtr = collisionBase.bindMemory(to: CollisionInfo.self, capacity: input.totalPixels)
+                for row in 0..<tile.height {
+                    let rowBase = (tile.originY + row) * input.width + tile.originX
+                    for col in 0..<tile.width {
+                        let record = fullPtr[rowBase + col]
+                        let hit = record.hit != 0
+                        if hit { localHits += 1 }
+                        recordTerminal(
+                            status: record.terminalStatus,
+                            hit: hit,
+                            counts: &terminalCounts,
+                            consistencyFailures: &terminalConsistencyFailures
+                        )
                     }
                 }
             }
         } else if let traceTileBuf = slot.traceTileBuf {
-            if input.collisionLite32Enabled {
-                let ptr = traceTileBuf.contents().bindMemory(to: CollisionLite32.self, capacity: tile.pixelCount)
-                for i in 0..<tile.pixelCount {
-                    if recordLiteTerminal(
-                        ptr[i],
-                        counts: &terminalCounts,
-                        consistencyFailures: &terminalConsistencyFailures
-                    ) { localHits += 1 }
-                }
-            } else {
-                let ptr = traceTileBuf.contents().bindMemory(to: CollisionInfo.self, capacity: tile.pixelCount)
-                for i in 0..<tile.pixelCount {
-                    let record = ptr[i]
-                    let hit = record.hit != 0
-                    if hit { localHits += 1 }
-                    recordTerminal(
-                        status: record.terminalStatus,
-                        hit: hit,
-                        counts: &terminalCounts,
-                        consistencyFailures: &terminalConsistencyFailures
-                    )
-                }
+            let ptr = traceTileBuf.contents().bindMemory(to: CollisionInfo.self, capacity: tile.pixelCount)
+            for i in 0..<tile.pixelCount {
+                let record = ptr[i]
+                let hit = record.hit != 0
+                if hit { localHits += 1 }
+                recordTerminal(
+                    status: record.terminalStatus,
+                    hit: hit,
+                    counts: &terminalCounts,
+                    consistencyFailures: &terminalConsistencyFailures
+                )
             }
         }
 

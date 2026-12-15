@@ -145,7 +145,6 @@ def metadata_contract(
     actual_trace_kernel = metadata.get("metalTraceExecutionKernelName")
     registered_trace_kernels = {
         metadata.get("metalCollisionTraceKernelName"),
-        metadata.get("metalLiteTraceKernelName"),
         metadata.get("metalLinearTraceKernelName"),
     }
     execution_kernel_recorded = (

@@ -3,7 +3,7 @@
 
 This is a production-path validator, not an image-quality test.  It executes
 the Release Swift/Metal product through full-frame collision64, direct HDR,
-four-ray SSAA, five/seven-ray collision bundles, and tiled lite32/TAA routes.
+four-ray SSAA, five/seven-ray collision bundles, and tiled collision64 + HDR-file / TAA routes (the lite32 record was retired).
 Every actually traced ray must be represented exactly once by disk hit,
 horizon capture, or outer escape.  Unset, invalid, step-limit, adaptive-reject,
 and hit/status consistency failures are fatal outside explicitly admitted
@@ -534,8 +534,8 @@ def main() -> None:
         and "tile rendering enabled: 4x4" in bundle7_result.output
     )
 
-    taa_image = run_dir / "lite32_tiled_taa3.ppm"
-    taa_linear = run_dir / "lite32_tiled_taa3.linear32f32"
+    taa_image = run_dir / "c64_tiled_taa3.ppm"
+    taa_linear = run_dir / "c64_tiled_taa3.linear32f32"
     taa_command = render_base(
         binary, taa_image, width=width, height=height
     ) + [
@@ -552,19 +552,19 @@ def main() -> None:
         "3",
     ]
     taa_result, taa_summary = success_case(
-        "lite32_tiled_taa3",
+        "c64_tiled_taa3",
         taa_command,
         Path(str(taa_linear) + ".json"),
         expected=pixels,
-        scope="collision-lite32-host-unpack-one-primary-ray-per-pixel-v1",
+        scope="collision64-host-scan-one-primary-ray-per-pixel-v1",
         output=taa_image,
-        collision_stride=32,
-        kernel="renderBHClassicLite",
+        collision_stride=64,
+        kernel="renderBHClassic",
     )
-    gates["lite32_tiled_taa3_all_passes_executed"] = (
+    gates["c64_tiled_taa3_all_passes_executed"] = (
         taa_result.output.count("taa pass ") == 3
         and "taa: averaged 3 jittered passes" in taa_result.output
-        and "trace path=lite32 tile trace + hdr32 file intermediate"
+        and "trace path=collision64 tile trace + hdr32 file intermediate"
         in taa_result.output
         and "tile rendering enabled: 4x4" in taa_result.output
         and taa_linear.is_file()

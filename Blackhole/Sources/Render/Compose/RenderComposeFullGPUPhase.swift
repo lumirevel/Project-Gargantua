@@ -167,13 +167,10 @@ enum RenderComposeFullGPUPhase {
 
         let composePipeline = runtime.composePipeline
         let composeLinearPipeline = runtime.composeLinearPipeline
-        let composeLinearLitePipeline = runtime.composeLinearLitePipeline
         let composeLinearTilePipeline = runtime.composeLinearTilePipeline
-        let composeLinearTileLitePipeline = runtime.composeLinearTileLitePipeline
         let composeBHLinearPipeline = runtime.composeBHLinearPipeline
         let composeBHLinearTilePipeline = runtime.composeBHLinearTilePipeline
         let cloudHistPipeline = runtime.cloudHistPipeline
-        let cloudHistLitePipeline = runtime.cloudHistLitePipeline
         let cloudHistLinearPipeline = runtime.cloudHistLinearPipeline
         let lumHistPipeline = runtime.lumHistPipeline
         let lumHistLinearPipeline = runtime.lumHistLinearPipeline
@@ -181,9 +178,9 @@ enum RenderComposeFullGPUPhase {
         let solveCloudStatsPipeline = runtime.solveCloudStatsPipeline
         let solveExposurePipeline = runtime.solveExposurePipeline
 
-        let activeComposeLinearPipeline = input.collisionLite32Enabled ? composeLinearLitePipeline : composeLinearPipeline
-        let activeComposeLinearTilePipeline = input.collisionLite32Enabled ? composeLinearTileLitePipeline : composeLinearTilePipeline
-        let activeCloudHistPipeline = input.collisionLite32Enabled ? cloudHistLitePipeline : cloudHistPipeline
+        let activeComposeLinearPipeline = composeLinearPipeline
+        let activeComposeLinearTilePipeline = composeLinearTilePipeline
+        let activeCloudHistPipeline = cloudHistPipeline
 
         var composeExposure = initialComposeExposure
         var nextProgressMark = initialNextProgressMark
@@ -314,7 +311,7 @@ enum RenderComposeFullGPUPhase {
 
         let fullLinearBytes = count * MemoryLayout<SIMD4<Float>>.stride
         let tiledLinearBytes = maxComposeLinearTileCount * MemoryLayout<SIMD4<Float>>.stride
-        let collisionWorkingSetBytes = input.directLinearEnabled ? 0 : (input.collisionLite32Enabled ? frameResources.collisionStorageSize : outSize)
+        let collisionWorkingSetBytes = input.directLinearEnabled ? 0 : outSize
         let estimatedWorkingSet = collisionWorkingSetBytes + frameResources.slotBytes * frameResources.maxInFlight + approxTextureBytes + cloudHistBytes + lumHistBytes + fullComposeOutBytes
         let tileFirstCompose = (policy.composeStrategyPreference == .tileFirst) && !input.directLinearEnabled
         // Every exposure mode composes through the full-frame HDR32 linear
@@ -324,7 +321,7 @@ enum RenderComposeFullGPUPhase {
             && (policy.workingSetCap <= 0 || (estimatedWorkingSet + fullLinearBytes) <= Int(Double(policy.workingSetCap) * 0.92))
         let preferSingleReadback = !tileFirstCompose &&
             (policy.workingSetCap <= 0 || estimatedWorkingSet <= Int(Double(policy.workingSetCap) * 0.92))
-        let fullComposeOutBuf: MTLBuffer? = (preferSingleReadback && (!input.collisionLite32Enabled || preferFullLinear))
+        let fullComposeOutBuf: MTLBuffer? = preferSingleReadback
             ? device.makeBuffer(length: fullComposeOutBytes, options: .storageModeShared)
             : nil
         let composeLinearFullBuf: MTLBuffer? = input.directLinearEnabled
@@ -345,8 +342,6 @@ enum RenderComposeFullGPUPhase {
             print("info: gpu-full-compose using tiled compose path because this render mode prefers tile-based HDR compose")
         } else if !preferSingleReadback {
             print("info: gpu-full-compose using tiled compose fallback to stay within GPU working-set budget")
-        } else if input.collisionLite32Enabled && !preferFullLinear {
-            print("info: gpu-full-compose using tiled compose fallback because lite collision path requires a GPU HDR intermediate")
         } else if fullComposeOutBuf == nil {
             print("info: gpu-full-compose falling back to tiled compose because full-frame output buffer allocation failed (\(fullComposeOutBytes) bytes)")
         }
@@ -356,9 +351,6 @@ enum RenderComposeFullGPUPhase {
         if preferTiledLinear && composeLinearTileBuf == nil {
             print("info: gpu-full-compose falling back to direct luminance histogram because tiled HDR intermediate allocation failed (\(tiledLinearBytes) bytes)")
         }
-        if input.collisionLite32Enabled && composeLinearFullBuf == nil && composeLinearTileBuf == nil {
-            fail("lite32 gpu-full-compose requires a GPU HDR intermediate buffer")
-        }
 
         let composePathSummary: String = {
             let readback = (fullComposeOutBuf != nil) ? "single-readback" : "tiled-readback"
@@ -366,9 +358,9 @@ enum RenderComposeFullGPUPhase {
             if input.directLinearEnabled {
                 source = "source=hdr32-direct"
             } else if composeLinearFullBuf != nil {
-                source = input.collisionLite32Enabled ? "source=lite32->hdr32 full-frame" : "source=collision->hdr32 full-frame"
+                source = "source=collision->hdr32 full-frame"
             } else if composeLinearTileBuf != nil {
-                source = input.collisionLite32Enabled ? "source=lite32->hdr32 tiled" : "source=collision->hdr32 tiled"
+                source = "source=collision->hdr32 tiled"
             } else {
                 source = "source=collision direct-luma"
             }

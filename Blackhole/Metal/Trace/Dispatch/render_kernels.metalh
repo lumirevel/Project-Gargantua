@@ -13,51 +13,6 @@ kernel void renderBHClassic(constant Params& P [[buffer(0)]],
     renderBH_core_simple(P, O, U, N, outInfo, diskAtlasTex, diskVol0Tex, diskVol1Tex, gid, idx);
 }
 
-kernel void renderBHClassicLite(constant Params& P [[buffer(0)]],
-                                device CollisionLite32* outInfo [[buffer(1)]],
-                                constant ObserverStateV1& O [[buffer(4)]],
-                                constant GRMHDPhysicalUnitsV1& U [[buffer(5)]],
-                                constant GRMHDNativeGridV1& N [[buffer(8)]],
-                                texture2d<float, access::sample> diskAtlasTex [[texture(0)]],
-                                texture3d<float, access::sample> diskVol0Tex [[texture(1)]],
-                                texture3d<float, access::sample> diskVol1Tex [[texture(2)]],
-                                uint2 gid [[thread_position_in_grid]])
-{
-    if (gid.x >= P.width || gid.y >= P.height) return;
-    uint gx = gid.x + P.offsetX;
-    uint gy = gid.y + P.offsetY;
-    float x = (float(gx) + 0.5) - float(P.fullWidth)  * 0.5;
-    float y = (float(gy) + 0.5) - float(P.fullHeight) * 0.5;
-
-    CollisionInfo out;
-    trace_single_ray(P, O, U, N, x, y, diskAtlasTex, diskVol0Tex, diskVol1Tex, out);
-    uint idx = gid.y * P.width + gid.x;
-    outInfo[idx] = pack_collision_lite32(out);
-}
-
-kernel void renderBHClassicLiteGlobal(constant Params& P [[buffer(0)]],
-                                      device CollisionLite32* outInfo [[buffer(1)]],
-                                      constant ObserverStateV1& O [[buffer(4)]],
-                                      constant GRMHDPhysicalUnitsV1& U [[buffer(5)]],
-                                      constant GRMHDNativeGridV1& N [[buffer(8)]],
-                                      texture2d<float, access::sample> diskAtlasTex [[texture(0)]],
-                                      texture3d<float, access::sample> diskVol0Tex [[texture(1)]],
-                                      texture3d<float, access::sample> diskVol1Tex [[texture(2)]],
-                                      uint2 gid [[thread_position_in_grid]])
-{
-    if (gid.x >= P.width || gid.y >= P.height) return;
-    uint gx = gid.x + P.offsetX;
-    uint gy = gid.y + P.offsetY;
-    if (gx >= P.fullWidth || gy >= P.fullHeight) return;
-    float x = (float(gx) + 0.5) - float(P.fullWidth)  * 0.5;
-    float y = (float(gy) + 0.5) - float(P.fullHeight) * 0.5;
-
-    CollisionInfo out;
-    trace_single_ray(P, O, U, N, x, y, diskAtlasTex, diskVol0Tex, diskVol1Tex, out);
-    uint gidx = gy * P.fullWidth + gx;
-    outInfo[gidx] = pack_collision_lite32(out);
-}
-
 kernel void renderBHClassicGlobal(constant Params& P [[buffer(0)]],
                                   device CollisionInfo* outInfo [[buffer(1)]],
                                   constant ObserverStateV1& O [[buffer(4)]],
@@ -111,43 +66,6 @@ kernel void renderBHKSCartesianPrimaryCandidateGlobal(
         P, O, x, y, out
     );
     outInfo[gy * P.fullWidth + gx] = out;
-}
-
-kernel void renderBHKSCartesianPrimaryCandidateLite(
-    constant Params& P [[buffer(0)]],
-    device CollisionLite32* outInfo [[buffer(1)]],
-    constant ObserverStateV1& O [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]])
-{
-    if (gid.x >= P.width || gid.y >= P.height) return;
-    uint gx = gid.x + P.offsetX;
-    uint gy = gid.y + P.offsetY;
-    float x = (float(gx) + 0.5) - float(P.fullWidth) * 0.5;
-    float y = (float(gy) + 0.5) - float(P.fullHeight) * 0.5;
-    CollisionInfo out;
-    trace_ks_cartesian_primary_candidate_v1(
-        P, O, x, y, out
-    );
-    outInfo[gid.y * P.width + gid.x] = pack_collision_lite32(out);
-}
-
-kernel void renderBHKSCartesianPrimaryCandidateLiteGlobal(
-    constant Params& P [[buffer(0)]],
-    device CollisionLite32* outInfo [[buffer(1)]],
-    constant ObserverStateV1& O [[buffer(4)]],
-    uint2 gid [[thread_position_in_grid]])
-{
-    if (gid.x >= P.width || gid.y >= P.height) return;
-    uint gx = gid.x + P.offsetX;
-    uint gy = gid.y + P.offsetY;
-    if (gx >= P.fullWidth || gy >= P.fullHeight) return;
-    float x = (float(gx) + 0.5) - float(P.fullWidth) * 0.5;
-    float y = (float(gy) + 0.5) - float(P.fullHeight) * 0.5;
-    CollisionInfo out;
-    trace_ks_cartesian_primary_candidate_v1(
-        P, O, x, y, out
-    );
-    outInfo[gy * P.fullWidth + gx] = pack_collision_lite32(out);
 }
 
 kernel void renderBHBundle(constant Params& P [[buffer(0)]],

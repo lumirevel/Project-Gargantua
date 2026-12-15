@@ -12,11 +12,8 @@ struct RenderExecutionFlags {
 
 enum RenderIntermediateKind: String {
     case hdr32DirectFullFrame
-    case collisionLite32FullFrame
     case collision64FullFrame
-    case collisionLite32TileToHDRFile
     case collision64TileToHDRFile
-    case collisionLite32TileToCollisionFile
     case collision64TileToCollisionFile
 }
 
@@ -38,8 +35,6 @@ struct RenderExecutionPlan {
     let flags: RenderExecutionFlags
     let intermediatePlan: RenderIntermediatePlan
     let directLinearEnabled: Bool
-    let inMemoryCollisionLiteEnabled: Bool
-    let collisionLite32Enabled: Bool
     let tracePathSummary: String
     let effectiveTile: Int
     let traceTilesX: Int
@@ -96,15 +91,8 @@ enum RenderExecutionPlanning {
         let flags = makeFlags(config: config, policy: policy)
 
         let directLinearEnabled = frameResources.directLinearTraceBuf != nil
-        let inMemoryCollisionLiteEnabled = policy.inMemoryCollisionLiteEnabled(directLinearEnabled: directLinearEnabled)
-        let collisionLite32Enabled = policy.collisionLite32Enabled(
-            directLinearEnabled: directLinearEnabled,
-            useLinear32Intermediate: flags.effectiveUseLinear32Intermediate
-        )
         let tracePathSummary = policy.tracePathSummary(
             directLinearEnabled: directLinearEnabled,
-            collisionLite32Enabled: collisionLite32Enabled,
-            inMemoryCollisionLiteEnabled: inMemoryCollisionLiteEnabled,
             effectiveUseInMemoryCollisions: flags.effectiveUseInMemoryCollisions,
             useLinear32Intermediate: flags.effectiveUseLinear32Intermediate
         )
@@ -113,8 +101,6 @@ enum RenderExecutionPlanning {
             frameResources: frameResources,
             flags: flags,
             directLinearEnabled: directLinearEnabled,
-            collisionLite32Enabled: collisionLite32Enabled,
-            inMemoryCollisionLiteEnabled: inMemoryCollisionLiteEnabled,
             tracePathSummary: tracePathSummary
         )
 
@@ -127,12 +113,11 @@ enum RenderExecutionPlanning {
 
         let activeTracePipeline: MTLComputePipelineState = {
             let kind: TraceKernelKind = directLinearEnabled
-                ? .linear : (collisionLite32Enabled ? .lite : .full)
+                ? .linear : .full
             if let compiled = runtime.compiledTraceKind, compiled != kind {
                 fail("trace kernel \(kind) requested but setup compiled only \(compiled)")
             }
             if directLinearEnabled { return runtime.traceLinearPipeline }
-            if collisionLite32Enabled { return runtime.traceLitePipeline }
             return runtime.tracePipeline
         }()
         // Threadgroup shape for the register-heavy geodesic trace. A square 8×8
@@ -191,7 +176,7 @@ enum RenderExecutionPlanning {
         let tg = MTLSize(width: tgWidth, height: tgHeight, depth: 1)
 
         let activeComposeLinearTilePipeline =
-            collisionLite32Enabled ? runtime.composeLinearTileLitePipeline : runtime.composeLinearTilePipeline
+            runtime.composeLinearTilePipeline
         let tgLinearTile1D = MTLSize(
             width: max(1, min(256, activeComposeLinearTilePipeline.maxTotalThreadsPerThreadgroup)),
             height: 1,
@@ -215,8 +200,6 @@ enum RenderExecutionPlanning {
             flags: flags,
             intermediatePlan: intermediatePlan,
             directLinearEnabled: directLinearEnabled,
-            inMemoryCollisionLiteEnabled: inMemoryCollisionLiteEnabled,
-            collisionLite32Enabled: collisionLite32Enabled,
             tracePathSummary: tracePathSummary,
             effectiveTile: effectiveTile,
             traceTilesX: traceTilesX,
@@ -239,19 +222,17 @@ enum RenderExecutionPlanning {
         frameResources: RenderFrameResources,
         flags: RenderExecutionFlags,
         directLinearEnabled: Bool,
-        collisionLite32Enabled: Bool,
-        inMemoryCollisionLiteEnabled: Bool,
         tracePathSummary: String
     ) -> RenderIntermediatePlan {
         let kind: RenderIntermediateKind
         if directLinearEnabled {
             kind = .hdr32DirectFullFrame
         } else if flags.effectiveUseInMemoryCollisions {
-            kind = inMemoryCollisionLiteEnabled ? .collisionLite32FullFrame : .collision64FullFrame
+            kind = .collision64FullFrame
         } else if flags.effectiveUseLinear32Intermediate {
-            kind = collisionLite32Enabled ? .collisionLite32TileToHDRFile : .collision64TileToHDRFile
+            kind = .collision64TileToHDRFile
         } else {
-            kind = collisionLite32Enabled ? .collisionLite32TileToCollisionFile : .collision64TileToCollisionFile
+            kind = .collision64TileToCollisionFile
         }
 
         let fullFrameCollisionBytes = directLinearEnabled ? 0 : frameResources.collisionStorageSize
@@ -261,11 +242,11 @@ enum RenderExecutionPlanning {
             switch kind {
             case .hdr32DirectFullFrame:
                 return policy.linearOutSize
-            case .collisionLite32FullFrame, .collision64FullFrame:
+            case .collision64FullFrame:
                 return frameResources.collisionStorageSize
-            case .collisionLite32TileToHDRFile, .collision64TileToHDRFile:
+            case .collision64TileToHDRFile:
                 return 0
-            case .collisionLite32TileToCollisionFile, .collision64TileToCollisionFile:
+            case .collision64TileToCollisionFile:
                 return 0
             }
         }()

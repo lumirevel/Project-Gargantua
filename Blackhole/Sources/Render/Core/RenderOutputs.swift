@@ -54,7 +54,6 @@ struct RenderMeta: Codable {
     var metalFunctionConstantCovariantGRMHDRT: UInt32
     var metalFunctionConstantKerrChart: UInt32
     var metalCollisionTraceKernelName: String
-    var metalLiteTraceKernelName: String
     var metalLinearTraceKernelName: String
     var metalTraceExecutionKernelName: String
     var geodesicIntegrator: String
@@ -1421,7 +1420,6 @@ enum RenderOutputs {
             metalFunctionConstantCovariantGRMHDRT: runtime.metalFunctionConstantCovariantGRMHDRT,
             metalFunctionConstantKerrChart: runtime.metalFunctionConstantKerrChart,
             metalCollisionTraceKernelName: runtime.collisionTraceKernelName,
-            metalLiteTraceKernelName: runtime.liteTraceKernelName,
             metalLinearTraceKernelName: runtime.linearTraceKernelName,
             metalTraceExecutionKernelName: metalTraceExecutionKernelName,
             geodesicIntegrator: config.geodesicIntegratorName,

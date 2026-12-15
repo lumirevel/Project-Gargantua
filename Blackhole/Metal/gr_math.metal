@@ -422,16 +422,6 @@ constant uint RayTerminalStatusInvalidState   = 4u;
 constant uint RayTerminalStatusStepLimit      = 5u;
 constant uint RayTerminalStatusAdaptiveRejectLimit = 6u;
 
-// Lite collision payload for linear32 path (2xfloat4 = 32 bytes).
-// Keeps only fields required by non-debug/non-visible compose in legacy disk modes.
-struct CollisionLite32 {
-    float4 vDiskXYZ_T;      // {v_disk.x, v_disk.y, v_disk.z, T}
-    // w = 1 for disk hit, otherwise -RayTerminalStatus*. This preserves
-    // terminal classification through the compact payload without changing
-    // its 32-byte stride.
-    float4 noise_dirOct_hit; // {noise, dirOct.x, dirOct.y, hit/status}
-};
-
 static inline float3 conv(float r, float theta, float phi) {
     return float3(r * sin(theta) * cos(phi),
                   r * sin(theta) * sin(phi),

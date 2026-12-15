@@ -594,12 +594,6 @@ enum RayTerminalStatus: UInt32 {
     case adaptiveRejectLimit = 6
 }
 
-// 2xfloat4 (32-byte) lite collision payload for linear32 path.
-struct CollisionLite32 {
-    var vDiskXYZ_T: SIMD4<Float>
-    var noise_dirOct_hit: SIMD4<Float>
-}
-
 struct ExposureSample {
     var T: Float
     var vDisk: SIMD3<Float>
@@ -709,7 +703,6 @@ struct ComposeSolveResult {
 func printPackedParamsLayout() {
     print("PackedParams.layout size=\(MemoryLayout<PackedParams>.size) stride=\(MemoryLayout<PackedParams>.stride) align=\(MemoryLayout<PackedParams>.alignment)")
     print("CollisionInfo.layout size=\(MemoryLayout<CollisionInfo>.size) stride=\(MemoryLayout<CollisionInfo>.stride) align=\(MemoryLayout<CollisionInfo>.alignment)")
-    print("CollisionLite32.layout size=\(MemoryLayout<CollisionLite32>.size) stride=\(MemoryLayout<CollisionLite32>.stride) align=\(MemoryLayout<CollisionLite32>.alignment)")
     print("ComposeParams.layout size=\(MemoryLayout<ComposeParams>.size) stride=\(MemoryLayout<ComposeParams>.stride) align=\(MemoryLayout<ComposeParams>.alignment)")
     print("ComposeSolveParams.layout size=\(MemoryLayout<ComposeSolveParams>.size) stride=\(MemoryLayout<ComposeSolveParams>.stride) align=\(MemoryLayout<ComposeSolveParams>.alignment)")
     print("ComposeSolveResult.layout size=\(MemoryLayout<ComposeSolveResult>.size) stride=\(MemoryLayout<ComposeSolveResult>.stride) align=\(MemoryLayout<ComposeSolveResult>.alignment)")
@@ -806,9 +799,6 @@ func validatePackedParamsABIOrThrow() throws {
     }
     guard MemoryLayout<CollisionInfo>.stride == 64 else {
         throw NSError(domain: "Blackhole", code: 105, userInfo: [NSLocalizedDescriptionKey: "CollisionInfo stride changed: \(MemoryLayout<CollisionInfo>.stride)"])
-    }
-    guard MemoryLayout<CollisionLite32>.stride == 32 else {
-        throw NSError(domain: "Blackhole", code: 106, userInfo: [NSLocalizedDescriptionKey: "CollisionLite32 stride changed: \(MemoryLayout<CollisionLite32>.stride)"])
     }
     guard MemoryLayout<ComposeParams>.size == expectedComposeSize else {
         throw NSError(domain: "Blackhole", code: 107, userInfo: [NSLocalizedDescriptionKey: "ComposeParams size changed: \(MemoryLayout<ComposeParams>.size) != \(expectedComposeSize)"])

@@ -122,12 +122,8 @@ extension Resources {
             memset(directLinearHitCountBuf.contents(), 0, directLinearHitCountBuf.length)
         }
 
-        let collisionLite32Enabled = policy.collisionLite32Enabled(
-            directLinearEnabled: directLinearEnabled,
-            useLinear32Intermediate: useLinear32Intermediate
-        )
-        let traceStride = policy.traceStride(collisionLite32Enabled: collisionLite32Enabled)
-        let collisionStorageSize = policy.collisionStorageSize(collisionLite32Enabled: collisionLite32Enabled)
+        let traceStride = policy.stride
+        let collisionStorageSize = policy.collisionStorageSize
 
         let collisionBuffer: MTLBuffer? = (useInMemoryCollisions && !directLinearEnabled)
             ? device.makeBuffer(length: collisionStorageSize, options: .storageModeShared)

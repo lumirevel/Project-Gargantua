@@ -28,7 +28,6 @@ struct RenderTracePhaseInput {
     let useLinear32Intermediate: Bool
     let useInMemoryCollisions: Bool
     let directLinearEnabled: Bool
-    let collisionLite32Enabled: Bool
     let discardCollisionOutput: Bool
     let traceStride: Int
     let linearStride: Int
@@ -226,7 +225,6 @@ enum RenderTracePhase {
                 // need their own explicitly reviewed diagnostic contract.
                 guard raysPerPixel == 1,
                       input.useInMemoryCollisions,
-                      !input.collisionLite32Enabled,
                       !input.directLinearEnabled,
                       let collisionBase = input.collisionBase else { return "" }
                 let records = collisionBase.bindMemory(
@@ -322,9 +320,7 @@ enum RenderTracePhase {
             if input.directLinearEnabled {
                 return "direct-linear-one-primary-ray-per-pixel-v1"
             }
-            return input.collisionLite32Enabled
-                ? "collision-lite32-host-unpack-one-primary-ray-per-pixel-v1"
-                : "collision64-host-scan-one-primary-ray-per-pixel-v1"
+            return "collision64-host-scan-one-primary-ray-per-pixel-v1"
         }()
         return runtime.makeResult(
             overridingHitCount: finalHitCount,

@@ -23,40 +23,6 @@ using namespace metal;
 // Exact compose-side decoder for the compact collision ABI. The matching
 // encoder remains trace-only in volume_rt.metal; duplicating these static
 // helpers avoids importing geodesic and volume transport into this unit.
-static inline float3 oct_decode_unit(float2 e) {
-    float3 v = float3(e.x, e.y, 1.0 - abs(e.x) - abs(e.y));
-    if (v.z < 0.0) {
-        float2 s = float2((v.x >= 0.0) ? 1.0 : -1.0,
-                          (v.y >= 0.0) ? 1.0 : -1.0);
-        v.xy = (1.0 - abs(float2(v.y, v.x))) * s;
-    }
-    float len2 = dot(v, v);
-    return (len2 > 1e-20) ? normalize(v) : float3(0.0, 0.0, 1.0);
-}
-
-static inline CollisionInfo unpack_collision_lite32(const CollisionLite32 recLite) {
-    CollisionInfo rec;
-    rec.hit = (recLite.noise_dirOct_hit.w > 0.5) ? 1u : 0u;
-    rec.ct = 0.0;
-    rec.T = max(recLite.vDiskXYZ_T.w, 0.0);
-    rec.terminalStatus = (rec.hit != 0u)
-        ? RayTerminalStatusDiskHit
-        : uint(clamp(round(-recLite.noise_dirOct_hit.w),
-                     float(RayTerminalStatusUnset),
-                     float(RayTerminalStatusAdaptiveRejectLimit)));
-    rec.v_disk = float4(recLite.vDiskXYZ_T.xyz, 0.0);
-    float hitEncoding = recLite.noise_dirOct_hit.w;
-    float directW = (hitEncoding >= 9.5)
-        ? -(1.0 + clamp(hitEncoding - 10.0, 0.0, 1.0))
-        : 0.0;
-    rec.direct_world = float4(oct_decode_unit(recLite.noise_dirOct_hit.yz), directW);
-    rec.noise = recLite.noise_dirOct_hit.x;
-    rec.emit_r_norm = 0.0;
-    rec.emit_phi = 0.0;
-    rec.emit_z_norm = 0.0;
-    return rec;
-}
-
 // MRI atlas playback changes only the intrinsic surface source while the
 // spacetime, observer, thin-surface geometry, and disk kinematics stay fixed.
 // Refresh the source lanes of an already traced CollisionInfo64 buffer from

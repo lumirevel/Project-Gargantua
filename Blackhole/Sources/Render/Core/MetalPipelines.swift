@@ -3,17 +3,13 @@ import Metal
 
 struct RenderPipelines {
     let tracePipeline: MTLComputePipelineState
-    let traceLitePipeline: MTLComputePipelineState
     let traceLinearPipeline: MTLComputePipelineState
     let composePipeline: MTLComputePipelineState
     let composeLinearPipeline: MTLComputePipelineState
-    let composeLinearLitePipeline: MTLComputePipelineState
     let composeLinearTilePipeline: MTLComputePipelineState
-    let composeLinearTileLitePipeline: MTLComputePipelineState
     let composeBHLinearPipeline: MTLComputePipelineState
     let composeBHLinearTilePipeline: MTLComputePipelineState
     let cloudHistPipeline: MTLComputePipelineState
-    let cloudHistLitePipeline: MTLComputePipelineState
     let cloudHistLinearPipeline: MTLComputePipelineState
     let lumHistPipeline: MTLComputePipelineState
     let lumHistLinearPipeline: MTLComputePipelineState
@@ -24,17 +20,16 @@ struct RenderPipelines {
     let composePyrDownPipeline: MTLComputePipelineState
     let composePyrUpAddPipeline: MTLComputePipelineState
     let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
-    /// nil: all three trace kernels were compiled. Otherwise only this one
-    /// was, and the other two trace fields alias it and must not be dispatched.
+    /// nil: both trace kernels were compiled. Otherwise only this one was,
+    /// and the other trace field aliases it and must not be dispatched.
     let compiledTraceKind: TraceKernelKind?
 }
 
-/// The three geodesic trace kernels a render can dispatch (see
+/// The two geodesic trace kernels a render can dispatch (see
 /// RenderExecutionPlan.activeTracePipeline). Each is a full trace
 /// specialization costing ~30-60 s of cold backend compile.
 enum TraceKernelKind: Equatable {
     case full     // collision payload (traceKernelName)
-    case lite     // collision lite32 payload
     case linear   // direct-linear HDR
 }
 
@@ -155,17 +150,6 @@ enum MetalPipelines {
             + "w\(grmhdWeightMode)e\(visibleEmissionMode)c\(covariantGRMHDRT)"
             + (traceRoute != 0 ? "r\(traceRoute)" : "")
             + (kerrChart != 0 ? "k\(kerrChart)" : "")
-        let ksPrimaryCandidate =
-            traceKernelName.hasPrefix("renderBHKSCartesianPrimaryCandidate")
-        let traceLiteName: String
-        if ksPrimaryCandidate {
-            traceLiteName = traceKernelName.hasSuffix("Global")
-                ? "renderBHKSCartesianPrimaryCandidateLiteGlobal"
-                : "renderBHKSCartesianPrimaryCandidateLite"
-        } else {
-            traceLiteName = traceKernelName.hasSuffix("Global")
-                ? "renderBHClassicLiteGlobal" : "renderBHClassicLite"
-        }
 
         // Kernels to compile for this configuration. Disabled compose variants fall
         // back to an already-compiled pipeline below, so they are not listed here.
@@ -187,17 +171,16 @@ enum MetalPipelines {
                 ? "composeBHLinearTileMRIPreviewEye" : "composeBHLinearTile")
 
         // Only one trace kernel is dispatched per render; when the caller knows
-        // which (onlyTrace), compile just that one instead of all three.
+        // which (onlyTrace), compile just that one instead of both.
         func traceName(_ kind: TraceKernelKind) -> String {
             switch kind {
             case .full: return traceKernelName
-            case .lite: return traceLiteName
             case .linear: return traceLinearKernelName
             }
         }
         var names: Set<String> = [
-            "composeLinearRGB", "composeLinearRGBLite",
-            composeLinearTileKernelName, "composeLinearRGBTileLite",
+            "composeLinearRGB",
+            composeLinearTileKernelName,
             linearFullFinalComposeName,
             "composeCloudHistLinear", "composeLumHistLinear", "composeLumHistLinearTileCloud",
             "composeSolveCloudStats", "composeSolveExposure",
@@ -207,14 +190,12 @@ enum MetalPipelines {
             names.insert(traceName(only))
         } else {
             names.insert(traceKernelName)
-            names.insert(traceLiteName)
             names.insert(traceLinearKernelName)
         }
         if compileBHLinearTileCompose { names.insert(linearTileFinalComposeName) }
         if compileCollisionFinalCompose { names.insert(collisionFinalComposeName) }
         if compileCollisionCompose {
             names.insert("composeCloudHist")
-            names.insert("composeCloudHistLite")
             names.insert("composeLumHist")
         }
         if compileMRIAtlasSourceRefresh {
@@ -302,12 +283,9 @@ enum MetalPipelines {
             pipeline(traceName(onlyTrace ?? kind))
         }
         let tracePipeline = compiledTrace(.full)
-        let traceLitePipeline = compiledTrace(.lite)
         let traceLinearPipeline = compiledTrace(.linear)
         let composeLinearPipeline = pipeline("composeLinearRGB")
-        let composeLinearLitePipeline = pipeline("composeLinearRGBLite")
         let composeLinearTilePipeline = pipeline(composeLinearTileKernelName)
-        let composeLinearTileLitePipeline = pipeline("composeLinearRGBTileLite")
         let composeBHLinearPipeline = pipeline(linearFullFinalComposeName)
         let composeBHLinearTilePipeline = compileBHLinearTileCompose
             ? pipeline(linearTileFinalComposeName) : composeBHLinearPipeline
@@ -320,22 +298,17 @@ enum MetalPipelines {
         let composePipeline = compileCollisionFinalCompose
             ? pipeline(collisionFinalComposeName) : composeBHLinearPipeline
         let cloudHistPipeline = compileCollisionCompose ? pipeline("composeCloudHist") : cloudHistLinearPipeline
-        let cloudHistLitePipeline = compileCollisionCompose ? pipeline("composeCloudHistLite") : cloudHistLinearPipeline
         let lumHistPipeline = compileCollisionCompose ? pipeline("composeLumHist") : lumHistLinearPipeline
 
         return RenderPipelines(
             tracePipeline: tracePipeline,
-            traceLitePipeline: traceLitePipeline,
             traceLinearPipeline: traceLinearPipeline,
             composePipeline: composePipeline,
             composeLinearPipeline: composeLinearPipeline,
-            composeLinearLitePipeline: composeLinearLitePipeline,
             composeLinearTilePipeline: composeLinearTilePipeline,
-            composeLinearTileLitePipeline: composeLinearTileLitePipeline,
             composeBHLinearPipeline: composeBHLinearPipeline,
             composeBHLinearTilePipeline: composeBHLinearTilePipeline,
             cloudHistPipeline: cloudHistPipeline,
-            cloudHistLitePipeline: cloudHistLitePipeline,
             cloudHistLinearPipeline: cloudHistLinearPipeline,
             lumHistPipeline: lumHistPipeline,
             lumHistLinearPipeline: lumHistLinearPipeline,

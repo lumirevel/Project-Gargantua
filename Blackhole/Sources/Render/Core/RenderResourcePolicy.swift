@@ -9,10 +9,8 @@ enum ComposeStrategyPreference {
 struct RenderResourcePolicy {
     let count: Int
     let stride: Int
-    let liteStride: Int
     let linearStride: Int
     let useInMemoryCollisions: Bool
-    let collisionLite32Safe: Bool
     let directLinearTraceSafe: Bool
     let directLinearUnsafeReason: String
     let workingSetCap: Int
@@ -31,22 +29,8 @@ struct RenderResourcePolicy {
     init(config: ResolvedRenderConfig, params: PackedParams, device: MTLDevice) {
         count = config.width * config.height
         stride = MemoryLayout<CollisionInfo>.stride
-        liteStride = MemoryLayout<CollisionLite32>.stride
         linearStride = MemoryLayout<SIMD4<Float>>.stride
         useInMemoryCollisions = config.composeGPU && config.gpuFullCompose
-        collisionLite32Safe =
-            !config.scientificAdmission.requested &&
-            !config.rayBundleActive &&
-            config.diskPhysicsModeID == 0 &&
-            !config.visibleModeEnabled &&
-            config.composeAnalysisMode == 0 &&
-            config.diskGrmhdDebugID == 0 &&
-            // Profile 8 reads emit_phi/ct, which the 32-byte record drops.
-            config.realismProfileID != 8 &&
-            // A disk-time sweep re-evaluates the profile-7 source on the cached
-            // 64-byte records (refreshMRIAtlasSurfaceSource); keep them full
-            // even when the frame is large enough to prefer the lite record.
-            config.diskTimeSweepTimes.isEmpty
         let directLinearModelSafe =
             (config.diskPhysicsModeID == 0 && (config.diskModelResolved == "flow" || config.diskModelResolved == "atlas")) ||
             (config.diskPhysicsModeID == 3 &&
@@ -133,43 +117,19 @@ struct RenderResourcePolicy {
         (workingSetCap <= 0 || projectedDirectLinearBytes <= Int(Double(workingSetCap) * 0.92))
     }
 
-    /// The 32-byte lite record is retired (docs/realism/route_consolidation_v1.md):
-    /// every route keeps the 64-byte CollisionInfo record. These stay as
-    /// constant-false functions until the lite code is deleted.
-    func inMemoryCollisionLiteEnabled(directLinearEnabled: Bool) -> Bool {
-        false
-    }
-
-    func collisionLite32Enabled(directLinearEnabled: Bool, useLinear32Intermediate: Bool) -> Bool {
-        false
-    }
-
-    func traceStride(collisionLite32Enabled: Bool) -> Int {
-        collisionLite32Enabled ? liteStride : stride
-    }
-
-    func collisionStorageSize(collisionLite32Enabled: Bool) -> Int {
-        count * traceStride(collisionLite32Enabled: collisionLite32Enabled)
+    /// One collision record format: the 64-byte CollisionInfo
+    /// (docs/realism/route_consolidation_v1.md retired the 32-byte lite record).
+    var collisionStorageSize: Int {
+        count * MemoryLayout<CollisionInfo>.stride
     }
 
     func tracePathSummary(
         directLinearEnabled: Bool,
-        collisionLite32Enabled: Bool,
-        inMemoryCollisionLiteEnabled: Bool,
         effectiveUseInMemoryCollisions: Bool,
         useLinear32Intermediate: Bool
     ) -> String {
         if directLinearEnabled {
             return "hdr32 direct full-frame (collision buffer elided)"
-        }
-        if collisionLite32Enabled {
-            if inMemoryCollisionLiteEnabled {
-                return "lite32 full-frame collision + gpu linear compose"
-            }
-            if useLinear32Intermediate {
-                return "lite32 tile trace + hdr32 file intermediate"
-            }
-            return "lite32 tiled trace"
         }
         if effectiveUseInMemoryCollisions {
             return "collision64 full-frame"

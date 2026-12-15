@@ -291,8 +291,9 @@ def source_contract_errors(sources: dict[str, str]) -> list[str]:
     ):
         require("metadata output staging", token, "execution")
     for token in (
-        "!config.scientificAdmission.requested &&",
-        "func collisionLite32Enabled(",
+        # One collision record format since the lite record was retired.
+        "var collisionStorageSize: Int {",
+        "count * MemoryLayout<CollisionInfo>.stride",
     ):
         require(
             "paper-grade collision64 width",
@@ -504,10 +505,11 @@ def mutation_rejections(sources: dict[str, str]) -> dict[str, bool]:
             "/* terminal state transition removed */",
             False,
         ),
+        # One 64-byte record format: shrinking collision storage must be caught.
         "paper_grade_collision64_guard_removed": (
             "resourcePolicy",
-            "!config.scientificAdmission.requested &&",
-            "true &&",
+            "count * MemoryLayout<CollisionInfo>.stride",
+            "count * 32",
             False,
         ),
         "hdr_collision_handle_removed": (

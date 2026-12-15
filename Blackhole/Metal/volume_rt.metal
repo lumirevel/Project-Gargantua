@@ -78,7 +78,6 @@
 
 #include "Trace/Dispatch/observer_diagnostic.metalh"
 
-#include "Trace/Dispatch/collision_lite.metalh"
 
 #include "Trace/Geodesics/procedural_surface_source.metalh"
 

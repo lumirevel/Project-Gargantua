@@ -65,8 +65,6 @@ FAILURE_TERMINALS = {0, 1, 4, 5, 6}
 CANDIDATE_KERNELS = {
     "metalCollisionTraceKernelName":
         "renderBHKSCartesianPrimaryCandidateGlobal",
-    "metalLiteTraceKernelName":
-        "renderBHKSCartesianPrimaryCandidateLiteGlobal",
     "metalLinearTraceKernelName":
         "renderBHKSCartesianPrimaryCandidateLinearGlobal",
     "metalTraceExecutionKernelName":
@@ -1156,10 +1154,7 @@ def run_candidate_case(
         checks["selected_candidate_kernels_recorded_in_log"] = all(
             expected in result.output
             for expected in CANDIDATE_KERNELS.values()
-            if expected != CANDIDATE_KERNELS["metalLiteTraceKernelName"]
         )
-        # The full collision route need not instantiate the lite pipeline on
-        # every host implementation; metadata remains authoritative for it.
         case.update({
             "imageBytes": image.stat().st_size,
             "imageSHA256": sha256_file(image),
@@ -1176,7 +1171,6 @@ def run_candidate_case(
                     "rendererSourceFileCount",
                     "rendererSourceAggregateSHA256",
                     "metalCollisionTraceKernelName",
-                    "metalLiteTraceKernelName",
                     "metalLinearTraceKernelName",
                     "metalTraceExecutionKernelName",
                     "geodesicIntegrator",

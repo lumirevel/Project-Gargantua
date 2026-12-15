@@ -22,7 +22,6 @@ struct RenderRuntime {
     let metalFunctionConstantKerrChart: UInt32
     let mriPreviewEyeCompose: Bool
     let collisionTraceKernelName: String
-    let liteTraceKernelName: String
     let linearTraceKernelName: String
     let rayBundleActive: Bool
     let diskVolumeFormat: UInt32
@@ -36,17 +35,13 @@ struct RenderRuntime {
     let diskVol0Tex: MTLTexture
     let diskVol1Tex: MTLTexture
     let tracePipeline: MTLComputePipelineState
-    let traceLitePipeline: MTLComputePipelineState
     let traceLinearPipeline: MTLComputePipelineState
     let composePipeline: MTLComputePipelineState
     let composeLinearPipeline: MTLComputePipelineState
-    let composeLinearLitePipeline: MTLComputePipelineState
     let composeLinearTilePipeline: MTLComputePipelineState
-    let composeLinearTileLitePipeline: MTLComputePipelineState
     let composeBHLinearPipeline: MTLComputePipelineState
     let composeBHLinearTilePipeline: MTLComputePipelineState
     let cloudHistPipeline: MTLComputePipelineState
-    let cloudHistLitePipeline: MTLComputePipelineState
     let cloudHistLinearPipeline: MTLComputePipelineState
     let lumHistPipeline: MTLComputePipelineState
     let lumHistLinearPipeline: MTLComputePipelineState
@@ -409,10 +404,6 @@ enum RenderSetup {
         _ flags: RenderExecutionFlags,
         _ policy: RenderResourcePolicy
     ) -> Bool {
-        let collisionLite32Enabled = policy.collisionLite32Enabled(
-            directLinearEnabled: flags.effectiveUseDirectLinear,
-            useLinear32Intermediate: flags.effectiveUseLinear32Intermediate
-        )
         return config.realismProfileID == 7 &&
         config.diskPhysicsModeID == 0 &&
         !config.visibleModeEnabled &&
@@ -433,8 +424,7 @@ enum RenderSetup {
         !config.observerWorldlineEnabled &&
         flags.effectiveUseInMemoryCollisions &&
         !flags.effectiveUseDirectLinear &&
-        !flags.effectiveUseLinear32Intermediate &&
-        !collisionLite32Enabled
+        !flags.effectiveUseLinear32Intermediate
     }
 
     static func validateWarmRuntimeSpecialization(
@@ -723,11 +713,7 @@ enum RenderSetup {
         // Same rule as RenderExecutionPlan.activeTracePipeline (which checks
         // the result), so only the trace kernel this render dispatches compiles.
         let activeTraceKind: TraceKernelKind = {
-            if setupFlags.effectiveUseDirectLinear { return .linear }
-            return resourcePolicy.collisionLite32Enabled(
-                directLinearEnabled: false,
-                useLinear32Intermediate: setupFlags.effectiveUseLinear32Intermediate
-            ) ? .lite : .full
+            setupFlags.effectiveUseDirectLinear ? .linear : .full
         }()
         let fullFrameComposeFits =
             resourcePolicy.workingSetCap <= 0 ||
@@ -826,15 +812,6 @@ enum RenderSetup {
         // same flag or a tiled render stores past its tile buffer.
         let traceKernelName = setupFlags.effectiveUseInMemoryCollisions
             ? "\(traceKernelBase)Global" : traceKernelBase
-        let liteTraceKernelName: String
-        if config.ksPrimaryCandidateEnabled {
-            liteTraceKernelName = traceKernelName.hasSuffix("Global")
-                ? "renderBHKSCartesianPrimaryCandidateLiteGlobal"
-                : "renderBHKSCartesianPrimaryCandidateLite"
-        } else {
-            liteTraceKernelName = traceKernelName.hasSuffix("Global")
-                ? "renderBHClassicLiteGlobal" : "renderBHClassicLite"
-        }
         let linearTraceKernelName = observerWorldlineTraceKernelName(config)
         // Legacy Kerr chi=0 is intentionally evolved in the regular
         // Schwarzschild chart. The opt-in Cartesian-KS candidate is the one
@@ -895,7 +872,6 @@ enum RenderSetup {
             metalFunctionConstantKerrChart: kerrChartFC,
             mriPreviewEyeCompose: mriPreviewEyeCompose,
             collisionTraceKernelName: traceKernelName,
-            liteTraceKernelName: liteTraceKernelName,
             linearTraceKernelName: linearTraceKernelName,
             rayBundleActive: config.rayBundleActive,
             diskVolumeFormat: config.diskVolumeFormatArg,
@@ -912,17 +888,13 @@ enum RenderSetup {
             diskVol0Tex: diskVol0Tex,
             diskVol1Tex: diskVol1Tex,
             tracePipeline: pipelines.tracePipeline,
-            traceLitePipeline: pipelines.traceLitePipeline,
             traceLinearPipeline: pipelines.traceLinearPipeline,
             composePipeline: pipelines.composePipeline,
             composeLinearPipeline: pipelines.composeLinearPipeline,
-            composeLinearLitePipeline: pipelines.composeLinearLitePipeline,
             composeLinearTilePipeline: pipelines.composeLinearTilePipeline,
-            composeLinearTileLitePipeline: pipelines.composeLinearTileLitePipeline,
             composeBHLinearPipeline: pipelines.composeBHLinearPipeline,
             composeBHLinearTilePipeline: pipelines.composeBHLinearTilePipeline,
             cloudHistPipeline: pipelines.cloudHistPipeline,
-            cloudHistLitePipeline: pipelines.cloudHistLitePipeline,
             cloudHistLinearPipeline: pipelines.cloudHistLinearPipeline,
             lumHistPipeline: pipelines.lumHistPipeline,
             lumHistLinearPipeline: pipelines.lumHistLinearPipeline,

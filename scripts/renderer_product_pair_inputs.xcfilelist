@@ -5,7 +5,6 @@ $(SRCROOT)/Blackhole/Metal/Compose/kernels.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/Dispatch/bundle_core.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/Dispatch/classic_core.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/Dispatch/collision_init.metalh
-$(SRCROOT)/Blackhole/Metal/Trace/Dispatch/collision_lite.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/Dispatch/forward_declarations.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/Dispatch/observer_diagnostic.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/Dispatch/render_kernels.metalh

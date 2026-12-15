@@ -103,8 +103,10 @@ def source_contract_errors(sources: dict[str, str]) -> list[str]:
             "linearInputHandle: linearOutHandle",
         ),
         "policy": (
-            "!config.scientificAdmission.requested &&",
-            "collisionLite32Safe =",
+            # One collision record format since the lite record was retired
+            # (docs/realism/route_consolidation_v1.md).
+            "var collisionStorageSize: Int {",
+            "count * MemoryLayout<CollisionInfo>.stride",
         ),
         "outputs": (
             'label: "collision64"',
@@ -148,10 +150,12 @@ def mutation_results(sources: dict[str, str]) -> dict[str, bool]:
             "config.scientificOutputTransaction != nil",
             "false",
         ),
+        # With one 64-byte record format, the width guard is the storage
+        # size itself: shrinking it must be caught.
         "collision64_width_guard_removed": (
             "policy",
-            "!config.scientificAdmission.requested &&",
-            "true &&",
+            "count * MemoryLayout<CollisionInfo>.stride",
+            "count * 32",
         ),
         "collision_inventory_removed": (
             "outputs",
@@ -218,11 +222,6 @@ struct CollisionInfo {
     var emit_z_norm: Float
 }
 
-struct CollisionLite32 {
-    var vDiskXYZ_T: SIMD4<Float>
-    var noise_dirOct_hit: SIMD4<Float>
-}
-
 struct RenderTraceTile {
     let originX: Int
     let originY: Int
@@ -245,7 +244,6 @@ struct RenderTracePhaseInput {
     let useLinear32Intermediate: Bool
     let useInMemoryCollisions: Bool
     let directLinearEnabled: Bool
-    let collisionLite32Enabled: Bool
     let discardCollisionOutput: Bool
     let traceStride: Int
     let linearStride: Int
@@ -297,10 +295,6 @@ do {
     try require(
         MemoryLayout<CollisionInfo>.stride == 64,
         "CollisionInfo fixture is not the production 64-byte ABI"
-    )
-    try require(
-        MemoryLayout<CollisionLite32>.stride == 32,
-        "CollisionLite32 fixture ABI mismatch"
     )
     guard let device = MTLCreateSystemDefaultDevice() else {
         throw HarnessError.failed("Metal device unavailable")
@@ -380,7 +374,6 @@ do {
         useLinear32Intermediate: true,
         useInMemoryCollisions: false,
         directLinearEnabled: false,
-        collisionLite32Enabled: false,
         discardCollisionOutput: false,
         traceStride: MemoryLayout<CollisionInfo>.stride,
         linearStride: MemoryLayout<SIMD4<Float>>.stride,

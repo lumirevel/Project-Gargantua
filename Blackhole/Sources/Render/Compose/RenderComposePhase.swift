@@ -34,7 +34,6 @@ struct RenderComposePhaseInput {
     let policy: RenderResourcePolicy
     let frameResources: RenderFrameResources
     let directLinearEnabled: Bool
-    let collisionLite32Enabled: Bool
     let traceResult: RenderTracePhaseResult
     let effectiveTile: Int
     let totalPixels: Int
