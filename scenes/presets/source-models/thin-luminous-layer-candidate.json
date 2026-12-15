@@ -1,0 +1,36 @@
+{
+  "notes": "Route defaults of run_pipeline.sh --science-regime thin-luminous-layer-candidate.",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch thin-luminous-layer-candidate",
+  "order": [
+    "visible-mode",
+    "visible-policy",
+    "visible-emission-model",
+    "teff-model",
+    "thermal-transfer-mode",
+    "thin-photosphere",
+    "thin-h-over-r-base",
+    "thin-h-over-r-inner",
+    "thin-h-over-r-outer",
+    "thin-weight-power-emission",
+    "thin-weight-power-absorption",
+    "corona-layer",
+    "disk-cool-absorption",
+    "visible-kappa"
+  ],
+  "physics": {
+    "visible-mode": "on",
+    "visible-policy": "physical",
+    "visible-emission-model": "blackbody",
+    "teff-model": "grmhd-hybrid",
+    "thermal-transfer-mode": "volume",
+    "thin-photosphere": "on",
+    "thin-h-over-r-base": "0.018",
+    "thin-h-over-r-inner": "0.012",
+    "thin-h-over-r-outer": "0.028",
+    "thin-weight-power-emission": "2.0",
+    "thin-weight-power-absorption": "3.0",
+    "corona-layer": "off",
+    "disk-cool-absorption": "off",
+    "visible-kappa": "0.02"
+  }
+}

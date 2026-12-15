@@ -1,0 +1,26 @@
+{
+  "notes": "The thin reference always uses the physical Page--Thorne/NT effective temperature derived from --bh-mass, --disk-mdot-edd and --disk-radiative-efficiency (thin_teff in disk_models.metal).  The former non-paper-grade branch normalised the NT shape to a hand-set T0=11500 K with fcol=1.35, which made the disk colour a free look parameter instead of a physical output.  Parametric T0/r0/p are inert for NT and are therefore not appended.",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch thin-disk-visible-reference",
+  "order": [
+    "realism-profile",
+    "disk-model",
+    "disk-turbulence",
+    "disk-precision-texture",
+    "disk-cloud-coverage",
+    "disk-cloud-optical-depth",
+    "teff-model",
+    "fcol",
+    "background"
+  ],
+  "physics": {
+    "realism-profile": "physical",
+    "disk-model": "flow",
+    "disk-turbulence": "0.0",
+    "disk-precision-texture": "0.0",
+    "disk-cloud-coverage": "0.0",
+    "disk-cloud-optical-depth": "0.0",
+    "teff-model": "nt",
+    "fcol": "1.0",
+    "background": "off"
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "notes": "Route defaults of run_pipeline.sh --science-regime canonical-visible-disk-v1.",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch canonical-visible-disk-v1",
+  "order": [
+    "realism-profile",
+    "disk-model",
+    "disk-turbulence",
+    "disk-precision-texture",
+    "disk-cloud-coverage",
+    "disk-cloud-optical-depth",
+    "teff-model",
+    "teff-T0",
+    "teff-r0",
+    "teff-p",
+    "fcol",
+    "background"
+  ],
+  "physics": {
+    "realism-profile": "canonical-visible-disk-v1",
+    "disk-model": "flow",
+    "disk-turbulence": "2.0",
+    "disk-precision-texture": "0.0",
+    "disk-cloud-coverage": "0.0",
+    "disk-cloud-optical-depth": "0.0",
+    "teff-model": "grmhd-hybrid",
+    "teff-T0": "18000",
+    "teff-r0": "4.8",
+    "teff-p": "0.72",
+    "fcol": "1.25",
+    "background": "off"
+  }
+}

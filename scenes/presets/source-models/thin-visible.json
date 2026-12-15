@@ -1,0 +1,12 @@
+{
+  "notes": "Route defaults of run_pipeline.sh --science-regime thin-visible.",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch thin-visible",
+  "order": [
+    "realism-profile",
+    "disk-model"
+  ],
+  "physics": {
+    "realism-profile": "physical",
+    "disk-model": "flow"
+  }
+}

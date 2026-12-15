@@ -1,0 +1,14 @@
+{
+  "notes": "Route defaults of run_pipeline.sh --science-regime dngr-flow.",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch dngr-flow",
+  "order": [
+    "realism-profile",
+    "disk-model",
+    "disk-turbulence"
+  ],
+  "physics": {
+    "realism-profile": "physical-flow",
+    "disk-model": "flow",
+    "disk-turbulence": "0.30"
+  }
+}

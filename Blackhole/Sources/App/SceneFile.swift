@@ -33,7 +33,9 @@ import Foundation
 /// physics/interpreter split of the flag table comes in a later step.
 enum SceneFile {
     static let sections = ["physics", "observer", "interpreter", "output", "data"]
-    static let metaKeys: Set<String> = ["scene", "contract", "extends", "notes"]
+    // "order" and "source" belong to the source-model presets that
+    // run_pipeline.sh also reads (scenes/presets/source-models/).
+    static let metaKeys: Set<String> = ["scene", "contract", "extends", "notes", "order", "source"]
 
     struct Entry {
         let key: String

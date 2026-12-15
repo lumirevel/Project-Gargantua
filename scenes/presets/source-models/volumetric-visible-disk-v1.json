@@ -1,0 +1,40 @@
+{
+  "notes": "Analytic LTE-gray participating-medium surrogate. Density, temperature, cloud structure, and variability are prescribed; this is not evolved MRI, hydrostatic vertical structure, exact transfer, or slow-light source evolution. The in-model photosphere may emerge near tau~1 under the selected finite-step optical-depth prescription.",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch volumetric-visible-disk-v1",
+  "order": [
+    "disk-spectral-volume",
+    "disk-turbulence",
+    "disk-precision-texture",
+    "disk-precision-clouds",
+    "disk-cloud-coverage",
+    "disk-cloud-porosity",
+    "disk-cloud-shadow-strength",
+    "disk-returning-rad",
+    "disk-scattering-albedo",
+    "cloud-tau",
+    "disk-volume-tau-scale",
+    "diskH",
+    "mdot-edd",
+    "eta",
+    "fcol",
+    "background"
+  ],
+  "physics": {
+    "disk-spectral-volume": "on",
+    "disk-turbulence": "0.9",
+    "disk-precision-texture": "0.0",
+    "disk-precision-clouds": "0",
+    "disk-cloud-coverage": "0.45",
+    "disk-cloud-porosity": "0.0",
+    "disk-cloud-shadow-strength": "0.0",
+    "disk-returning-rad": "0.0",
+    "disk-scattering-albedo": "0.0",
+    "cloud-tau": "4.0",
+    "disk-volume-tau-scale": "30.0",
+    "diskH": "0.22",
+    "mdot-edd": "0.18",
+    "eta": "0.1",
+    "fcol": "1.7",
+    "background": "off"
+  }
+}

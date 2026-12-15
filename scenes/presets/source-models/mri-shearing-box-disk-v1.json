@@ -1,0 +1,40 @@
+{
+  "notes": "Data-backed, axisymmetric local MRI moments over the existing analytic thin-disk temperature/transfer backbone. A local box supplies no disk-wide phase: no tile, spiral, Fourier mode, or shear winding is mapped. The bridge never synthesizes a missing snapshot; --disk-hdf5 or an explicit schema-v3 atlas is required. MRI must be data-only: canonical-visible-disk-v1 adds its own procedural spectral heating field on top of the atlas. T_eff < 3e4 K on >= 99 % of hits at these defaults: colour correction ~1 (docs/realism/mri_profile7_color_factor_v1.md).",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch mri-shearing-box-disk-v1",
+  "order": [
+    "realism-profile",
+    "disk-model",
+    "disk-atlas-density-blend",
+    "disk-atlas-temp-scale",
+    "disk-atlas-vr-scale",
+    "disk-atlas-vphi-scale",
+    "disk-turbulence",
+    "disk-precision-texture",
+    "disk-cloud-coverage",
+    "disk-cloud-optical-depth",
+    "teff-model",
+    "teff-T0",
+    "teff-r0",
+    "teff-p",
+    "fcol",
+    "background"
+  ],
+  "physics": {
+    "realism-profile": "mri-shearing-box-data-v1",
+    "disk-model": "atlas",
+    "disk-atlas-density-blend": "1.0",
+    "disk-atlas-temp-scale": "1.0",
+    "disk-atlas-vr-scale": "0.0",
+    "disk-atlas-vphi-scale": "1.0",
+    "disk-turbulence": "0.0",
+    "disk-precision-texture": "0.0",
+    "disk-cloud-coverage": "0.0",
+    "disk-cloud-optical-depth": "0.0",
+    "teff-model": "grmhd-hybrid",
+    "teff-T0": "18000",
+    "teff-r0": "4.8",
+    "teff-p": "0.72",
+    "fcol": "1.0",
+    "background": "off"
+  }
+}

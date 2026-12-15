@@ -1,0 +1,38 @@
+{
+  "notes": "KS-VOL: the mri-eddy-thin-disk-v1 dissipation field carried by a gray LTE vertical layer (|z| <= 4H, Gaussian density, Eddington T(tau_z)) with porosity clumps, integrated by backward transfer on the Kerr-Schild tracer (docs/realism/kerr_ks_volume_clouds_v1.md). --disk-cloud-optical-depth = vertical tau0 of the smooth layer, --disk-cloud-porosity = clump-free area fraction p, --disk-cloud-aspect = clump aspect kappa_c (H units).",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch mri-eddy-volume-v1",
+  "order": [
+    "realism-profile",
+    "disk-volume-ks-v1",
+    "thin-limb-law",
+    "metric",
+    "kerr-chart",
+    "disk-model",
+    "disk-turbulence",
+    "disk-precision-texture",
+    "disk-cloud-coverage",
+    "disk-cloud-optical-depth",
+    "disk-cloud-porosity",
+    "disk-cloud-aspect",
+    "teff-model",
+    "fcol",
+    "background"
+  ],
+  "physics": {
+    "realism-profile": "mri-eddy-thin-disk-v1",
+    "disk-volume-ks-v1": "1",
+    "thin-limb-law": "grey-eddington-mono-v1",
+    "metric": "kerr",
+    "kerr-chart": "ks",
+    "disk-model": "flow",
+    "disk-turbulence": "0.8",
+    "disk-precision-texture": "0.0",
+    "disk-cloud-coverage": "0.0",
+    "disk-cloud-optical-depth": "10.0",
+    "disk-cloud-porosity": "0.25",
+    "disk-cloud-aspect": "1.5",
+    "teff-model": "nt",
+    "fcol": "1.0",
+    "background": "off"
+  }
+}

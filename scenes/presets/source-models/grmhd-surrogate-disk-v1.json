@@ -1,0 +1,40 @@
+{
+  "notes": "Synthetic GRMHD-like surrogate, not real GRMHD data: log-radius, Kepler-sheared stochastic heating and hotter skin/corona support are supplied by the canonical source model's disk-coordinate field.",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch grmhd-surrogate-disk-v1",
+  "order": [
+    "realism-profile",
+    "disk-model",
+    "disk-turbulence",
+    "disk-turbulence-inner",
+    "disk-turbulence-outer",
+    "disk-orbital-boost",
+    "disk-radial-drift",
+    "disk-precision-texture",
+    "disk-cloud-coverage",
+    "disk-cloud-optical-depth",
+    "teff-model",
+    "teff-T0",
+    "teff-r0",
+    "teff-p",
+    "fcol",
+    "background"
+  ],
+  "physics": {
+    "realism-profile": "canonical-visible-disk-v1",
+    "disk-model": "flow",
+    "disk-turbulence": "2.40",
+    "disk-turbulence-inner": "2.40",
+    "disk-turbulence-outer": "1.35",
+    "disk-orbital-boost": "1.12",
+    "disk-radial-drift": "0.035",
+    "disk-precision-texture": "0.0",
+    "disk-cloud-coverage": "0.0",
+    "disk-cloud-optical-depth": "0.0",
+    "teff-model": "grmhd-hybrid",
+    "teff-T0": "16500",
+    "teff-r0": "4.8",
+    "teff-p": "0.72",
+    "fcol": "1.22",
+    "background": "off"
+  }
+}

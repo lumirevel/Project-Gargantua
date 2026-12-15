@@ -1635,6 +1635,32 @@ append_swift_default() {
   fi
 }
 
+# Route defaults that are pure data live in scenes/presets/*.json (the same
+# files `Blackhole --scene` reads). Each key is appended like
+# append_swift_default, in the file's "order", only when the caller has not
+# set it already.
+apply_preset_defaults() {
+  local preset="$ROOT_DIR/scenes/presets/$1"
+  local key value
+  [[ -f "$preset" ]] || { echo "error: preset not found: $preset" >&2; exit 2; }
+  while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+    append_swift_default "--$key" "$value"
+  done < <("$PYTHON_BIN" - "$preset" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+values = {}
+for section in ("physics", "observer", "interpreter", "output", "data"):
+    for key, value in doc.get(section, {}).items():
+        values[key] = value
+for key in doc.get("order", list(values)):
+    value = values[key]
+    if not isinstance(value, str):
+        sys.exit(f"{sys.argv[1]}: pipeline preset values must be strings ({key})")
+    sys.stdout.write(key + "\0" + value + "\0")
+PY
+)
+}
+
 mri_profile_requested() {
   local i=0
   local value=""
@@ -2268,18 +2294,7 @@ apply_science_regime_defaults() {
           SSAA=2
         fi
       fi
-      append_swift_default --realism-profile "canonical-visible-disk-v1"
-      append_swift_default --disk-model "flow"
-      append_swift_default --disk-turbulence "2.0"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "0.0"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --teff-T0 "18000"
-      append_swift_default --teff-r0 "4.8"
-      append_swift_default --teff-p "0.72"
-      append_swift_default --fcol "1.25"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/canonical-visible-disk-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2297,22 +2312,7 @@ apply_science_regime_defaults() {
           SSAA=2
         fi
       fi
-      append_swift_default --disk-spectral-volume "on"
-      append_swift_default --disk-turbulence "0.9"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-precision-clouds "0"
-      append_swift_default --disk-cloud-coverage "0.45"
-      append_swift_default --disk-cloud-porosity "0.0"
-      append_swift_default --disk-cloud-shadow-strength "0.0"
-      append_swift_default --disk-returning-rad "0.0"
-      append_swift_default --disk-scattering-albedo "0.0"
-      append_swift_default --cloud-tau "4.0"
-      append_swift_default --disk-volume-tau-scale "30.0"
-      append_swift_default --diskH "0.22"
-      append_swift_default --mdot-edd "0.18"
-      append_swift_default --eta "0.1"
-      append_swift_default --fcol "1.7"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/volumetric-visible-disk-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2329,18 +2329,7 @@ apply_science_regime_defaults() {
           SSAA=2
         fi
       fi
-      append_swift_default --realism-profile "canonical-visible-disk-v1"
-      append_swift_default --disk-model "flow"
-      append_swift_default --disk-turbulence "2.2"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "0.0"
-      append_swift_default --teff-model "slim"
-      append_swift_default --teff-T0 "2400000"
-      append_swift_default --teff-r0 "4.0"
-      append_swift_default --fcol "2.0"
-      append_swift_default --diskH "0.30"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/slim-disk-visible-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2353,24 +2342,7 @@ apply_science_regime_defaults() {
           SSAA=2
         fi
       fi
-      append_swift_default --realism-profile "physics-constrained-cinematic-disk-v1"
-      append_swift_default --disk-model "flow"
-      # Physically constrained procedural source: thin/intermediate disk body
-      # plus disk-coordinate stochastic heating skin. These defaults increase
-      # visible source structure without enabling legacy material noise.
-      append_swift_default --disk-turbulence "2.35"
-      append_swift_default --disk-turbulence-inner "2.40"
-      append_swift_default --disk-turbulence-outer "1.70"
-      append_swift_default --disk-orbital-boost "1.08"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "0.0"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --teff-T0 "18500"
-      append_swift_default --teff-r0 "4.8"
-      append_swift_default --teff-p "0.68"
-      append_swift_default --fcol "1.18"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/cinematic-physical-disk-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "sensor-filmic"
       fi
@@ -2383,36 +2355,7 @@ apply_science_regime_defaults() {
           SSAA=2
         fi
       fi
-      append_swift_default --realism-profile "physics-constrained-cinematic-disk-v1"
-      append_swift_default --disk-model "flow"
-      # Production source model: density/temperature/emissivity structure is
-      # represented by disk-coordinate, Kepler-sheared source fields. Legacy
-      # Perlin/noise texture is intentionally disabled.
-      append_swift_default --disk-turbulence "2.30"
-      append_swift_default --disk-turbulence-inner "2.40"
-      append_swift_default --disk-turbulence-outer "1.55"
-      append_swift_default --disk-orbital-boost "1.12"
-      append_swift_default --disk-radial-drift "0.030"
-      append_swift_default --pcd-density-exp "1.15"
-      append_swift_default --pcd-emissivity-scale "1.22"
-      append_swift_default --pcd-opacity-scale "1.0"
-      append_swift_default --pcd-seed "1729"
-      append_swift_default --pcd-structure-scale "1.45"
-      append_swift_default --pcd-spiral-amp "0.42"
-      append_swift_default --pcd-spiral-pitch "5.0"
-      append_swift_default --pcd-clump-contrast "0.52"
-      append_swift_default --pcd-hot-crescent "0.55"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "0.0"
-      append_swift_default --disk-plunge-floor "0.06"
-      append_swift_default --thick-scale "1.12"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --teff-T0 "17800"
-      append_swift_default --teff-r0 "4.8"
-      append_swift_default --teff-p "0.66"
-      append_swift_default --fcol "1.20"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/physics-constrained-cinematic-disk-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2425,25 +2368,7 @@ apply_science_regime_defaults() {
           SSAA=2
         fi
       fi
-      append_swift_default --realism-profile "canonical-visible-disk-v1"
-      append_swift_default --disk-model "flow"
-      # Synthetic GRMHD-like surrogate, not real GRMHD data: log-radius,
-      # Kepler-sheared stochastic heating and hotter skin/corona support are
-      # supplied by the canonical source model's disk-coordinate field.
-      append_swift_default --disk-turbulence "2.40"
-      append_swift_default --disk-turbulence-inner "2.40"
-      append_swift_default --disk-turbulence-outer "1.35"
-      append_swift_default --disk-orbital-boost "1.12"
-      append_swift_default --disk-radial-drift "0.035"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "0.0"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --teff-T0 "16500"
-      append_swift_default --teff-r0 "4.8"
-      append_swift_default --teff-p "0.72"
-      append_swift_default --fcol "1.22"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/grmhd-surrogate-disk-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2463,24 +2388,7 @@ apply_science_regime_defaults() {
       fi
       # MRI must be data-only: canonical-visible-disk-v1 adds its own
       # procedural spectral heating field on top of the atlas.
-      append_swift_default --realism-profile "mri-shearing-box-data-v1"
-      append_swift_default --disk-model "atlas"
-      append_swift_default --disk-atlas-density-blend "1.0"
-      append_swift_default --disk-atlas-temp-scale "1.0"
-      append_swift_default --disk-atlas-vr-scale "0.0"
-      append_swift_default --disk-atlas-vphi-scale "1.0"
-      append_swift_default --disk-turbulence "0.0"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "0.0"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --teff-T0 "18000"
-      append_swift_default --teff-r0 "4.8"
-      append_swift_default --teff-p "0.72"
-      # T_eff < 3e4 K on >= 99 % of hits at these defaults: colour correction
-      # ~1 (docs/realism/mri_profile7_color_factor_v1.md).
-      append_swift_default --fcol "1.0"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/mri-shearing-box-disk-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2488,8 +2396,7 @@ apply_science_regime_defaults() {
     thin-visible|visible-thin|thin-science|scientific-thin)
       set_default_disk_mode "thin"
       set_default_presentation_mode "scientific"
-      append_swift_default --realism-profile "physical"
-      append_swift_default --disk-model "flow"
+      apply_preset_defaults "source-models/thin-visible.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2500,22 +2407,7 @@ apply_science_regime_defaults() {
       if [[ "$SCIENCE_REGIME_VALUE" == *-hq && "$SSAA_EXPLICIT" -eq 0 ]]; then
         SSAA=2
       fi
-      append_swift_default --realism-profile "physical"
-      append_swift_default --disk-model "flow"
-      append_swift_default --disk-turbulence "0.0"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "0.0"
-      # The thin reference always uses the physical Page--Thorne/NT effective
-      # temperature derived from --bh-mass, --disk-mdot-edd and
-      # --disk-radiative-efficiency (thin_teff in disk_models.metal).  The
-      # former non-paper-grade branch normalised the NT shape to a hand-set
-      # T0=11500 K with fcol=1.35, which made the disk colour a free look
-      # parameter instead of a physical output.  Parametric T0/r0/p are inert
-      # for NT and are therefore not appended.
-      append_swift_default --teff-model "nt"
-      append_swift_default --fcol "1.0"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/thin-disk-visible-reference.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2564,21 +2456,7 @@ apply_science_regime_defaults() {
       if [[ "$SCIENCE_REGIME_VALUE" == *-hq && "$SSAA_EXPLICIT" -eq 0 ]]; then
         SSAA=2
       fi
-      append_swift_default --realism-profile "mri-eddy-thin-disk-v1"
-      append_swift_default --disk-volume-ks-v1 "1"
-      append_swift_default --thin-limb-law "grey-eddington-mono-v1"
-      append_swift_default --metric "kerr"
-      append_swift_default --kerr-chart "ks"
-      append_swift_default --disk-model "flow"
-      append_swift_default --disk-turbulence "0.8"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "10.0"
-      append_swift_default --disk-cloud-porosity "0.25"
-      append_swift_default --disk-cloud-aspect "1.5"
-      append_swift_default --teff-model "nt"
-      append_swift_default --fcol "1.0"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/mri-eddy-volume-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2586,28 +2464,7 @@ apply_science_regime_defaults() {
     static-transfer-reference-v1|static-transfer-reference|static-emitter-reference|motionless-transfer)
       set_default_disk_mode "thin"
       set_default_presentation_mode "scientific"
-      append_swift_default --realism-profile "physical"
-      append_swift_default --disk-model "flow"
-      append_swift_default --metric "schwarzschild"
-      append_swift_default --spin "0.0"
-      append_swift_default --disk-orbital-boost "0.0"
-      append_swift_default --disk-orbital-boost-inner "0.0"
-      append_swift_default --disk-orbital-boost-outer "0.0"
-      append_swift_default --disk-radial-drift "0.0"
-      append_swift_default --disk-radial-drift-inner "0.0"
-      append_swift_default --disk-radial-drift-outer "0.0"
-      append_swift_default --disk-turbulence "0.0"
-      append_swift_default --disk-turbulence-inner "0.0"
-      append_swift_default --disk-turbulence-outer "0.0"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "0.0"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --teff-T0 "11500"
-      append_swift_default --teff-r0 "4.8"
-      append_swift_default --teff-p "0.72"
-      append_swift_default --fcol "1.35"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/static-transfer-reference-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2618,18 +2475,7 @@ apply_science_regime_defaults() {
       if [[ "$SCIENCE_REGIME_VALUE" == *-hq && "$SSAA_EXPLICIT" -eq 0 ]]; then
         SSAA=2
       fi
-      append_swift_default --realism-profile "plausible-disk-v1"
-      append_swift_default --disk-model "flow"
-      append_swift_default --disk-turbulence "1.6"
-      append_swift_default --disk-precision-texture "0.0"
-      append_swift_default --disk-cloud-coverage "0.0"
-      append_swift_default --disk-cloud-optical-depth "0.0"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --teff-T0 "15000"
-      append_swift_default --teff-r0 "4.8"
-      append_swift_default --teff-p "0.72"
-      append_swift_default --fcol "1.25"
-      append_swift_default --background "off"
+      apply_preset_defaults "source-models/plausible-disk-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
       fi
@@ -2637,8 +2483,7 @@ apply_science_regime_defaults() {
     experience|thin-experience|human|human-visible|eye-visible|eye)
       set_default_disk_mode "thin"
       set_default_presentation_mode "eye"
-      append_swift_default --realism-profile "physical"
-      append_swift_default --disk-model "flow"
+      apply_preset_defaults "source-models/experience.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "realistic"
       fi
@@ -2646,8 +2491,7 @@ apply_science_regime_defaults() {
     dngr-thin|interstellar-thin|interstellar-physics|gargantua-thin)
       set_default_disk_mode "thin"
       set_default_presentation_mode "eye"
-      append_swift_default --realism-profile "physical"
-      append_swift_default --disk-model "flow"
+      apply_preset_defaults "source-models/dngr-thin.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "realistic"
       fi
@@ -2655,9 +2499,7 @@ apply_science_regime_defaults() {
     dngr-flow|interstellar-flow|experience-flow|thin-photosphere-flow|photosphere-flow)
       set_default_disk_mode "thin"
       set_default_presentation_mode "eye"
-      append_swift_default --realism-profile "physical-flow"
-      append_swift_default --disk-model "flow"
-      append_swift_default --disk-turbulence "0.30"
+      apply_preset_defaults "source-models/dngr-flow.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "realistic"
       fi
@@ -2838,36 +2680,13 @@ apply_science_regime_defaults() {
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "structure"
       fi
-      append_swift_default --visible-mode "on"
-      append_swift_default --visible-policy "physical"
-      append_swift_default --visible-emission-model "synchrotron"
-      append_swift_default --visible-synch-alpha "0.7"
-      append_swift_default --visible-synch-scale "1.0"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --thin-photosphere "off"
-      append_swift_default --corona-layer "on"
-      append_swift_default --corona-h-over-r "0.18"
-      append_swift_default --thermal-transfer-mode "volume"
-      append_swift_default --disk-cool-absorption "off"
+      apply_preset_defaults "source-models/grmhd-hot-flow.json"
       ;;
     thin-luminous-layer-candidate|grmhd-thin-luminous-layer|grmhd-photosphere-layer)
       set_default_disk_mode "grmhd"
       set_default_presentation_mode "scientific"
       PIPELINE_MODE="gpu-only"
-      append_swift_default --visible-mode "on"
-      append_swift_default --visible-policy "physical"
-      append_swift_default --visible-emission-model "blackbody"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --thermal-transfer-mode "volume"
-      append_swift_default --thin-photosphere "on"
-      append_swift_default --thin-h-over-r-base "0.018"
-      append_swift_default --thin-h-over-r-inner "0.012"
-      append_swift_default --thin-h-over-r-outer "0.028"
-      append_swift_default --thin-weight-power-emission "2.0"
-      append_swift_default --thin-weight-power-absorption "3.0"
-      append_swift_default --corona-layer "off"
-      append_swift_default --disk-cool-absorption "off"
-      append_swift_default --visible-kappa "0.02"
+      apply_preset_defaults "source-models/thin-luminous-layer-candidate.json"
       ;;
     grmhd-eye-flow|hot-flow-eye|grmhd-human-flow|human-grmhd-flow)
       set_default_disk_mode "grmhd"
@@ -2876,17 +2695,7 @@ apply_science_regime_defaults() {
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "structure"
       fi
-      append_swift_default --visible-mode "on"
-      append_swift_default --visible-policy "physical"
-      append_swift_default --visible-emission-model "synchrotron"
-      append_swift_default --visible-synch-alpha "0.7"
-      append_swift_default --visible-synch-scale "1.0"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --thin-photosphere "off"
-      append_swift_default --corona-layer "on"
-      append_swift_default --corona-h-over-r "0.18"
-      append_swift_default --thermal-transfer-mode "volume"
-      append_swift_default --disk-cool-absorption "off"
+      apply_preset_defaults "source-models/grmhd-eye-flow.json"
       ;;
     grmhd-photosphere-atlas|grmhd-atlas|grmhd-thin-photosphere|grmhd-thin-eye)
       set_default_disk_mode "thin"
@@ -2898,10 +2707,7 @@ apply_science_regime_defaults() {
       [[ -z "$DISK_HDF5_PHOTOSPHERE_MAX_RATIO" ]] && DISK_HDF5_PHOTOSPHERE_MAX_RATIO="32.0"
       [[ -z "$DISK_HDF5_PHOTOSPHERE_CORONA_MIX" ]] && DISK_HDF5_PHOTOSPHERE_CORONA_MIX="0.18"
       [[ -z "$DISK_HDF5_PHOTOSPHERE_CORONA_H_OVER_R" ]] && DISK_HDF5_PHOTOSPHERE_CORONA_H_OVER_R="0.35"
-      append_swift_default --disk-model "atlas"
-      append_swift_default --realism-profile "observational"
-      append_swift_default --disk-atlas-temp-scale "1.15"
-      append_swift_default --disk-atlas-density-blend "1.0"
+      apply_preset_defaults "source-models/grmhd-photosphere-atlas.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "realistic"
       fi
@@ -2910,14 +2716,7 @@ apply_science_regime_defaults() {
       set_default_disk_mode "grmhd"
       set_default_presentation_mode "scientific"
       PIPELINE_MODE="gpu-only"
-      append_swift_default --visible-mode "on"
-      append_swift_default --visible-policy "physical"
-      append_swift_default --visible-emission-model "blackbody"
-      append_swift_default --teff-model "grmhd-hybrid"
-      append_swift_default --thin-photosphere "auto"
-      append_swift_default --thermal-transfer-mode "auto"
-      append_swift_default --visible-kappa "0.02"
-      append_swift_default --disk-cool-absorption "off"
+      apply_preset_defaults "source-models/grmhd-photosphere.json"
       echo "warn: --science-regime grmhd-photosphere is a diagnostic photosphere path; use thin-visible/experience for human-visible thin disk renders." >&2
       ;;
     *)

@@ -1,0 +1,24 @@
+{
+  "notes": "Route defaults of run_pipeline.sh --science-regime grmhd-photosphere.",
+  "source": "run_pipeline.sh apply_science_regime_defaults, branch grmhd-photosphere",
+  "order": [
+    "visible-mode",
+    "visible-policy",
+    "visible-emission-model",
+    "teff-model",
+    "thin-photosphere",
+    "thermal-transfer-mode",
+    "visible-kappa",
+    "disk-cool-absorption"
+  ],
+  "physics": {
+    "visible-mode": "on",
+    "visible-policy": "physical",
+    "visible-emission-model": "blackbody",
+    "teff-model": "grmhd-hybrid",
+    "thin-photosphere": "auto",
+    "thermal-transfer-mode": "auto",
+    "visible-kappa": "0.02",
+    "disk-cool-absorption": "off"
+  }
+}
