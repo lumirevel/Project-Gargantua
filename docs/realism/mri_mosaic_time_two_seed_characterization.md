@@ -222,9 +222,10 @@ The T_eff factor is clamp(F^{1/4}, e^±1.5).
    - The bright tail is over-represented. The T_eff factor's 0.99 quantile is
      1.258 against 1.224, and its 0.999 quantile is 1.352 against 1.289.
    - The mean T_eff factor agrees: 0.977 against 0.979.
-   - Cause: two placements overlap at every point, with weights sin and cos.
-     The sd is matched by construction (sin² + cos² = 1), but the third moment
-     is scaled by sin³ + cos³ < 1.
+   - Cause: each point sums placements from half-overlapping windows in
+     radius, azimuth and epoch, and it interpolates between snapshots.
+     The weights keep the variance (their squares sum to one), but they scale
+     the third moment by Σw³ < 1.
    - The V1 gates test only sd (S2). Restoring the marginal needs a design
      change, for example a quantile (anamorphosis) map from the synthesized
      Gaussian-like value to the source distribution.
