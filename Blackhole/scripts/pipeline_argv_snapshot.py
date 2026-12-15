@@ -37,6 +37,9 @@ VARIANTS = {
 def normalize(arg: str) -> str:
     # mktemp names differ on every run
     arg = re.sub(r"/tmp/blackhole_discard\.\w+", "<DISCARD>", arg)
+    # physics-artifact cache keys hash the helper script's absolute path and
+    # mtime, so they differ per checkout for byte-identical artifacts
+    arg = re.sub(r"(physics-artifacts-v1/[a-z_]+?_)[0-9a-f]{64}", r"\1<KEY>", arg)
     return arg.replace(str(Path.home()), "<HOME>")
 
 
