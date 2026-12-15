@@ -34,9 +34,10 @@ DIAGNOSTIC = {"analysisMode", "lumBins", "lumLogMin", "lumLogMax"}
 PHYSICS = {
     "spectralStep", "cloudQ10", "cloudInvSpan", "cloudBins", "spectralEncoding",
     "precisionMode", "innerEdgeMult", "diskNoiseModel", "realismProfile",
-    "diskPrecisionTexture", "backgroundMode", "backgroundStarDensity",
-    "backgroundStarStrength", "backgroundNebulaStrength", "skyCatalogLayout",
-    "skyCatalogAddress", "skyCatalogStarColorOffset", "skyCatalogGain",
+    # Sky source: which sky exists, and the star catalog itself (Hipparcos
+    # directions, V fluxes, temperatures) - source data in both sky modes.
+    "diskPrecisionTexture", "backgroundMode", "skyCatalogLayout",
+    "skyCatalogAddress", "skyCatalogStarColorOffset",
 }
 INTERPRETER = {
     "exposure", "dither", "look", "preserveHighlightColor",
@@ -47,6 +48,10 @@ INTERPRETER = {
     "cameraSensorParams", "cameraNoiseParams", "cameraColorParams",
     "cameraGlareParams", "eyeParams", "cameraPhotonParams",
     "cameraDiffractionParams", "cameraBloomStrength", "cameraBloomRadiusPx",
+    # Display-domain sky presentation gains (backgroundMode 1 only;
+    # sky_absolute_radiance_v1.md rejects them in mode 2).
+    "backgroundStarDensity", "backgroundStarStrength", "backgroundNebulaStrength",
+    "skyCatalogGain",
 }
 OWNERS = {"geometry": GEOMETRY, "diagnostic": DIAGNOSTIC,
           "physics": PHYSICS, "interpreter": INTERPRETER}
@@ -64,6 +69,18 @@ ALLOWED_MIXED = {
         "cameraGlareParams.x carries the pixel angular size (geometry) for the star footprint",
     "comp_background_starfield_footprint_display_v1":
         "cameraGlareParams.x carries the pixel angular size (geometry) for the star footprint",
+    "comp_skycat_active_v1":
+        "display-mode switch: catalog present (source data) and presentation gain > 0",
+}
+
+# Physical-sky functions (sky_absolute_radiance_v1.md, gate S5): they may read
+# physics and geometry fields only, plus the listed carriers.
+PHYSICS_PATH = {
+    "comp_sky_absolute_active_v1": set(),
+    "comp_sky_absolute_radiance_v1": {"cameraGlareParams"},  # .x = pixel angular size (geometry)
+    "comp_skycat_flux_v1": set(),
+    "comp_deferred_sky_w_v1": set(),
+    "comp_background_linear_g_v1": set(),
 }
 
 METAL_ALIASES = {"skyCatalog": "skyCatalogAddress"}
@@ -139,20 +156,30 @@ def audit(root: Path, extra_sources: dict[str, str] | None = None) -> list[str]:
                for p in sorted((root / "Blackhole").rglob("*.metal*"))}
     sources.update(extra_sources or {})
     mixed_seen = set()
+    physics_path_seen = set()
     n_funcs = 0
     for rel, text in sources.items():
         for name, line, params, body in functions(text):
             n_funcs += 1
             reads = set()
             for p in params:
-                reads |= set(re.findall(r"\b" + re.escape(p) + r"\s*\.\s*(\w+)", body))
+                reads |= {METAL_ALIASES.get(f, f) for f in
+                          re.findall(r"\b" + re.escape(p) + r"\s*\.\s*(\w+)", body)}
             kinds = {owner.get(f) for f in reads}
+            if name in PHYSICS_PATH:
+                physics_path_seen.add(name)
+                bad = sorted(f for f in reads if owner.get(f) == "interpreter"
+                             and f not in PHYSICS_PATH[name])
+                if bad:
+                    errors.append(f"{rel}:{line} physical-sky function {name} reads interpreter {bad}")
             if "physics" in kinds and "interpreter" in kinds:
                 mixed_seen.add(name)
                 if name not in ALLOWED_MIXED:
                     phys = sorted(f for f in reads if owner.get(f) == "physics")
                     interp = sorted(f for f in reads if owner.get(f) == "interpreter")
                     errors.append(f"{rel}:{line} {name} reads physics {phys} and interpreter {interp}")
+    for name in sorted(set(PHYSICS_PATH) - physics_path_seen):
+        errors.append(f"physical-sky function {name} not found (renamed?); update PHYSICS_PATH")
     for name in sorted(set(ALLOWED_MIXED) - mixed_seen):
         errors.append(f"stale allowance: {name} no longer mixes (or was renamed); remove it")
     print(f"compose param ownership: {len(swift)} fields, {n_funcs} functions, "
@@ -167,7 +194,17 @@ def self_test(root: Path) -> int:
     errs = audit(root, planted)
     hit = any("planted_mix" in e for e in errs)
     print("self-test: planted physics*exposure function", "DETECTED" if hit else "MISSED")
-    return 0 if hit else 1
+    # A physical-sky function that picks up a presentation gain must fail too.
+    PHYSICS_PATH["planted_sky"] = set()
+    try:
+        errs = audit(root, {"<planted_sky>.metal": (
+            "static inline float3 planted_sky(float3 c, constant ComposeParams& P)\n"
+            "{\n    return c * P.skyCatalogGain;\n}\n")})
+    finally:
+        del PHYSICS_PATH["planted_sky"]
+    hit2 = any("planted_sky" in e and "physical-sky" in e for e in errs)
+    print("self-test: planted gain in a physical-sky function", "DETECTED" if hit2 else "MISSED")
+    return 0 if (hit and hit2) else 1
 
 
 def main() -> None:

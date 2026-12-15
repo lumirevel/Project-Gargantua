@@ -1,8 +1,13 @@
-# Sky Absolute Radiance V1 (DRAFT, prototype measured, not validated)
+# Sky Absolute Radiance V1 (DRAFT, characterized, not validated)
 
-Status: draft contract. The prototype on `physics/sky-absolute-radiance`
-is measured (section 4); the gates in section 5 are proposed and must be
-approved and frozen before any formal run. Nothing here is validated yet.
+Status: draft contract.
+- Implemented and characterized: the model (sections 2-4), the observer
+  shift (section 7) and ownership (section 8).
+- Open: the gates in section 5 pass as drafted; freezing them needs user
+  approval before the formal run.
+- Documented systematics: V vs Y (section 9) and diffuse light
+  (section 10).
+- Nothing here is validated yet.
 
 Decision (user, 2026-12-16): background-sky option (a). The sky gets an
 absolute radiance scale in the same SI units as the disk, and the
@@ -88,45 +93,77 @@ hero frame has a black sky. Showing the stars needs about 15 more stops of
 exposure, and the disk then clips completely. That is the real-camera
 result.
 
-## 5. Proposed gates (to freeze before the formal run)
+## 5. Gates (thresholds as drafted; freeze awaits user approval)
 
-- **S1 flux anchor.** On the W13 frame at E = 120:
-  - at least 20 matched stars (blend < 5%, separation < 1.5 px,
-    0.2 < mu < 5, unclipped);
+Runner: `validation/sky/run_sky_gates.py`, registry id `sky-absolute-v1`
+(tier gpu).
+- Scene: W13 hero (`scenes/w13_hero_1080p.json`).
+- Render flags: `--background sky-absolute --look none
+  --presentation-mode scientific --exposure-mode fixed`, linear32 route,
+  downsample 1.
+- A star counts as matched when blend < 5%, separation < 1.5 px,
+  0.2 < mu < 5, the 7x7 box is all sky and unclipped, and the peak is
+  >= 0.15.
+- Prediction: K * F * mu * Y_bb(gT)/Y_bb(T).
+
+Gates:
+- **S1 flux anchor.** For each of the ZAMO (default), static and
+  circular-prograde (`--camZ 0`) frames at 1920x1080, E = 120:
+  - at least 20 matched stars;
   - median ratio in [0.97, 1.03];
-  - p10 and p90 within [0.95, 1.05].
-- **S2 exposure proportionality.** For stars matched at both E and 4E, the
-  per-star ratios agree within 2%.
-- **S3 resolution invariance.** At 960 and 1920 widths, the median ratio
-  agrees within 3%.
-- **S4 display mode unchanged.** `--background stars` and `off` are
-  byte-identical to the pre-change binary (hero frame).
+  - p10 >= 0.95 and p90 <= 1.05.
+- **S2 exposure proportionality.** The ZAMO frame is rendered at E = 120
+  and E = 480. Stars matched at the same pixel in both must number at
+  least 10, and every per-star ratio must agree within 2%.
+- **S3 resolution invariance.** The ZAMO E = 120 median ratio at 960x540
+  and at 1920x1080 agree within 3%.
+- **S4 display modes unchanged.** `--background stars` (with catalog)
+  and `off` at 1920x1080: the PNG and linear frame are byte-identical to
+  a pre-change binary (`BH_REF_BIN`).
+- **S5 ownership.** The `compose-param-ownership` gate passes, including
+  its physical-sky rule (section 8).
 - **S6 observer shift.**
-  - With `--observer-frame static`, every recorded sky g equals
-    1/sqrt(-g_tt) at the camera event to within 1e-5 relative.
-  - Every sky pixel records a g on the routes in scope.
-  - S1 holds for the static, ZAMO and circular-prograde frames, with the
-    prediction K * F * mu * Y_bb(gT)/Y_bb(T).
-- **S5 ownership.** The compose ownership gate passes. The mode-2 path
-  reads no interpreter field except the pixel angular size (geometry
-  carried in `cameraGlareParams.x`).
+  - Every sky pixel records a g in all five absolute frames.
+  - In the static frame, min and max g equal 1/sqrt(-g_tt) at the
+    camera event within 1e-5 relative.
+
+Characterization (unscored, 2026-12-16; binary at 078152c, S4 reference
+5ec880c): every gate passes with these thresholds.
+
+| Gate | Result |
+|---|---|
+| S1 ZAMO | 34 stars, median 0.991, p10 0.977, p90 1.000 |
+| S1 static | 33 stars, median 0.987, p10 0.981, p90 0.999 |
+| S1 prograde | 29 stars, median 0.989, p10 0.979, p90 1.000 |
+| S2 | 34 pairs, max deviation 1.70% |
+| S3 | median 0.991 (1920) vs 0.993 (960) |
+| S4 | byte-identical |
+| S5 | PASS |
+| S6 | recorded 100% in all 5 frames; static g 1.0197845..1.0197849, analytic 1.0197845 |
+
+Weak points to settle before the freeze (user decision):
+- **S3** rests on only 5 matched stars at 960 px. The draft sets no
+  minimum count, so a 960 frame with one star would pass.
+- **S2** has 0.3 percentage points of margin (1.70% vs 2%). The deviation
+  comes from 8-bit quantisation of the faint E = 120 wings, not from the
+  renderer: the f32 linear frame keeps no sky radiance, so the gate reads
+  the PNG.
+
+Changing either threshold after this characterization is a gate change
+and needs approval. The renderer is deterministic, so a formal run on the
+same binary reproduces these numbers.
 
 ## 6. Open items before a formal run
 
 1. **Observer-frame shift: done** (section 7). The camera sits at
    r = 52.05 M (26.02 rs), not 26 M, so the static blueshift is
    g = 1.0198, not 1.04.
-2. **Ownership table.** In mode 2 the catalog fields (`skyCatalogLayout`,
-   `skyCatalogAddress`, `skyCatalogStarColorOffset`) are physical source
-   data. Reclassify them; `skyCatalogGain` stays an interpreter field for
-   mode 1 only.
-3. **V vs photopic Y.** Johnson V is not the CIE photopic band. The
-   conversion is colour-dependent, roughly ±10% for very red or blue
-   stars. Either document a tolerance or apply a B-V correction.
-4. **Missing diffuse light.** Stars fainter than the Hipparcos limit, the
-   unresolved Milky Way and zodiacal light are not drawn. Their luminance
-   is around 1e-4 to 1e-3 cd/m^2, far below any disk-driven exposure. Name
-   this as a known gap.
+2. **Ownership table: done** (section 8).
+3. **V vs photopic Y: quantified, not corrected** (section 9). It is a
+   documented systematic of +2.4% flux-weighted, and at most +8% / -4%
+   per star.
+4. **Missing diffuse light: quantified** (section 10). It is a named gap
+   about 27 stops below the hero exposure.
 5. **Look decision (user, Aesthetic Director).** The physically exposed
    hero has a black sky. Any visible-star look, such as a labelled
    dual-exposure composite, is an interpreter choice. It must never feed
@@ -184,3 +221,97 @@ Remaining gaps and side effects:
   `direct_world.w`, where they used to carry 0, matching the Kerr schema.
   Debug analysis 56 (impact parameter) therefore shows a value on
   Schwarzschild sky pixels. No beauty or linear output changes.
+
+## 8. Ownership (done 2026-12-16)
+
+`Blackhole/scripts/validate_compose_param_ownership.py` now classifies
+the sky fields by what they are.
+
+Physics (sky source):
+- `backgroundMode`
+- the catalog itself: `skyCatalogLayout`, `skyCatalogAddress`,
+  `skyCatalogStarColorOffset`
+
+Interpreter (display-domain presentation gains, mode 1 only; mode 2
+rejects them):
+- `backgroundStarDensity`, `backgroundStarStrength`,
+  `backgroundNebulaStrength`, `skyCatalogGain`
+
+The gate now also enforces S5 directly. The physical-sky functions may
+read no interpreter field, except `cameraGlareParams.x` (pixel angular
+size) in `comp_sky_absolute_radiance_v1`. The functions are:
+- `comp_sky_absolute_active_v1`
+- `comp_sky_absolute_radiance_v1`
+- `comp_skycat_flux_v1`
+- `comp_deferred_sky_w_v1`
+- `comp_background_linear_g_v1`
+
+The self-test plants a presentation gain in such a function and must
+detect it. Details: `physics_interpreter_boundary_v1.md` section 6.
+
+## 9. Johnson V vs CIE photopic Y (quantified 2026-12-16)
+
+The model maps the V magnitude to Y with one constant, the V = 0 anchor
+2.54e-6 lx. That is exact only for a spectrum like the anchor's (an A0
+star, B-V = 0, about 10100 K for a blackbody). For other temperatures the
+true Y per unit V flux differs by
+
+    c(T) = [Y_bb(T) / V_bb(T)] / [Y_bb(T0) / V_bb(T0)].
+
+The repository has no V passband, so c(T) was estimated with Gaussian V
+curves:
+- centre 545, 551 and 555 nm;
+- FWHM 80, 88 and 95 nm;
+- photon-counting weighting ignored.
+
+The CIE table is the repository's.
+
+| T (K) | 3000 | 3500 | 4000 | 5000 | 5800 | 7000 | 10000 | 15000 | 25000 |
+|---|---|---|---|---|---|---|---|---|---|
+| c(T), range over the 9 curves | 1.05..1.17 | 1.04..1.13 | 1.03..1.11 | 1.01..1.07 | 1.01..1.05 | 1.00..1.03 | 1.00 | 0.98..1.00 | 0.97..1.00 |
+
+On the catalog (central curve 551/88 nm, catalog T p1..p99 3480..11850 K):
+- per-star c ranges p1 0.996 .. p99 1.074, median 1.023;
+- flux-weighted mean 1.024;
+- 84% of stars lie within 5% and 99.8% within 10%.
+
+Decision: the correction is **not applied** in V1. It is carried as a
+documented systematic: the rendered Y is low by about 2.4% on average,
+and by up to about 8% for M stars. Hot stars are high by up to about 4%.
+
+S1 does not see this, because its prediction uses the same V-to-Y
+mapping. S1 checks the renderer against the model; this section bounds
+the model against nature.
+
+Applying a correction properly needs the tabulated Bessell V passband,
+which is a download needing approval, and a per-star c(T) folded into
+the catalog builder. This is a catalog-builder change only; the renderer
+is untouched.
+
+## 10. Diffuse light not drawn (quantified 2026-12-16)
+
+Mode 2 draws the 117,955 Hipparcos catalog stars (V <= 14.1; complete
+to about V 7.5) and nothing else. Their integrated light, spread over
+the whole sky, is 3.2e-5 cd/m^2, which is 23.8 V mag/arcsec^2.
+
+Not drawn:
+- fainter stars;
+- the unresolved Milky Way;
+- diffuse galactic light;
+- zodiacal light.
+
+Their surface brightness is roughly 20 to 23 V mag/arcsec^2, depending
+on direction, which is 1.1e-3 to 6.8e-5 cd/m^2. This is a named gap
+(approximate literature range, not measured here).
+
+Size of the gap against the image: at the shipped hero auto exposure
+(5.47e-9), the faintest display code value needs Y >= 202 W m^-2 sr^-1,
+i.e. 1.4e5 cd/m^2. Diffuse light at 20 to 22 mag/arcsec^2 sits 27 to 30
+stops below that.
+
+It cannot change a disk-exposed frame. It matters only for
+star-exposed frames (E of order 1e2 or more), where it would add a faint
+band and background.
+
+Closing the gap needs a physical diffuse-sky map in absolute units, a
+new source dataset, as a later version.

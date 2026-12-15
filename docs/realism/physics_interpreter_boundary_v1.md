@@ -102,3 +102,31 @@ investigated here.
 - Ownership of `realismProfile` and the cloud-texture fields as physics
   is a judgment; they select or shape source radiance.
 - The runtime gate covers one scene and route (linear32).
+
+## 6. Sky ownership update (2026-12-16, sky_absolute_radiance_v1.md)
+
+With the absolute-radiance sky (`--background sky-absolute`) the
+star catalog is source data, so the sky fields are split by what they are:
+
+| Owner | Fields |
+|---|---|
+| physics (sky source) | `backgroundMode`, `skyCatalogLayout`, `skyCatalogAddress`, `skyCatalogStarColorOffset` |
+| interpreter (display-domain gains, mode 1 only) | `backgroundStarDensity`, `backgroundStarStrength`, `backgroundNebulaStrength`, `skyCatalogGain` |
+
+Totals: physics 14, interpreter 30.
+
+The gate gains a second rule. The physical-sky functions
+(`PHYSICS_PATH`: `comp_sky_absolute_active_v1`,
+`comp_sky_absolute_radiance_v1`, `comp_skycat_flux_v1`,
+`comp_deferred_sky_w_v1`, `comp_background_linear_g_v1`) may read no
+interpreter field. The one exception is `cameraGlareParams` in
+`comp_sky_absolute_radiance_v1`, whose `.x` carries the pixel angular
+size (geometry).
+
+The self-test also plants a presentation gain in a physical-sky function
+and must detect it.
+
+One new allowed mixer: `comp_skycat_active_v1`. It is the display-mode
+switch: catalog present and presentation gain > 0. The gate also now maps
+the Metal pointer name `skyCatalog` when reading function bodies, so
+catalog reads are attributed.
