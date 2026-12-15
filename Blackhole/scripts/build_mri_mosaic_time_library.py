@@ -241,7 +241,7 @@ def reference_ln_f(L: Library, r_norm, phi, t):
 
 
 # ---------------------------------------------------------------- build
-def load_sequences(specs):
+def load_sequences(specs, flux_floor=math.exp(-6.0)):
     seqs, sources, geom = [], [], None
     for spec in specs:
         d, omin, omax = spec.rsplit(":", 2)
@@ -254,7 +254,7 @@ def load_sequences(specs):
             F = np.asarray(z["F"], dtype=np.float64)
             if not (omin <= orbit < omax) or not np.all(np.isfinite(F)) or F.mean() <= 0:
                 continue
-            l = np.log(np.maximum(F / F.mean(), 1e-4))
+            l = np.log(np.maximum(F / F.mean(), flux_floor))
             seq.append(l - l.mean())
             ts.append(float(z["t"]))
             sources.append({"path": str(Path(p).resolve()), "sha256": sha256_file(Path(p)), "orbit": orbit})
@@ -306,11 +306,14 @@ def main() -> int:
     ap.add_argument("--table-rows", type=int, default=4096)
     ap.add_argument("--lnm-grid", type=int, default=2,
                     help="quadrature points per texel and axis for the lnM table")
+    ap.add_argument("--flux-floor", type=float, default=math.exp(-6.0),
+                    help="floor on F/<F> before the log (default e^-6, the renderer's lnF clamp: cells with "
+                         "zero cooling flux render at the lower T_eff clamp either way)")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
     K = _kerr()
 
-    seqs, dt, origin, spacing, shape, sources, times = load_sequences(a.seq)
+    seqs, dt, origin, spacing, shape, sources, times = load_sequences(a.seq, a.flux_floor)
     n_seq, n_snap, ny, nx = seqs.shape
     lx, ly = nx * spacing[0], ny * spacing[1]
     life = a.life_orbits * TWO_PI
