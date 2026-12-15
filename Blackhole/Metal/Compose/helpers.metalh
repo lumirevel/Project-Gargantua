@@ -3656,6 +3656,78 @@ static inline float3 comp_add_cinematic_flare_pyr(float3 base,
     return base + glowGain * glow + ghostGain * ghost;
 }
 
+// Cubic B-spline read of pyramid level k (four bilinear taps). The bloom reads
+// coarse levels whose texels are tens of output pixels wide; a bilinear read
+// there leaves a visible staircase in the halo.
+static inline float3 comp_pyr_sample_level_cubic(device const float4* buf,
+                                                 thread const CompPyrLayout& p,
+                                                 uint k,
+                                                 float2 fullPos)
+{
+    k = min(k, p.levels - 1u);
+    float f = float(1u << (k + 1u));
+    float2 q = (fullPos + 0.5) / f - 0.5;
+    float2 i = floor(q);
+    float2 t = q - i;
+    float2 t2 = t * t;
+    float2 t3 = t2 * t;
+    float2 w0 = (1.0 - 3.0 * t + 3.0 * t2 - t3) / 6.0;
+    float2 w1 = (4.0 - 6.0 * t2 + 3.0 * t3) / 6.0;
+    float2 w2 = (1.0 + 3.0 * t + 3.0 * t2 - 3.0 * t3) / 6.0;
+    float2 w3 = t3 / 6.0;
+    float2 g0 = w0 + w1;
+    float2 g1 = w2 + w3;
+    float2 h0 = i - 1.0 + w1 / max(g0, float2(1e-6));
+    float2 h1 = i + 1.0 + w3 / max(g1, float2(1e-6));
+    device const float4* lvl = buf + p.off[k];
+    uint w = p.w[k];
+    uint h = p.h[k];
+    return g0.y * (g0.x * comp_pyr_bilinear_raw(lvl, w, h, float2(h0.x, h0.y))
+                 + g1.x * comp_pyr_bilinear_raw(lvl, w, h, float2(h1.x, h0.y)))
+         + g1.y * (g0.x * comp_pyr_bilinear_raw(lvl, w, h, float2(h0.x, h1.y))
+                 + g1.x * comp_pyr_bilinear_raw(lvl, w, h, float2(h1.x, h1.y)));
+}
+
+static inline float3 comp_pyr_sample_scale_cubic(device const float4* buf,
+                                                 thread const CompPyrLayout& p,
+                                                 float scalePx,
+                                                 float2 fullPos)
+{
+    float lf = clamp(log2(max(scalePx, 2.0)) - 1.0, 0.0, float(p.levels - 1u));
+    uint k0 = uint(floor(lf));
+    uint k1 = min(k0 + 1u, p.levels - 1u);
+    float t = lf - float(k0);
+    float3 a = comp_pyr_sample_level_cubic(buf, p, k0, fullPos);
+    if (k1 == k0 || t < 1e-4) return a;
+    return mix(a, comp_pyr_sample_level_cubic(buf, p, k1, fullPos), t);
+}
+
+// Camera bloom: energy-conserving wide scatter (lens/sensor veiling glare)
+// of the whole exposed image, out = mix(img, K * img, s). K is four pyramid
+// octaves from the core radius r0 with per-octave energy 1, 0.6, 0.36, 0.216
+// (normalised), a long-tailed kernel. Reads the capped linear pyramid, so it
+// changes presentation only; the linear radiance buffer is untouched.
+static inline float3 comp_add_camera_bloom_pyr(float3 base,
+                                               device const float4* pyrLin,
+                                               thread const CompPyrLayout& p,
+                                               float2 srcPos,
+                                               constant ComposeParams& C)
+{
+    float s = clamp(C.cameraBloomStrength, 0.0, 1.0);
+    if (!(s > 1e-6) || C.analysisMode != 0u) return base;
+    float r = max(C.cameraBloomRadiusPx, 1.0) * float(max(C.downsample, 1u));
+    float3 halo = float3(0.0);
+    float w = 1.0;
+    float wSum = 0.0;
+    for (uint j = 0u; j < 4u; ++j) {
+        halo += w * comp_pyr_sample_scale_cubic(pyrLin, p, r, srcPos);
+        wSum += w;
+        w *= 0.6;
+        r *= 2.0;
+    }
+    return mix(base, halo / wSum, s);
+}
+
 static inline float3 comp_sample_linear_psf_full(device const float4* inLinear,
                                                  device const float4* pyrLin,
                                                  device const float4* pyrBright,
@@ -3717,6 +3789,7 @@ static inline float3 comp_sample_linear_psf_full(device const float4* inLinear,
         out = (profile == 4u) ? (out + wing * halo) : mix(out, halo, wing);
     }
     out = comp_add_aperture_diffraction_pyr(out, pyrLin, pyr, float2(float(srcX), float(srcY)), C);
+    out = comp_add_camera_bloom_pyr(out, pyrLin, pyr, float2(float(srcX), float(srcY)), C);
     return comp_add_cinematic_flare_pyr(out, pyrGlow, pyr, float2(float(srcX), float(srcY)), C);
 }
 

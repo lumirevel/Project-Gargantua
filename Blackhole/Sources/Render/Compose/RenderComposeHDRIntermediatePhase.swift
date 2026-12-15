@@ -304,6 +304,9 @@ enum RenderComposeHDRIntermediatePhase {
             composeParamsTemplate.eyeParams = eye.eyeParams
             print(eye.summary)
         }
+        // Camera bloom is presentation only: zero in analysis compose.
+        composeParamsTemplate.cameraBloomStrength = (composeAnalysisMode == 0) ? config.cameraBloomStrengthArg : 0
+        composeParamsTemplate.cameraBloomRadiusPx = config.cameraBloomRadiusArg
 
         // Lens-effect pyramid (PSF wing, aperture diffraction, cinematic
         // flare) of the full frame, built in exposed units like the GPU

@@ -617,6 +617,10 @@ enum RenderComposeFullGPUPhase {
             updateBuffer(composeParamBuf, with: &composeParamsTemplate)
             print(eye.summary)
         }
+        // Camera bloom is presentation only: zero in analysis compose.
+        composeParamsTemplate.cameraBloomStrength = (composeAnalysisMode == 0) ? config.cameraBloomStrengthArg : 0
+        composeParamsTemplate.cameraBloomRadiusPx = config.cameraBloomRadiusArg
+        updateBuffer(composeParamBuf, with: &composeParamsTemplate)
 
         var rgb = [UInt8](repeating: 0, count: outWidth * outHeight * 3)
         let composePixelOps = outWidth * outHeight
@@ -646,6 +650,9 @@ enum RenderComposeFullGPUPhase {
             pyrCmd.commit()
         } else if config.cameraFlareStrengthArg > 1e-6 || config.cameraDiffractionParams.x > 1e-6 {
             print("info: lens flare/diffraction use the legacy tap gather on this tiled compose route")
+        }
+        if composeLinearFullBuf == nil && config.cameraBloomStrengthArg > 1e-6 {
+            print("warn: --camera-bloom needs the full-frame linear compose route; ignored on this route")
         }
 
         if let fullComposeOutBuf {

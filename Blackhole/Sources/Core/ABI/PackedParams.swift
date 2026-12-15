@@ -678,6 +678,10 @@ struct ComposeParams {
     // Mirrors Params.diskPrecisionTexture for the GRMHD (FC3) visible cloud
     // texture in the compose cloud resolve.
     var diskPrecisionTexture: Float = 0
+    // Camera bloom (interpreter): strength (0 = off) and core radius in
+    // output pixels; read only by the full-frame compose pyramid routes.
+    var cameraBloomStrength: Float = 0
+    var cameraBloomRadiusPx: Float = 0
 }
 
 struct ComposeSolveParams {
@@ -739,7 +743,7 @@ func validatePackedParamsABIOrThrow() throws {
     let expectedSize = 768
     let expectedStride = 768
     let expectedAlignment = 16
-    let expectedComposeSize = 404
+    let expectedComposeSize = 412
     let expectedComposeStride = 416
     let expectedComposeAlignment = 16
     let expectedObserverSize = 128
@@ -828,6 +832,8 @@ func validatePackedParamsABIOrThrow() throws {
         "skyCatalogStarColorOffset": 392,
         "skyCatalogGain": 396,
         "diskPrecisionTexture": 400,
+        "cameraBloomStrength": 404,
+        "cameraBloomRadiusPx": 408,
     ]
     for (name, expected) in expectedComposeOffsets {
         guard composeOffsets[name] == expected else {
@@ -1056,5 +1062,7 @@ private func composeParamsCriticalOffsets() -> [String: Int] {
         "skyCatalogStarColorOffset": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.skyCatalogStarColorOffset) ?? -1,
         "skyCatalogGain": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.skyCatalogGain) ?? -1,
         "diskPrecisionTexture": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.diskPrecisionTexture) ?? -1,
+        "cameraBloomStrength": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.cameraBloomStrength) ?? -1,
+        "cameraBloomRadiusPx": MemoryLayout<ComposeParams>.offset(of: \ComposeParams.cameraBloomRadiusPx) ?? -1,
     ]
 }

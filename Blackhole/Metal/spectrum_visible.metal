@@ -78,6 +78,11 @@ struct ComposeParams {
     // texture in comp_apply_linear_cloud_from_raw.  Mirrors
     // Params.diskPrecisionTexture so the cloud resolve needs only C.
     float diskPrecisionTexture;
+    // Camera bloom (interpreter, full-frame compose routes only): energy-
+    // conserving wide scatter of the exposed image, out = mix(img, K * img, s).
+    // Strength s = 0 disables; radius is the kernel core width in output px.
+    float cameraBloomStrength;
+    float cameraBloomRadiusPx;
 };
 
 struct ComposeSolveParams {

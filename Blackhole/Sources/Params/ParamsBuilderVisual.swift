@@ -571,7 +571,7 @@ enum ParamsBuilderVisual {
         let cameraReadNoiseExplicit = cliArguments.contains("--camera-read-noise")
         var cameraReadNoiseArg = Float(max(0.0, doubleArg(
             "--camera-read-noise",
-            default: presentationModeID == 4 ? cameraReadNoiseDefault : Double(cameraCalibration.readNoise ?? Float(cameraReadNoiseDefault))
+            default: cinemaBloomLookSelected() ? 0.0 : presentationModeID == 4 ? cameraReadNoiseDefault : Double(cameraCalibration.readNoise ?? Float(cameraReadNoiseDefault))
         )))
         let cameraShotNoiseDefault: Double = {
             if presentationModeID == 4 { return 0.0 }
@@ -585,7 +585,7 @@ enum ParamsBuilderVisual {
         let cameraShotNoiseExplicit = cliArguments.contains("--camera-shot-noise")
         var cameraShotNoiseArg = Float(max(0.0, doubleArg(
             "--camera-shot-noise",
-            default: presentationModeID == 4 ? cameraShotNoiseDefault : Double(cameraCalibration.shotNoise ?? Float(cameraShotNoiseDefault))
+            default: cinemaBloomLookSelected() ? 0.0 : presentationModeID == 4 ? cameraShotNoiseDefault : Double(cameraCalibration.shotNoise ?? Float(cameraShotNoiseDefault))
         )))
         let cameraFlareDefault: Double = {
             if presentationModeID == 4 { return 0.0 }
@@ -597,7 +597,7 @@ enum ParamsBuilderVisual {
         }()
         let cameraFlareStrengthArg = Float(max(0.0, min(1.0, doubleArg(
             "--camera-flare",
-            default: presentationModeID == 4 ? cameraFlareDefault : Double(cameraCalibration.flareStrength ?? Float(cameraFlareDefault))
+            default: cinemaBloomLookSelected() ? 0.20 : presentationModeID == 4 ? cameraFlareDefault : Double(cameraCalibration.flareStrength ?? Float(cameraFlareDefault))
         ))))
         if cameraProfileID < 2 && cameraModelID != 2 && cameraFlareStrengthArg > 1e-6 {
             FileHandle.standardError.write(Data("warn: --camera-flare is only active for cinematic/photo camera profiles\n".utf8))
@@ -741,7 +741,7 @@ enum ParamsBuilderVisual {
                 fail("camera-raw requires --exposure-mode fixed for reproducible RAW-like audit output")
             }
         }
-        let exposureEVArg = doubleArg("--exposure-ev", default: 0.0)
+        let exposureEVArg = doubleArg("--exposure-ev", default: cinemaBloomLookSelected() ? -0.15 : 0.0)
         let photographicCalibrationName = stringArg("--photographic-calibration", default: "photometric").lowercased()
         switch photographicCalibrationName {
         case "photometric", "physical", "iso", "legacy":

@@ -143,6 +143,15 @@ func doubleArgAny(_ names: [String], default defaultValue: Double) -> Double {
     return defaultValue
 }
 
+/// `--look hdr-rich-bloom`: the hdr-rich tone curve (look 5) with the camera
+/// defaults the user approved as candidate C1 (docs/realism/
+/// interpreter_cinema_bloom_v1.md): bloom 0.22 at radius 32 px, flare 0.20,
+/// no read/shot noise, exposure -0.15 EV. Explicit flags still win.
+func cinemaBloomLookSelected() -> Bool {
+    guard let idx = cliArguments.firstIndex(of: "--look"), idx + 1 < cliArguments.count else { return false }
+    return cliArguments[idx + 1].lowercased() == "hdr-rich-bloom"
+}
+
 func stringArg(_ name: String, default defaultValue: String) -> String {
     guard let idx = cliArguments.firstIndex(of: name), idx + 1 < cliArguments.count else {
         return defaultValue

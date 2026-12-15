@@ -100,7 +100,7 @@ enum ParamsBuilderRuntime {
         case "eht": composeLookID = 2
         case "agx", "filmic": composeLookID = 3
         case "none", "linear": composeLookID = 4
-        case "hdr", "hdr-rich", "hdrrich": composeLookID = 5
+        case "hdr", "hdr-rich", "hdrrich", "hdr-rich-bloom": composeLookID = 5
         case "realistic", "natural", "observational": composeLookID = 6
         case "structure", "detail", "log-detail", "grmhd-detail": composeLookID = 7
         case "sensor", "sensor-filmic", "camera-filmic", "display-filmic": composeLookID = 8

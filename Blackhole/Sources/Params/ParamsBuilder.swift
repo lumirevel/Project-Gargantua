@@ -1629,6 +1629,8 @@ enum ParamsBuilder {
         config.cameraReadNoiseArg = cameraReadNoiseArg
         config.cameraShotNoiseArg = cameraShotNoiseArg
         config.cameraFlareStrengthArg = cameraFlareStrengthArg
+        config.cameraBloomStrengthArg = Float(max(0.0, min(1.0, doubleArg("--camera-bloom", default: cinemaBloomLookSelected() ? 0.22 : 0.0))))
+        config.cameraBloomRadiusArg = Float(max(1.0, min(512.0, doubleArg("--camera-bloom-radius", default: cinemaBloomLookSelected() ? 32.0 : 24.0))))
         config.cameraFNumberArg = cameraFNumberArg
         config.cameraISOArg = cameraISOArg
         config.cameraShutterSecondsArg = cameraShutterSecondsArg
