@@ -42,7 +42,11 @@ struct RenderResourcePolicy {
             config.composeAnalysisMode == 0 &&
             config.diskGrmhdDebugID == 0 &&
             // Profile 8 reads emit_phi/ct, which the 32-byte record drops.
-            config.realismProfileID != 8
+            config.realismProfileID != 8 &&
+            // A disk-time sweep re-evaluates the profile-7 source on the cached
+            // 64-byte records (refreshMRIAtlasSurfaceSource); keep them full
+            // even when the frame is large enough to prefer the lite record.
+            config.diskTimeSweepTimes.isEmpty
         let directLinearModelSafe =
             (config.diskPhysicsModeID == 0 && (config.diskModelResolved == "flow" || config.diskModelResolved == "atlas")) ||
             (config.diskPhysicsModeID == 3 &&
