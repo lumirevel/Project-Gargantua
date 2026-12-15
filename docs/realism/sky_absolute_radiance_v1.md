@@ -115,8 +115,14 @@ Gates:
 - **S2 exposure proportionality.** The ZAMO frame is rendered at E = 120
   and E = 480. Stars matched at the same pixel in both must number at
   least 10, and every per-star ratio must agree within 2%.
-- **S3 resolution invariance.** The ZAMO E = 120 median ratio at 960x540
-  and at 1920x1080 agree within 3%.
+- **S3 resolution invariance** (strengthened 2026-12-16, user decision).
+  - Render the ZAMO frame at 960x540 with E = 120 * (1920/960)^2 = 480.
+    A pixel collects a star's whole flux, so the 4x larger pixel solid
+    angle shows each star 4x dimmer; this exposure keeps the peaks at the
+    1920 frame's display codes.
+  - It must match at least 20 stars, as S1 requires.
+  - Its median ratio must agree with the 1920x1080 E = 120 median within
+    3%.
 - **S4 display modes unchanged.** `--background stars` (with catalog)
   and `off` at 1920x1080: the PNG and linear frame are byte-identical to
   a pre-change binary (`BH_REF_BIN`).
@@ -136,18 +142,26 @@ Characterization (unscored, 2026-12-16; binary at 078152c, S4 reference
 | S1 static | 33 stars, median 0.987, p10 0.981, p90 0.999 |
 | S1 prograde | 29 stars, median 0.989, p10 0.979, p90 1.000 |
 | S2 | 34 pairs, max deviation 1.70% |
-| S3 | median 0.991 (1920) vs 0.993 (960) |
+| S3 (as first drafted: 960 at E = 120) | median 0.991 (1920) vs 0.993 (960), but only 5 stars at 960 |
+| S3 (strengthened: 960 at E = 480, >= 20 stars) | 32 stars at 960, median 0.990 vs 0.991 (0.05% apart) |
 | S4 | byte-identical |
 | S5 | PASS |
 | S6 | recorded 100% in all 5 frames; static g 1.0197845..1.0197849, analytic 1.0197845 |
 
-Weak points to settle before the freeze (user decision):
-- **S3** rests on only 5 matched stars at 960 px. The draft sets no
-  minimum count, so a 960 frame with one star would pass.
-- **S2** has 0.3 percentage points of margin (1.70% vs 2%). The deviation
-  comes from 8-bit quantisation of the faint E = 120 wings, not from the
-  renderer: the f32 linear frame keeps no sky radiance, so the gate reads
-  the PNG.
+S3 history:
+- **Draft (960 at E = 120).** It rested on 5 stars, because the 960 stars
+  are 4x dimmer and most fell below the peak cut. It had no minimum
+  count.
+- **First strengthening attempt (E = 120/4 = 30).** It had the
+  pixel-radiance scaling inverted. 0 stars matched (FAIL), and the
+  diagnosis showed 960 peaks 4.8x darker at equal E.
+- **Fix: the exposure sign.** The intent (same display codes) and the
+  thresholds (>= 20 stars, 3%) are unchanged.
+
+Remaining weak point: S2 has 0.3 percentage points of margin (1.70% vs
+2%). The deviation comes from 8-bit quantisation of the faint E = 120
+wings, not from the renderer: the f32 linear frame keeps no sky
+radiance, so the gate reads the PNG. S2 stays as drafted (the user chose to strengthen S3 only).
 
 Changing either threshold after this characterization is a gate change
 and needs approval. The renderer is deterministic, so a formal run on the

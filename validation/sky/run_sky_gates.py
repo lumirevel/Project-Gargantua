@@ -41,6 +41,12 @@ E1, E2 = 120.0, 480.0
 S1_MIN_STARS, S1_MEDIAN, S1_P10_MIN, S1_P90_MAX = 20, (0.97, 1.03), 0.95, 1.05
 S2_TOL, S2_MIN_STARS = 0.02, 10
 S3_TOL = 0.03
+# A pixel collects a point star's whole flux, so its radiance is F/Omega_pix:
+# the half-width frame (4x Omega_pix) shows each star 4x dimmer and is
+# exposed at E1 * (1920/960)^2 to keep star peaks at the same display codes.
+# It must match as many stars as S1 requires.
+S3_WIDTH, S3_HEIGHT = 960, 540
+S3_EXPOSURE = E1 * (1920.0 / S3_WIDTH) ** 2
 S6_G_RELTOL = 1e-5
 
 
@@ -97,7 +103,7 @@ def main() -> int:
 
     a = meas(absolute(binp, out, "zamo_e120", 1920, 1080, E1), E1)
     b = meas(absolute(binp, out, "zamo_e480", 1920, 1080, E2), E2)
-    c = meas(absolute(binp, out, "zamo_e120_960", 960, 540, E1), E1)
+    c = meas(absolute(binp, out, "zamo_960", S3_WIDTH, S3_HEIGHT, S3_EXPOSURE), S3_EXPOSURE)
     st_png = absolute(binp, out, "static_e120", 1920, 1080, E1, ["--observer-frame", "static"])
     d = meas(st_png, E1)
     e = meas(absolute(binp, out, "prograde_e120", 1920, 1080, E1,
@@ -119,9 +125,9 @@ def main() -> int:
               max_dev=float(dev.max()) if pairs else None))
 
     gate("S3-resolution-invariant",
-         c["summary"]["matched"] > 0 and abs(c["summary"]["median"] / a["summary"]["median"] - 1.0) <= S3_TOL,
+         c["summary"]["matched"] >= S1_MIN_STARS and abs(c["summary"]["median"] / a["summary"]["median"] - 1.0) <= S3_TOL,
          dict(median_1920=a["summary"]["median"], median_960=c["summary"]["median"],
-              matched_960=c["summary"]["matched"]))
+              matched_960=c["summary"]["matched"], exposure_960=S3_EXPOSURE))
 
     ref = os.environ.get("BH_REF_BIN")
     if ref:
