@@ -1,0 +1,194 @@
+{
+  "version": 1,
+  "notes": "Hero-path golden set: the W13 2.5 deg MRI V2 scene (realism profile 7) as shipped on 2026-12-15. Runs the renderer binary directly (no run_pipeline.sh route defaults). Needs the MRI V2 atlas library (not in the repo); its SHA-256 is pinned below. See docs/realism/architecture_inventory_v0.md section 9.",
+  "library": {
+    "env": "BH_MRI_V2_LIBRARY",
+    "sha256": "793b4a1c0b7d69804392ddfff35daca89db08497cb0aea24d8b49a1cb347e3e7",
+    "bytes": 84213760,
+    "produced_by": "docs/realism/mri_shearing_box_time_v2*.md formal run (formal_time_v2/lib.bin)"
+  },
+  "common_args": [
+    "--realism-profile",
+    "mri-shearing-box-data-v1",
+    "--disk-model",
+    "atlas",
+    "--teff-model",
+    "grmhd-hybrid",
+    "--disk-mode",
+    "thin",
+    "--disk-atlas-density-blend",
+    "1.0",
+    "--disk-atlas-temp-scale",
+    "1.0",
+    "--disk-atlas-vr-scale",
+    "0.0",
+    "--disk-atlas-vphi-scale",
+    "1.0",
+    "--disk-turbulence",
+    "0.0",
+    "--disk-precision-texture",
+    "0.0",
+    "--disk-cloud-coverage",
+    "0.0",
+    "--disk-cloud-optical-depth",
+    "0.0",
+    "--teff-T0",
+    "18000",
+    "--teff-r0",
+    "4.8",
+    "--teff-p",
+    "0.72",
+    "--background",
+    "off",
+    "--fcol",
+    "1.0",
+    "--downsample",
+    "2",
+    "--tile-size",
+    "64",
+    "--metric",
+    "kerr",
+    "--spin",
+    "0.9",
+    "--rcp",
+    "13",
+    "--camX",
+    "26",
+    "--camY",
+    "0",
+    "--camZ",
+    "1.135",
+    "--fov",
+    "50.2",
+    "--disk-time",
+    "37"
+  ],
+  "cases": [
+    {
+      "name": "w13_cinema_1080p",
+      "purpose": "shipped look; at this size the renderer auto-selects the hdr32 direct route (collision buffer elided)",
+      "args": [
+        "--width",
+        "3840",
+        "--height",
+        "2160",
+        "--presentation-mode",
+        "cinema",
+        "--look",
+        "hdr-rich-bloom"
+      ]
+    },
+    {
+      "name": "w13_cinema_1080p_fullframe",
+      "purpose": "same frame on the collision64 full-frame route (--trace-hdr-direct off)",
+      "args": [
+        "--width",
+        "3840",
+        "--height",
+        "2160",
+        "--presentation-mode",
+        "cinema",
+        "--look",
+        "hdr-rich-bloom",
+        "--trace-hdr-direct",
+        "off"
+      ]
+    },
+    {
+      "name": "w13_cinema_1080p_linear32",
+      "purpose": "same frame through the hdr32 file-intermediate route; linear buffer is the physics guard",
+      "args": [
+        "--width",
+        "3840",
+        "--height",
+        "2160",
+        "--presentation-mode",
+        "cinema",
+        "--look",
+        "hdr-rich-bloom",
+        "--linear32-intermediate"
+      ],
+      "linear_out": true
+    },
+    {
+      "name": "w13_scientific_1080p_linear32",
+      "purpose": "scientific presentation: no look, no bloom, no camera; linear buffer must equal the cinema case",
+      "args": [
+        "--width",
+        "3840",
+        "--height",
+        "2160",
+        "--presentation-mode",
+        "scientific",
+        "--linear32-intermediate"
+      ],
+      "linear_out": true,
+      "linear_equals": "w13_cinema_1080p_linear32"
+    },
+    {
+      "name": "w13_sweep2_1080p",
+      "purpose": "disk-time sweep (trace once, re-compose per frame) at 1080p; needs the 64-byte collision route",
+      "args": [
+        "--width",
+        "3840",
+        "--height",
+        "2160",
+        "--presentation-mode",
+        "cinema",
+        "--look",
+        "hdr-rich-bloom",
+        "--trace-hdr-direct",
+        "off",
+        "--disk-time-sweep",
+        "37:38:1"
+      ],
+      "sweep_frames": 2
+    },
+    {
+      "name": "w13_cinema_4k_linear32",
+      "purpose": "shipped 4K still (8K internal); exercises the size-dependent route choice",
+      "args": [
+        "--width",
+        "7680",
+        "--height",
+        "4320",
+        "--presentation-mode",
+        "cinema",
+        "--look",
+        "hdr-rich-bloom",
+        "--camera-bloom-radius",
+        "64",
+        "--linear32-intermediate"
+      ],
+      "linear_out": true,
+      "heavy": true
+    },
+    {
+      "name": "w13_sweep2_4k",
+      "purpose": "4K disk-time sweep; guards 7d2d6b1 (64-byte records kept above 512 MiB)",
+      "args": [
+        "--width",
+        "7680",
+        "--height",
+        "4320",
+        "--presentation-mode",
+        "cinema",
+        "--look",
+        "hdr-rich-bloom",
+        "--camera-bloom-radius",
+        "64",
+        "--trace-hdr-direct",
+        "off",
+        "--disk-time-sweep",
+        "37:38:1"
+      ],
+      "sweep_frames": 2,
+      "heavy": true
+    }
+  ],
+  "rules": {
+    "linear": "byte-identical (SHA-256)",
+    "png": "byte-identical, else max_abs_diff <= 2 against the local golden copy",
+    "route": "trace path and compose path lines must match; a change is reported even when pixels match"
+  }
+}
