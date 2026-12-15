@@ -706,6 +706,16 @@ enum RenderSetup {
         let mriAtlasTransportCache = mriAtlasTransportCacheContract(
             config, params, setupFlags, resourcePolicy
         )
+        // Full-frame in-memory records are 64 B per pixel. Without the retired
+        // lite record there is no smaller in-memory format, so an oversized
+        // frame stops here with the route that does fit, instead of switching
+        // record format silently.
+        if setupFlags.effectiveUseInMemoryCollisions &&
+            resourcePolicy.workingSetCap > 0 &&
+            resourcePolicy.projectedFullComposeBytes > Int(Double(resourcePolicy.workingSetCap) * 0.92) {
+            let gib = { (b: Int) in String(format: "%.1f GiB", Double(b) / 1_073_741_824.0) }
+            fail("full-frame collision records need \(gib(resourcePolicy.projectedFullComposeBytes)), over 92% of the \(gib(resourcePolicy.workingSetCap)) GPU working set; use --linear32-intermediate (tiled trace + HDR file, same record) or a smaller frame")
+        }
         if config.observerWorldlineEnabled && !setupFlags.effectiveUseDirectLinear {
             fail("observer worldline shutter requires the validated direct-linear HDR path; \(resourcePolicy.directLinearUnsafeReason)")
         }

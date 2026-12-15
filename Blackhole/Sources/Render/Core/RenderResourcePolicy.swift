@@ -67,6 +67,7 @@ struct RenderResourcePolicy {
             if config.composeAnalysisMode != 0 && !thinVisibleReferenceDebugSafe { return "analysis mode requires collision fields" }
             if config.diskGrmhdDebugID != 0 { return "GRMHD debug output requires collision fields" }
             if !directLinearModelSafe { return "disk model is not validated for direct HDR" }
+            if !config.diskTimeSweepTimes.isEmpty { return "disk-time sweep re-composes from collision records" }
             return ""
         }()
         directLinearTraceSafe =
@@ -76,7 +77,10 @@ struct RenderResourcePolicy {
             !config.visibleModeEnabled &&
             (config.composeAnalysisMode == 0 || thinVisibleReferenceDebugSafe) &&
             config.diskGrmhdDebugID == 0 &&
-            directLinearModelSafe
+            directLinearModelSafe &&
+            // A disk-time sweep re-composes every frame from the cached
+            // collision records, so it needs the route that keeps them.
+            config.diskTimeSweepTimes.isEmpty
         workingSetCap = Int(min(device.recommendedMaxWorkingSetSize, UInt64(Int.max)))
         outWidth = config.width / config.downsampleArg
         outHeight = config.height / config.downsampleArg
@@ -129,17 +133,15 @@ struct RenderResourcePolicy {
         (workingSetCap <= 0 || projectedDirectLinearBytes <= Int(Double(workingSetCap) * 0.92))
     }
 
+    /// The 32-byte lite record is retired (docs/realism/route_consolidation_v1.md):
+    /// every route keeps the 64-byte CollisionInfo record. These stay as
+    /// constant-false functions until the lite code is deleted.
     func inMemoryCollisionLiteEnabled(directLinearEnabled: Bool) -> Bool {
-        useInMemoryCollisions &&
-        !directLinearEnabled &&
-        collisionLite32Safe &&
-        ((workingSetCap > 0 && projectedFullComposeBytes > Int(Double(workingSetCap) * 0.92)) ||
-         outSize >= (512 * 1024 * 1024))
+        false
     }
 
     func collisionLite32Enabled(directLinearEnabled: Bool, useLinear32Intermediate: Bool) -> Bool {
-        (useLinear32Intermediate && !useInMemoryCollisions && collisionLite32Safe) ||
-        inMemoryCollisionLiteEnabled(directLinearEnabled: directLinearEnabled)
+        false
     }
 
     func traceStride(collisionLite32Enabled: Bool) -> Int {
