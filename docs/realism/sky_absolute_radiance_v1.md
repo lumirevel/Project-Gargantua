@@ -1,13 +1,13 @@
-# Sky Absolute Radiance V1 (DRAFT, characterized, not validated)
+# Sky Absolute Radiance V1 (gates FROZEN 2026-12-16, formal run pending)
 
 Status: draft contract.
 - Implemented and characterized: the model (sections 2-4), the observer
   shift (section 7) and ownership (section 8).
-- Open: the gates in section 5 pass as drafted; freezing them needs user
-  approval before the formal run.
+- Gates: section 5 is frozen, approved by the user on 2026-12-16 before
+  the formal run, with S3 as strengthened and S2 as drafted.
 - Documented systematics: V vs Y (section 9) and diffuse light
   (section 10).
-- Nothing here is validated yet.
+- Nothing here is validated until the formal run (section 11) passes.
 
 Decision (user, 2026-12-16): background-sky option (a). The sky gets an
 absolute radiance scale in the same SI units as the disk, and the
@@ -93,7 +93,15 @@ hero frame has a black sky. Showing the stars needs about 15 more stops of
 exposure, and the disk then clips completely. That is the real-camera
 result.
 
-## 5. Gates (thresholds as drafted; freeze awaits user approval)
+## 5. Gates (FROZEN 2026-12-16, user approval)
+
+Formal-run setup, fixed with the freeze:
+- `BH_BIN` is built from the commit that records the freeze.
+- `BH_REF_BIN` for S4 is a build of 5ec880c, the last commit before the
+  observer shift. It comes after the nebula default change (a6adb9b). Its
+  `stars`/`off` modes were shown byte-identical to the pre-sky binary in
+  the prototype (section 4).
+- Catalog: `hipparcos_galactic_n64.bin` (sky-star-catalog-v1).
 
 Runner: `validation/sky/run_sky_gates.py`, registry id `sky-absolute-v1`
 (tier gpu).
