@@ -160,3 +160,71 @@ How the log transform treats zero flux is a convention: the floor value, or a
 transform that admits zeros. A production contract must fix that convention
 before its gates are set. The S5 threshold and the S1 standard error at large
 radius also need recharacterizing on this library.
+
+## Zero-flux floor study (unscored prototype)
+
+**Setup**
+
+- The six-orbit library was rebuilt with three floors on F/⟨F⟩ before the log.
+  The rebuilds used a prototype copy of the builder whose only change is the
+  floor constant (`~/bh_toolchain/mri_tools/proto_floor/`).
+  - 1e-4: the current builder. This rebuild is byte-identical to the
+    repo-built library.
+  - e⁻⁶ = 2.48e-3: the renderer's lnF clamp. Values below it already render at
+    the lower T_eff clamp.
+  - 1e-2.
+- Source cells were pooled over all 600 maps. Each map was normalized to
+  E[F] = 1, as the synthesis is.
+- The synthesis was sampled with the Python reference at 2 × 10⁶ points
+  (r 1.3–8 r_s, all φ, t 0–5000 M).
+
+**Source cells**
+
+- 1.2e-5 are exactly zero.
+- 3.3e-5 lie below e⁻⁶.
+- 1.0e-4 lie below 1e-2.
+
+| Floor | Source skew ln F | Synthesis skew ln F | Synthesis P(ln F < −3) | Synthesis P(ln F < −4.5) | Synthesis clamp fraction | Synthesis T_eff factor, 1e-4 quantile |
+|---|---|---|---|---|---|---|
+| 1e-4 | −1.29 | −0.66 | 3.1e-4 | 3.2e-5 | 7.5e-6 | 0.398 |
+| e⁻⁶ | −1.22 | −0.64 | 2.9e-4 | 1.6e-5 | 0 | 0.415 |
+| 1e-2 | −1.18 | −0.63 | 2.5e-4 | 3.5e-6 | 0 | 0.427 |
+
+The source has P(ln F < −3) = 8.9e-4 and P(ln F < −4.5) = 1.2e-4 for every
+floor.
+
+**Source T_eff factor**
+
+The T_eff factor is clamp(F^{1/4}, e^±1.5).
+
+- The quantiles are the same for the floors 1e-4 and e⁻⁶, by construction:
+  - 1e-4: 0.314
+  - 1e-3: 0.480
+  - 0.01: 0.645
+  - 0.5: 0.989
+  - 0.99: 1.224
+  - 0.999: 1.289
+- The 1e-2 floor changes the 1e-4 quantile, from 0.314 to 0.316.
+
+**Findings**
+
+1. **The floor e⁻⁶ is observable-neutral.**
+   - Each source map renders identically under it and under the current
+     floor.
+   - It removes the clamp events.
+   - It changes the synthesis only beyond its 1e-4 quantile.
+   - The 1e-2 floor alters the source observable and the dark tail further.
+   - Recommended convention: floor F/⟨F⟩ at e⁻⁶, matching the renderer clamp.
+2. **Separate issue: the synthesis halves the one-point skew. This holds for
+   every floor.**
+   - Skew ln F is −0.65 in the synthesis and −1.2 to −1.3 in the source.
+   - The dark tail is under-represented. P(ln F < −3) is 3e-4 against 9e-4.
+   - The bright tail is over-represented. The T_eff factor's 0.99 quantile is
+     1.258 against 1.224, and its 0.999 quantile is 1.352 against 1.289.
+   - The mean T_eff factor agrees: 0.977 against 0.979.
+   - Cause: two placements overlap at every point, with weights sin and cos.
+     The sd is matched by construction (sin² + cos² = 1), but the third moment
+     is scaled by sin³ + cos³ < 1.
+   - The V1 gates test only sd (S2). Restoring the marginal needs a design
+     change, for example a quantile (anamorphosis) map from the synthesized
+     Gaussian-like value to the source distribution.
