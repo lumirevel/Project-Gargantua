@@ -229,3 +229,91 @@ The T_eff factor is clamp(F^{1/4}, e^±1.5).
    - The V1 gates test only sd (S2). Restoring the marginal needs a design
      change, for example a quantile (anamorphosis) map from the synthesized
      Gaussian-like value to the source distribution.
+
+## Marginal restoration by Gaussian anamorphosis (unscored prototype)
+
+The builder now floors F/⟨F⟩ at e⁻⁶ (`--flux-floor`, commit `9e52b1f`). That
+library is the baseline here. The prototype lives in
+`~/bh_toolchain/mri_tools/proto_gauss/`; it wraps the repo builder and changes
+nothing in the repo.
+
+### Method
+
+1. **Normal scores.** Each source value v is replaced by its normal score
+   Φ⁻¹(rank). Ties share their mid rank. The synthesis then blends Gaussian
+   values with its unchanged windows and interpolation.
+2. **Standardization.** The blended value z is standardized with its sampled
+   mean and sd. That mean is about −0.49, the ΣlnM term the prototype still
+   subtracts.
+3. **Back-transform.** z is mapped back through the pooled source quantile
+   function: ln F = Q(Φ(z)). Q is built from all 600 maps, each normalized to
+   E[F] = 1, and tabulated at 4097 points on z ∈ [−6, 6].
+
+Two ways to compute the normal scores were tried:
+
+- **Pooled:** one ranking over all maps.
+- **Per map:** each map is ranked on its own.
+
+### One-point results
+
+Sampled at 6 × 10⁵ points, r 1.3–8 r_s.
+
+| | sd ln F | skew | excess kurtosis | P(ln F < −3) | P(ln F < −2) | T_eff q 1e-4 | q 1e-3 | q 0.01 | q 0.99 | q 0.999 | mean T_eff |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Source | 0.523 | −1.22 | 4.08 | 9.0e-4 | 5.9e-3 | 0.314 | 0.480 | 0.645 | 1.224 | 1.289 | 0.979 |
+| Baseline (ln blend) | 0.524 | −0.64 | 1.36 | 3.0e-4 | 3.2e-3 | 0.420 | 0.541 | 0.672 | 1.258 | 1.351 | 0.977 |
+| Anamorphosis, pooled scores | 0.550 | −1.75 | 7.87 | 2.0e-3 | 9.0e-3 | 0.223 | 0.407 | 0.616 | 1.211 | 1.267 | 0.979 |
+| **Anamorphosis, per-map scores** | **0.520** | **−1.13** | **3.32** | **7.0e-4** | **5.4e-3** | **0.342** | **0.494** | **0.649** | **1.2245** | **1.290** | **0.979** |
+
+**Pooled scores overshoot.**
+
+- The maps differ in contrast: per-map sd ln F has a coefficient of variation
+  of 0.31.
+- Pooled scores keep that spread, so the blend is slightly skewed (−0.20).
+- The steep lower tail of Q amplifies that skew.
+
+**Per-map scores give a blend that is Gaussian to sampling accuracy** (skew
+0.01, excess kurtosis −0.03).
+
+- The back-transformed field matches the source sd, P(ln F < −2), and the
+  T_eff factor from its 0.01 to its 0.999 quantile.
+- The deepest tail is still slightly short:
+  - P(ln F < −3) is 7e-4 against 9e-4.
+  - The T_eff factor's 1e-4 quantile is 0.342 against 0.314.
+
+### Checks (per-map scores)
+
+- **Expectation.** ln E[F] per radius bin is +0.0005, +0.0009, +0.0013 and
+  −0.0007, each within about 1 SE. E[F] = 1 follows from Q, because every map
+  is normalized to E[F] = 1, so the ln M table is not needed for the mean.
+- **Temporal.** Comoving ACF at 3 r_s, lags 0.02–0.24 orbit:
+
+  | | 0.02 | 0.04 | 0.06 | 0.10 | 0.16 | 0.24 |
+  |---|---|---|---|---|---|---|
+  | Anamorphosis | 0.734 | 0.399 | 0.260 | 0.178 | 0.099 | 0.023 |
+  | Baseline | 0.739 | 0.381 | 0.235 | 0.176 | 0.096 | 0.028 |
+
+- **Local contrast.** The sd of ln F over 0.1 rad arcs at 3 r_s has the same
+  mean, 0.383. Its spread across arcs and times is larger: coefficient of
+  variation 0.48 against 0.44 for the baseline.
+- **Morphology.** All periodicity guards pass on slices t = 0 and 1234.5 M.
+  The hash-zero control fails 2 guards.
+
+### Design implications for the shader
+
+- **Data.** The library stores per-map normal scores in place of ln F.
+- **Synthesis.**
+  - The synthesis keeps its windows, interpolation and ρ₁ normalization.
+  - It drops the ln M subtraction. Σ w v is then ≈ N(0, 1).
+  - It looks up ln F = Q(Φ(z)) in one 1-D table: a single texture row of
+    4096 texels in place of the 2 × 299 × 9 × 33 ln M block.
+- **Interpretation.** The per-map scores trade per-map contrast for marginal
+  fidelity.
+  - Every source map then contributes the pooled distribution.
+  - A void episode in one map still shapes the field's morphology. Its depth,
+    however, is set by the pooled Q, not by that map.
+- **To characterize before a contract:**
+  - The blend sd. It is 0.994 here, measured on the prototype that still
+    subtracts ln M.
+  - The deep-tail shortfall.
+  - The GPU table resolution.
