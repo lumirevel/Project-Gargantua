@@ -317,3 +317,61 @@ Sampled at 6 × 10⁵ points, r 1.3–8 r_s.
     subtracts ln M.
   - The deep-tail shortfall.
   - The GPU table resolution.
+
+## v2 implementation (`local-realization-mosaic-time-v2`, unscored)
+
+Code: builder `9294c37` and shader/loader `cb67574`. Library
+`~/bh_toolchain/mri_work/v2/lib_v2.bin`: two seeds × 300 maps, the e⁻⁶ floor,
+and per-map normal scores.
+
+**Calibration.** The blend has mean 0.0136 and sd 0.9932, measured at 4 × 10⁵
+deterministic probe points. Its builder probe gives E[F] = 1.0015 (SE ≈ 0.004).
+The v2 build takes 4 s, because no ln M table is built; the v1 build takes
+about 100 s.
+
+### Regression
+
+The v1 path is unchanged:
+
+- **Texture.** The formal V1 library, rebuilt with `--marginal ln --flux-floor 1e-4`,
+  is byte-identical to the formal V1 texture.
+- **C1 renders.** Its C1 renders at disk-time 0 and 50 have byte-identical
+  collision buffers and PNGs.
+- **Profile 7.** The default profile-7 probe (M6) is byte-identical to the
+  `cbbe5a0` baseline.
+
+### v2 numbers
+
+The V1 thresholds are listed for orientation only.
+
+| Item | v2 | V1 threshold |
+|---|---|---|
+| C1 GPU/Python ratio, absolute | 2.6e-4, 2.4e-4 | 1e-3 |
+| C1 flipped-sign rms | 0.256 | ≥ 0.05 |
+| D1 wrap median | 0.962 | ≥ 0.9 |
+| S1 max \|ln E[F]\| | 0.0017 ± 0.0007 | 0.005 |
+| S2 sd / emulation − 1 | +0.2 % to +1.0 % | 3 % |
+| S3 max \|ACF − emulation\| | 0.0074 | 0.03 |
+| S4 guards; control | pass on both slices; fails 2 | — |
+| I1 edges | 2.1 % | 3 % |
+| I2 rms, mean | 0.0237, −0.0012 | 0.045, 0.01 |
+| I3 M9′ slope, rms | −0.0005, 0.0095 | V1.1 |
+
+### One-point distribution
+
+These are per radius bin. The T_eff factor is clamp(F^{1/4}, e^±1.5).
+
+| | skew ln F | T_eff q 1e-4 | 1e-3 | 0.01 | 0.5 | 0.99 | 0.999 |
+|---|---|---|---|---|---|---|---|
+| Source | −1.22 | 0.314 | 0.480 | 0.645 | 0.989 | 1.224 | 1.289 |
+| v2, five bins (range) | −1.11 to −1.16 | 0.338–0.357 | 0.490–0.497 | 0.645–0.649 | 0.988–0.989 | 1.224–1.226 | 1.286–1.289 |
+| v1 ln blend (same maps) | −0.64 | 0.420 | 0.541 | 0.672 | 0.980 | 1.258 | 1.351 |
+
+### Clamp fraction
+
+The v2 clamp fraction is 1.3e-5 to 2.8e-5. These samples are the source's
+floor mass: 3.3e-5 of the source cells lie below e⁻⁶. In the source map, those
+cells render at the same lower T_eff clamp. They are not a synthesis overflow.
+
+A v2 contract therefore needs a range gate that compares the clamp fraction
+with the source floor fraction. The V1 S5 bound of 1e-5 does not apply to v2.
