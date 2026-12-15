@@ -1189,7 +1189,10 @@ static inline ThinSpectralEmission comp_thin_spectral_emission(const CollisionIn
     bool thinVisibleReference = false;
     if ((comp_thin_physical_active(C) || comp_thin_hybrid_debug_active(C)) && FC_PHYSICS_MODE == 0u) {
         float rNorm = comp_emit_radius_norm(rec, P);
-        float fCol = ((C.realismProfile >= 2u && C.realismProfile != 8u) || comp_thin_hybrid_debug_active(C)) ? max(P.diskColorFactor, 1.24) : max(P.diskColorFactor, 1.0);
+        // Profile 7 (MRI data route) honors --fcol down to 1: its T_eff range sits
+        // where the colour correction is ~1 (mri_profile7_color_factor_v1.md).
+        // Other profiles >= 2 keep their 1.24 floor.
+        float fCol = ((C.realismProfile >= 2u && C.realismProfile != 8u && C.realismProfile != 7u) || comp_thin_hybrid_debug_active(C)) ? max(P.diskColorFactor, 1.24) : max(P.diskColorFactor, 1.0);
         thinVisibleReference = (P.visibleTeffModel == 3u || P.visibleTeffModel == 4u);
         // CollisionInfo.T is the source layer's authoritative T_eff before
         // color correction. Compose may transform that spectrum to the
@@ -1604,7 +1607,7 @@ static inline ThinHybridRealismSample comp_thin_hybrid_sample(const CollisionInf
     s.radialTau = micro.radialTau;
 
     float tempShift = micro.tempShift;
-    float fCol = ((C.realismProfile >= 2u && C.realismProfile != 8u) || comp_thin_hybrid_debug_active(C)) ? max(P.diskColorFactor, 1.24) : max(P.diskColorFactor, 1.0);
+    float fCol = ((C.realismProfile >= 2u && C.realismProfile != 8u && C.realismProfile != 7u) || comp_thin_hybrid_debug_active(C)) ? max(P.diskColorFactor, 1.24) : max(P.diskColorFactor, 1.0);
     float baseTeff = max(rec.T, 0.0);
     float sourceColorTemp = max(baseTeff * fCol * tempShift, 1.0);
     s.observedTemp = max(sourceColorTemp * s.g, 1.0);

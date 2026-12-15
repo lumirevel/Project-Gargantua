@@ -2477,7 +2477,9 @@ apply_science_regime_defaults() {
       append_swift_default --teff-T0 "18000"
       append_swift_default --teff-r0 "4.8"
       append_swift_default --teff-p "0.72"
-      append_swift_default --fcol "1.25"
+      # T_eff < 3e4 K on >= 99 % of hits at these defaults: colour correction
+      # ~1 (docs/realism/mri_profile7_color_factor_v1.md).
+      append_swift_default --fcol "1.0"
       append_swift_default --background "off"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
