@@ -651,7 +651,7 @@ enum ParamsBuilder {
         requireMRIContract: realismProfileID == 7
     )
     if !diskTimeSweepTimes.isEmpty && realismProfileID == 7 && !diskAtlasResource.isTimeMosaic {
-        fail("--disk-time-sweep on the MRI route needs a \(ParamsBuilderAssets.mriMosaicTimeContract) library in --disk-atlas", code: 2)
+        fail("--disk-time-sweep on the MRI route needs a local-realization-mosaic-time library in --disk-atlas", code: 2)
     }
     if diskAtlasResource.isMosaic && !diskAtlasStackPathArg.isEmpty {
         fail("an MRI mosaic atlas (\(ParamsBuilderAssets.mriMosaicContract)) cannot be combined with --disk-atlas-stack")

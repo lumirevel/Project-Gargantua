@@ -1674,7 +1674,7 @@ static inline float2 disk_mri_atlas_surface_source_footprint(float r,
 }
 
 // ---------------------------------------------------------------------------
-// Atlas mode 4: local-realization-mosaic-time-v1
+// Atlas mode 4: local-realization-mosaic-time-v1 / -v2
 // (docs/realism/mri_time_evolving_mosaic_v1_design.md).  The texture is a
 // library, not an atlas: header / radial s(r) / inverse r(s) / lnM(w,f) /
 // shearing-periodic wrap / snapshot blocks (lnM per snapshot pair), written by
@@ -1714,8 +1714,9 @@ struct MosaicTimeHeader {
     uint nSeq, nSnap, tileNY, tileNX;
     float dtSnap, qBox, rho1, life, spin, rIscoM;
     uint nR, nS, nW, nF;
-    float rNormMin, rNormMax, sMax;
+    float rNormMin, rNormMax, sMax, zMax;
     uint rowRadial, rowInverse, rowLnM, rowLib, rowWrap, blocksPerRow;
+    uint marginal, rowQuantile, nQ;   // marginal 0: v1 ln blend + lnM; 1: v2 anamorphosis
     float boxLx, boxLy;
 };
 
@@ -1728,10 +1729,10 @@ static inline MosaicTimeHeader mosaic_time_header(texture2d<float, access::sampl
     H.tileNX = uint(h1.x); H.dtSnap = h1.y; H.qBox = h1.z; H.rho1 = h1.w;
     H.life = h2.x; H.spin = h2.y; H.rIscoM = h2.w;
     H.nR = uint(h3.x); H.rNormMin = h3.y; H.rNormMax = h3.z; H.nS = uint(h3.w);
-    H.sMax = h4.y; H.nW = uint(h4.z); H.nF = uint(h4.w);
+    H.zMax = h4.x; H.sMax = h4.y; H.nW = uint(h4.z); H.nF = uint(h4.w);
     H.rowRadial = uint(h5.x); H.rowInverse = uint(h5.y); H.rowLnM = uint(h5.z); H.rowLib = uint(h5.w);
     H.boxLx = h6.x; H.boxLy = h6.y; H.blocksPerRow = uint(h6.z);
-    H.rowWrap = uint(h7.x);
+    H.rowWrap = uint(h7.x); H.marginal = uint(h7.y); H.rowQuantile = uint(h7.z); H.nQ = uint(h7.w);
     return H;
 }
 
@@ -1787,7 +1788,8 @@ static inline float mosaic_time_lnm(texture2d<float, access::sample> tex,
     return (1.0 - a) * (1.0 - b) * t00 + a * (1.0 - b) * t01 + (1.0 - a) * b * t10 + a * b * t11;
 }
 
-// Expectation-normalised ln F at (r/r_s, BL phi, BL time tM in M).
+// ln F at (r/r_s, BL phi, BL time tM in M).  v1: expectation-normalised ln F blend;
+// v2: the blend of per-map normal scores is mapped through the source quantile table.
 static inline float disk_mri_mosaic_time_ln_f(float rNorm, float phi, float tM,
                                               texture2d<float, access::sample> tex) {
     MosaicTimeHeader H = mosaic_time_header(tex);
@@ -1843,9 +1845,15 @@ static inline float disk_mri_mosaic_time_ln_f(float rNorm, float phi, float tM,
                 float v = ((1.0 - f) * va + f * vb) / sqrt((1.0 - f) * (1.0 - f) + f * f + 2.0 * f * (1.0 - f) * H.rho1);
                 float w = ws * wt * wp;
                 acc += w * v;
-                lnn += mosaic_time_lnm(tex, H, w, f, seq, n0);
+                if (H.marginal == 0u) {
+                    lnn += mosaic_time_lnm(tex, H, w, f, seq, n0);
+                }
             }
         }
+    }
+    if (H.marginal != 0u) {
+        float lnF = mosaic_time_table(tex, H.rowQuantile, H.nQ, (acc + H.zMax) / (2.0 * H.zMax)).x;
+        return clamp(lnF, -6.0, 6.0);
     }
     return clamp(acc - lnn, -6.0, 6.0);
 }

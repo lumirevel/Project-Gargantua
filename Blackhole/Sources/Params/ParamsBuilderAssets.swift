@@ -26,7 +26,7 @@ struct DiskAtlasResourceResolution {
     /// Spin a Kerr relativistic-local-box mosaic was built for (nil for the
     /// Newtonian q = 1.5 tile scale).  The tile extents depend on the spin.
     var mosaicKerrSpin: Double? = nil
-    /// True when the texture is a validated local-realization-mosaic-time-v1
+    /// True when the texture is a validated local-realization-mosaic-time-v1 or -v2
     /// library (atlas mode 4, docs/realism/mri_time_evolving_mosaic_v1_design.md):
     /// ln F is synthesised per hit at its emission time, so the field evolves.
     var isTimeMosaic: Bool = false
@@ -1002,6 +1002,9 @@ enum ParamsBuilderAssets {
 
     static let mriMosaicContract = "local-realization-mosaic-v1"
     static let mriMosaicTimeContract = "local-realization-mosaic-time-v1"
+    /// v2: same layout and synthesis, per-map normal scores + source quantile table.
+    static let mriMosaicTimeContractV2 = "local-realization-mosaic-time-v2"
+    static let mriMosaicTimeContracts: Set<String> = [mriMosaicTimeContract, mriMosaicTimeContractV2]
 
     /// Returns the declared sidecar contract.  A mosaic payload is validated by
     /// validateMRIMosaicAtlasResource / validateMRIMosaicTimeResource before use.
@@ -1036,7 +1039,7 @@ enum ParamsBuilderAssets {
         guard let sidecarData = try? Data(contentsOf: sidecarURL, options: [.mappedIfSafe]),
               let sidecar = try? JSONDecoder().decode(MRIMosaicTimeSidecar.self, from: sidecarData),
               let activeBuilder = activeMosaicTimeBuilderHash(),
-              sidecar.contract == mriMosaicTimeContract,
+              mriMosaicTimeContracts.contains(sidecar.contract),
               sidecar.schemaVersion == 1,
               sidecar.model == "mri-shearing-box-disk-v1",
               sidecar.width == width, width == 4096,
@@ -1045,10 +1048,10 @@ enum ParamsBuilderAssets {
               sidecar.atlasSHA256 == sha256Hex(data),
               sidecar.scientificPromotion == false,
               sidecar.arbitraryNoiseInjected == false,
-              sidecar.mapping.contract == mriMosaicTimeContract,
+              sidecar.mapping.contract == sidecar.contract,
               sidecar.builder.name == "build_mri_mosaic_time_library.py",
               sidecar.builder.scriptSHA256 == activeBuilder else {
-            fail("MRI mosaic-time library requires a hash-bound \(mriMosaicTimeContract) sidecar from the active builder")
+            fail("MRI mosaic-time library requires a hash-bound local-realization-mosaic-time sidecar from the active builder")
         }
         guard sidecar.mapping.sequences >= 1, sidecar.mapping.snapshotsPerSequence >= 2,
               sidecar.sources.count == sidecar.mapping.sequences * sidecar.mapping.snapshotsPerSequence
@@ -1065,13 +1068,18 @@ enum ParamsBuilderAssets {
                 fail("MRI mosaic-time source snapshot is missing or changed: \(source.path)")
             }
         }
-        // Header texel 0 carries the layout version and the packed counts.
-        let header = data.withUnsafeBytes { raw -> SIMD4<Float> in
-            raw.bindMemory(to: SIMD4<Float>.self)[0]
+        // Header texel 0 carries the layout version and the packed counts;
+        // texel 7.y the marginal convention (0: v1 ln + lnM, 1: v2 quantile table).
+        let (header, header7) = data.withUnsafeBytes { raw -> (SIMD4<Float>, SIMD4<Float>) in
+            let texels = raw.bindMemory(to: SIMD4<Float>.self)
+            return (texels[0], texels[7])
         }
+        let isV2 = sidecar.contract == mriMosaicTimeContractV2
         guard header.x == 4.0,
               Int(header.y) == sidecar.mapping.sequences,
-              Int(header.z) == sidecar.mapping.snapshotsPerSequence else {
+              Int(header.z) == sidecar.mapping.snapshotsPerSequence,
+              header7.y == (isV2 ? 1.0 : 0.0),
+              !isV2 || (header7.w >= 2.0 && header7.w <= 4096.0) else {
             fail("MRI mosaic-time library header does not match its sidecar")
         }
         return sidecar.mapping.kerrSpin
@@ -1165,7 +1173,7 @@ enum ParamsBuilderAssets {
                 let loaded = try loadDiskAtlas(path: path, widthOverride: widthOverride, heightOverride: heightOverride)
                 let declared = requireMRIContract ? atlasDeclaredContract(path: path) : nil
                 let isMosaic = declared == mriMosaicContract
-                let isTimeMosaic = declared == mriMosaicTimeContract
+                let isTimeMosaic = declared.map { mriMosaicTimeContracts.contains($0) } ?? false
                 var mosaicKerrSpin: Double? = nil
                 if isTimeMosaic {
                     mosaicKerrSpin = validateMRIMosaicTimeResource(
