@@ -1,0 +1,86 @@
+{
+  "schema": "blackhole-gate-registry-v1",
+  "notes": "Contract -> gate -> threshold. Run with validation/run_gates.py. Tiers: static (CPU, no build), build (CPU, needs a current Release build), formal-data (CPU, re-evaluates recorded formal runs kept outside the repo; evaluators write into a fresh symlink mirror, never into the record), gpu (renders). Thresholds live in the named script; 'threshold' repeats them for reading only.",
+  "gates": [
+    {
+      "id": "compose-param-ownership",
+      "tier": "static",
+      "contract": "docs/realism/physics_interpreter_boundary_v1.md",
+      "cmd": ["python3", "Blackhole/scripts/validate_compose_param_ownership.py", "--root", "{repo}"],
+      "threshold": "every ComposeParams field owned; no compose function reads physics and interpreter fields outside the recorded allowances"
+    },
+    {
+      "id": "compose-param-ownership-selftest",
+      "tier": "static",
+      "contract": "docs/realism/physics_interpreter_boundary_v1.md",
+      "cmd": ["python3", "Blackhole/scripts/validate_compose_param_ownership.py", "--root", "{repo}", "--self-test"],
+      "threshold": "planted physics*exposure function is detected"
+    },
+    {
+      "id": "scene-files-expand",
+      "tier": "build",
+      "contract": "docs/realism/scene_file_v1.md",
+      "cmd": ["bash", "validation/scene_expand.sh"],
+      "needs_env": ["BH_BIN", "BH_MRI_V2_LIBRARY"],
+      "threshold": "every scenes/**/*.json expands with --print-scene-args"
+    },
+    {
+      "id": "pipeline-argv",
+      "tier": "build",
+      "contract": "docs/realism/model_presets_v1.md",
+      "cmd": ["python3", "Blackhole/scripts/pipeline_argv_snapshot.py", "--repo", "{repo}", "--check", "tests/baseline/pipeline_argv_v1.json"],
+      "needs_env": ["BH_DERIVED_DATA_PATH"],
+      "threshold": "run_pipeline.sh binary argv for 25 regimes x 3 variants equals the baseline"
+    },
+    {
+      "id": "mri-time-v2-formal",
+      "tier": "formal-data",
+      "contract": "docs/realism/mri_local_realization_mosaic_time_v2.md",
+      "cmd": ["python3", "-I", "validation/mri/eval_time_v2.py", "{repo}", "{mirror:~/bh_toolchain/mri_work/formal_time_v2}"],
+      "expect_json": {"file": "gates.json", "key": "allPass"},
+      "threshold": "C1-C4, D1-D2, S1-S5, I1-I3 as coded in eval_time_v2.py"
+    },
+    {
+      "id": "mri-time-v1-formal",
+      "tier": "formal-data",
+      "contract": "docs/realism/mri_local_realization_mosaic_time_v1.md",
+      "cmd": ["python3", "-I", "validation/mri/eval_time_v1.py", "{repo}", "{mirror:~/bh_toolchain/mri_work/formal_time_v1}"],
+      "expect_json": {"file": "gates.json", "key": "allPass"},
+      "threshold": "as coded in eval_time_v1.py"
+    },
+    {
+      "id": "mri-fcol-v1-formal",
+      "tier": "formal-data",
+      "contract": "docs/realism/mri_profile7_color_factor_v1.md",
+      "cmd": ["python3", "-I", "validation/mri/fcol/eval_fcol.py", "{mirror:~/bh_toolchain/mri_work/formal_fcol_v1}"],
+      "expect_json": {"file": "gates.json", "key": "allPass"},
+      "threshold": "F1-F5 as coded in eval_fcol.py"
+    },
+    {
+      "id": "hero-golden-quick",
+      "tier": "gpu",
+      "contract": "tests/baseline/hero_manifest.json",
+      "cmd": ["python3", "Blackhole/scripts/hero_golden.py", "verify", "--bin", "{bin}", "--golden-dir", "~/bh_toolchain/golden_hero_route", "--skip-heavy"],
+      "needs_env": ["BH_BIN", "BH_MRI_V2_LIBRARY"],
+      "needs_path": ["~/bh_toolchain/golden_hero_route"],
+      "threshold": "linear byte-identical, PNG max_abs <= 2, routes unchanged (1080p cases)"
+    },
+    {
+      "id": "hero-golden",
+      "tier": "gpu",
+      "contract": "tests/baseline/hero_manifest.json",
+      "cmd": ["python3", "Blackhole/scripts/hero_golden.py", "verify", "--bin", "{bin}", "--golden-dir", "~/bh_toolchain/golden_hero_route"],
+      "needs_env": ["BH_BIN", "BH_MRI_V2_LIBRARY"],
+      "needs_path": ["~/bh_toolchain/golden_hero_route"],
+      "threshold": "as hero-golden-quick, plus the 4K cases"
+    },
+    {
+      "id": "exposure-invariance",
+      "tier": "gpu",
+      "contract": "docs/realism/physics_interpreter_boundary_v1.md",
+      "cmd": ["bash", "validation/exposure_invariance.sh"],
+      "needs_env": ["BH_BIN", "BH_MRI_V2_LIBRARY"],
+      "threshold": "hero linear frame byte-identical at exposure EV 0 and EV 2 (background off)"
+    }
+  ]
+}

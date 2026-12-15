@@ -7,6 +7,10 @@ pipeline refactor claims to change no render.
 
   pipeline_argv_snapshot.py --repo ROOT --out snapshot.json
   pipeline_argv_snapshot.py --compare a.json b.json
+  pipeline_argv_snapshot.py --repo ROOT --check tests/baseline/pipeline_argv_v1.json
+
+Needs a current renderer build in BH_DERIVED_DATA_PATH (run_pipeline.sh
+--no-build refuses a stale product pair).
 """
 import argparse, json, os, re, subprocess, sys, tempfile
 from pathlib import Path
@@ -31,7 +35,8 @@ VARIANTS = {
 
 def normalize(arg: str) -> str:
     # mktemp names differ on every run
-    return re.sub(r"/tmp/blackhole_discard\.\w+", "<DISCARD>", arg)
+    arg = re.sub(r"/tmp/blackhole_discard\.\w+", "<DISCARD>", arg)
+    return arg.replace(str(Path.home()), "<HOME>")
 
 
 def run(repo: Path, args: list[str], tmp: Path) -> dict:
@@ -66,6 +71,7 @@ def main():
     ap.add_argument("--repo")
     ap.add_argument("--out")
     ap.add_argument("--compare", nargs=2)
+    ap.add_argument("--check", help="baseline snapshot; exit 1 on any difference")
     a = ap.parse_args()
     if a.compare:
         x, y = (json.loads(normalize(open(f).read())) for f in a.compare)
@@ -76,6 +82,15 @@ def main():
         print(f"{len(x)} cases, {len(diff)} differ")
         sys.exit(1 if diff else 0)
     s = snapshot(Path(a.repo).resolve())
+    if a.check:
+        base = json.loads(normalize(open(a.check).read()))
+        cur = json.loads(normalize(json.dumps(s)))
+        diff = [k for k in sorted(set(base) | set(cur)) if base.get(k) != cur.get(k)]
+        for k in diff:
+            print("DIFF", k)
+        print(f"{len(cur)} cases, {len(diff)} differ from {a.check}")
+        print("PIPELINE ARGV:", "FAIL" if diff else "PASS")
+        sys.exit(1 if diff else 0)
     json.dump(s, open(a.out, "w"), indent=1)
     ok = sum(1 for v in s.values() if v["argv"])
     print(f"{len(s)} cases, {ok} with argv")

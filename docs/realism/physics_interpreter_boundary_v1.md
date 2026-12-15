@@ -80,8 +80,8 @@ display-domain sky value by the exposure, and the display step multiplies
 it back. Measured on the hero frame: sky pixel mean 188.36 at exposure 1.0
 and 188.34 at 4.0 (PNG, 8-bit).
 
-So the sky is in effect an interpreter overlay whose brightness ignores
-exposure, while the disk follows it. Its radiance is not physical. No
+So the sky is in effect an interpreter overlay whose brightness is
+designed to ignore exposure, unlike the disk. Its radiance is not physical. No
 validated result depends on it (hero and MRI scenes run background off).
 
 Options: (a) give the sky an absolute radiance scale and drop the

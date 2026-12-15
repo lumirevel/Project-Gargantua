@@ -1,6 +1,6 @@
 {
-  "binary": "~/bh_toolchain/mri_work/dd_bloom/Build/Products/Release/Blackhole",
-  "captured_at_commit": "569ea80",
+  "binary": "~/bh_toolchain/mri_work/dd_route/Build/Products/Release/Blackhole",
+  "captured_at_commit": "fbb310e",
   "cases": {
     "w13_cinema_1080p": {
       "exposure": "5.4684497e-09",
@@ -11,7 +11,7 @@
         "trace path=hdr32 direct full-frame (collision buffer elided)",
         "compose path=gpu-full-compose single-readback, source=hdr32-direct"
       ],
-      "wall_sec": 46.2
+      "wall_sec": 49.7
     },
     "w13_cinema_1080p_fullframe": {
       "exposure": "5.4684497e-09",
@@ -22,43 +22,43 @@
         "trace path=collision64 full-frame",
         "compose path=gpu-full-compose single-readback, source=collision->hdr32 full-frame"
       ],
-      "wall_sec": 39.0
+      "wall_sec": 69.5
     },
     "w13_cinema_1080p_linear32": {
       "exposure": "5.4684497e-09",
       "outputs": {
-        "linear": "fc3a59fa20750f128668296f8a8dc451a228147c8d907ae0ab4178dc57c0dea5",
-        "png": "04dc808bc327f5b4e04f2cc7aad18ecf79aa15b54984e2a8be1863b2ecc685a3"
+        "linear": "2ed676ce3bc6e88f50d7c3e023eeef27b50449916428a3f1b97f6d8e44862c64",
+        "png": "59a764d56302a347d819b5224a6afef07ceee8ec97e9a97545be754e57a633d6"
       },
       "routes": [
-        "trace path=lite32 tile trace + hdr32 file intermediate",
-        "compose path=hdr32 file intermediate (~/bh_toolchain/golden_hero_runs/w13_cinema_1080p_linear32/w13_cinema_1080p_linear32.f32)"
+        "trace path=collision64 tile trace + hdr32 file intermediate",
+        "compose path=hdr32 file intermediate (~/bh_toolchain/golden_hero_runs_route_cap/w13_cinema_1080p_linear32/w13_cinema_1080p_linear32.f32)"
       ],
-      "wall_sec": 35.7
+      "wall_sec": 44.3
     },
     "w13_cinema_4k_linear32": {
       "exposure": "5.4684497e-09",
       "outputs": {
-        "linear": "b1788cb015f98c8129ef8158528028b3b818d005e08271e7d47cafc182ab0815",
-        "png": "bcaabf468119d23e5fb3fecff2bd0e0a94739edc1d9611020a4780194a355990"
+        "linear": "9f25e63600aacdc78dab37cb4d57c1da7086c155e4e1c7e3b37c434b46a81b47",
+        "png": "9a2e506ff1fd37c7fbbc14b27176d97ab8add0842fa5d5c2a23b7051b07e9adb"
       },
       "routes": [
-        "trace path=lite32 tile trace + hdr32 file intermediate",
-        "compose path=hdr32 file intermediate (~/bh_toolchain/golden_hero_runs/w13_cinema_4k_linear32/w13_cinema_4k_linear32.f32)"
+        "trace path=collision64 tile trace + hdr32 file intermediate",
+        "compose path=hdr32 file intermediate (~/bh_toolchain/golden_hero_runs_route_cap/w13_cinema_4k_linear32/w13_cinema_4k_linear32.f32)"
       ],
-      "wall_sec": 136.6
+      "wall_sec": 238.0
     },
     "w13_scientific_1080p_linear32": {
       "exposure": "1.9027393e-09",
       "outputs": {
-        "linear": "fc3a59fa20750f128668296f8a8dc451a228147c8d907ae0ab4178dc57c0dea5",
-        "png": "62ae8fcc387583efb2f7f765c0f1976ff69327b844fa3044d449590ca5998e3c"
+        "linear": "2ed676ce3bc6e88f50d7c3e023eeef27b50449916428a3f1b97f6d8e44862c64",
+        "png": "25ba82ba90c2ce5d836358da674d2add129f2dcb3111c1dda4198efd07d1087f"
       },
       "routes": [
-        "trace path=lite32 tile trace + hdr32 file intermediate",
-        "compose path=hdr32 file intermediate (~/bh_toolchain/golden_hero_runs/w13_scientific_1080p_linear32/w13_scientific_1080p_linear32.f32)"
+        "trace path=collision64 tile trace + hdr32 file intermediate",
+        "compose path=hdr32 file intermediate (~/bh_toolchain/golden_hero_runs_route_cap/w13_scientific_1080p_linear32/w13_scientific_1080p_linear32.f32)"
       ],
-      "wall_sec": 33.0
+      "wall_sec": 42.7
     },
     "w13_sweep2_1080p": {
       "exposure": "5.4684497e-09",
@@ -72,7 +72,7 @@
         "compose path=gpu-full-compose single-readback, source=collision->hdr32 full-frame",
         "compose path=gpu-full-compose single-readback, source=collision->hdr32 full-frame"
       ],
-      "wall_sec": 43.0
+      "wall_sec": 51.4
     },
     "w13_sweep2_4k": {
       "exposure": "5.4684497e-09",
@@ -86,7 +86,7 @@
         "compose path=gpu-full-compose single-readback, source=collision->hdr32 full-frame",
         "compose path=gpu-full-compose single-readback, source=collision->hdr32 full-frame"
       ],
-      "wall_sec": 213.7
+      "wall_sec": 191.6
     }
   },
   "library_sha256": "793b4a1c0b7d69804392ddfff35daca89db08497cb0aea24d8b49a1cb347e3e7",
