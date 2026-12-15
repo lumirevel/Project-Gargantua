@@ -83,3 +83,76 @@ Two consequences:
 A production library needs enough source windows for the window-to-window
 spread of the ACF to average down. The candidates are longer high-cadence
 spans per seed and more seeds.
+
+## Six-orbit extension (orbits 18–24)
+
+The HC20 GPU run continued both seeds from their orbit-20 restarts to orbit 24
+at the same cadence. It used the same binary on a new H100 NVL pod. Mass change
+over orbits 20–24 was −0.10 % (s1) and −0.06 % (s2).
+
+- **Joining.** Each seed's orbit 18–20 and 20–24 maps are joined into one
+  300-map sequence, orbits 18.02–24.00.
+  - The cadence is 0.0200 orbit with 0.5 % spread.
+  - At the join, the lag-1 correlation between the orbit-20 map and the
+    orbit-20.02 map is 0.60 (s1) and 0.68 (s2). Lag-1 pairs inside the
+    sequences fall in the same range.
+- **Library.** 2 sequences × 300 maps, `mosaic_time_2s6o_kerr09.bin`,
+  ρ₁ = 0.660.
+
+### Box ACF over twelve 1-orbit windows
+
+| Lag (orbit) | 0.02 | 0.04 | 0.06 | 0.10 | 0.16 | 0.24 |
+|---|---|---|---|---|---|---|
+| Mean of 12 windows | 0.660 | 0.328 | 0.232 | 0.172 | 0.107 | 0.031 |
+| Window-to-window sd | 0.058 | 0.084 | 0.080 | 0.074 | 0.063 | 0.069 |
+| sd of the mean | 0.017 | 0.024 | 0.023 | 0.021 | 0.018 | 0.020 |
+| s1, all 6 orbits | 0.629 | 0.291 | 0.207 | 0.177 | 0.111 | 0.027 |
+| s2, all 6 orbits | 0.691 | 0.363 | 0.249 | 0.177 | 0.106 | 0.029 |
+| V1 source window | 0.747 | 0.528 | 0.465 | 0.402 | 0.274 | 0.159 |
+
+- The two seeds agree over six orbits. Both have 0.177 at 0.10 orbit.
+- The V1 source window lies about 3 window-sd above the ensemble mean at lags
+  0.06–0.24 orbit.
+- The q = 1.9, 32/H flux pattern loses most of its correlation within
+  0.04–0.06 orbit. A weak tail remains to about 0.16 orbit.
+
+### Pipeline numbers (six-orbit library, unscored)
+
+| Item | Six-orbit | Two-orbit | V1 threshold |
+|---|---|---|---|
+| C1 ratio / absolute | 2.4e-4 / 2.1e-4 | 1.5e-4 / 1.0e-4 | 1e-3 |
+| C1 flipped-sign rms | 0.264 | 0.246 | ≥ 0.05 |
+| D1 wrap median (min) | 0.963 (0.520) | 0.963 (0.767) | median ≥ 0.9 |
+| D2 ln M | 1.0e-3 | 1.1e-3 | 5e-3 |
+| S1 max \|ln E[F]\| | 0.0029 ± 0.0008 (8–20 r_s) | 0.0020 | 0.005 |
+| S2 sd / emulation − 1 | −0.15 % to +0.36 % | +0.1 % to +0.2 % | 3 % |
+| S3 max \|ACF − emulation\| | 0.014 | 0.018 | 0.03 |
+| S4 guards; control | pass; fails 1 | pass; fails 1 | — |
+| S5 clamp fraction | up to 1.0e-5 (1.5–2.5 r_s) | 0 | 1e-5 |
+| I1 edges | 2.0 % | 1.4 % | 3 % |
+| I2 rms, mean | 0.0223, −0.0012 | 0.0215, −0.0011 | 0.045, 0.01 |
+| I3 M9′ slope, rms | −0.0004, 0.0093 | −0.0004, 0.0098 | V1.1 |
+
+Ring-mean ln F sd over time: 0.030, 0.036 and 0.035 at 1.5, 3 and 6 r_s.
+
+### Open issue: dark voids in the source maps
+
+Between orbits 21.6 and 23.6, a few seed-1 maps hold cells with near-zero
+cooling flux.
+
+- At orbit 22.12, 0.8 % of the cells are exactly zero.
+- The builder floors F/⟨F⟩ at 1e-4 before taking the log.
+- These maps raise the per-snapshot sd ln F to 1.0–1.35; the median over all
+  maps is 0.54.
+- They also cause the first non-zero clamp fraction (up to 1e-5), which is the
+  V1 S5 threshold.
+- The low wrap-correlation minimum (0.52) comes from the same maps.
+
+The voids are a property of the source, not a renderer defect. The flux comes
+from the one-sided cooling function, so cells at or below the target
+temperature emit nothing.
+
+How the log transform treats zero flux is a convention: the floor value, or a
+transform that admits zeros. A production contract must fix that convention
+before its gates are set. The S5 threshold and the S1 standard error at large
+radius also need recharacterizing on this library.
