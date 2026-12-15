@@ -72,6 +72,7 @@ $(SRCROOT)/Blackhole/Sources/App/AppMain.swift
 $(SRCROOT)/Blackhole/Sources/App/CLI.swift
 $(SRCROOT)/Blackhole/Sources/App/Errors.swift
 $(SRCROOT)/Blackhole/Sources/App/RendererProductPair.swift
+$(SRCROOT)/Blackhole/Sources/App/SceneFile.swift
 $(SRCROOT)/Blackhole/Sources/Core/ABI/PackedParams.swift
 $(SRCROOT)/Blackhole/Sources/Core/Config/LogicalParams.swift
 $(SRCROOT)/Blackhole/Sources/Core/Config/ResolvedRenderConfig.swift
