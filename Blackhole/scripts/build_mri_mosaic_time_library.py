@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Build a local-realization-mosaic-time-v1 library (MRI atlas mode 4).
+"""Build a local-realization-mosaic-time library (MRI atlas mode 4).
+
+Two marginal conventions share one layout and one synthesis:
+  v2 (--marginal anamorphosis, default): each source map is replaced by its normal
+      scores g = Phi^-1(rank); the window blend z = sum w g is ~N(0,1) and the renderer
+      returns ln F = Q(z) from one quantile table, Q(z) = Qsrc(Phi((z - mu)/sigma)) with
+      Qsrc the pooled source quantile function of ln F (each map normalised to E[F] = 1)
+      and (mu, sigma) the blend moments measured on a deterministic probe.  The one-point
+      distribution of the source, not only its variance, is reproduced, and E[F] = 1.
+  v1 (--marginal ln): the blend acts on ln F itself and is expectation-normalised
+      with the lnM table below.
 
 Design: docs/realism/mri_time_evolving_mosaic_v1_design.md
 
@@ -9,14 +19,15 @@ from this library; nothing is pre-composed.  One float4 texture carries:
   row 0           header (float4 texels H0..H7, see HEADER below)
   radial table    nR texels, rNorm uniform in [rNormMin, rNormMax]: (s(r), 0, 0, 0)
   inverse table   nS texels, s uniform in [0, sMax]: (rNorm(s), dphiTile(s), 0, 0)
-  lnM table       nSeq x (nSnap-1) x nF x nW texels: ln E[exp(w v) | seq, n0, f], the
+  quantile table  v2 only: nQ texels, z uniform in [-zMax, zMax]: (Q(z), 0, 0, 0)
+  lnM table       v1 only: nSeq x (nSnap-1) x nF x nW texels: ln E[exp(w v) | seq, n0, f], the
                   expectation over tile position of an interpolated tile value between
                   snapshots n0 and n0+1 at fraction f (conditioning on the snapshot pair
                   makes E[F] = 1 hold for any placement start time)
   wrap table      nSeq x nSnap texels: (frac(q Lx t_n / Ly), 0, 0, 0), the shearing-periodic
                   azimuthal offset of each snapshot: F(x + Lx, y) = F(x, y + q Lx t_n)
-  library         nSeq x nSnap snapshot blocks of tileNX x tileNY texels: (F, 0, 0, 0),
-                  F = exp(l), l = zero-mean ln(F/<F>) of one flux map
+  library         nSeq x nSnap snapshot blocks of tileNX x tileNY texels: (exp(l), 0, 0, 1),
+                  l = zero-mean ln(F/<F>) of one flux map (v1) or its normal scores (v2)
 
 Synthesis (mirrored exactly by `reference_ln_f` below and the Metal helper
 disk_mri_mosaic_time_ln_f):
@@ -31,8 +42,9 @@ disk_mri_mosaic_time_ln_f):
     own Omega(r); tile content is read at its Lagrangian label (box shear q_b removed);
   - shear-compensated, variance-normalised interpolation between snapshots;
   - per-placement random numbers from a 32-bit integer hash;
-  - expectation normalisation: ln F = sum w_i v_i - sum ln M(w_i | seq_i, n0_i, f_i), so E[F] = 1
-    at every point and time (instantaneous ring means fluctuate, as in a real disk).
+  - v1: ln F = sum w_i v_i - sum ln M(w_i | seq_i, n0_i, f_i), so E[F] = 1 at every point and time;
+    v2: ln F = Q(sum w_i v_i) (instantaneous ring means fluctuate, as in a real disk).
+Header texels used by v2 only: H4.x = zMax, H7 = (rowWrap, 1, rowQuantile, nQ); v1 writes zeros.
 """
 from __future__ import annotations
 
@@ -47,7 +59,10 @@ from pathlib import Path
 
 import numpy as np
 
-CONTRACT = "local-realization-mosaic-time-v1"
+CONTRACT_V1 = "local-realization-mosaic-time-v1"
+CONTRACT_V2 = "local-realization-mosaic-time-v2"
+Z_MAX = 6.0
+N_QUANTILE = 4096
 MODEL = "mri-shearing-box-disk-v1"
 TEX_W = 4096
 KERR_PATH = Path(__file__).resolve().parent / "kerr_local_box_params.py"
@@ -92,11 +107,54 @@ def hash01(a, b, c, d):
     return (h >> np.uint64(8)).astype(np.float64) * (1.0 / 16777216.0)
 
 
+# ---------------------------------------------------------------- normal scores
+def norm_ppf(p):
+    """Inverse standard normal CDF (Acklam's rational approximation, |error| < 1.2e-9)."""
+    a = (-3.969683028665376e+01, 2.209460984245205e+02, -2.759285104469687e+02,
+         1.383577518672690e+02, -3.066479806614716e+01, 2.506628277459239e+00)
+    b = (-5.447609879822406e+01, 1.615858368580409e+02, -1.556989798598866e+02,
+         6.680131188771972e+01, -1.328068155327110e+01)
+    c = (-7.784894002430293e-03, -3.223964580411365e-01, -2.400758277161838e+00,
+         -2.549732539343734e+00, 4.374664141464968e+00, 2.938163982698783e+00)
+    d = (7.784695709041462e-03, 3.224671290700398e-01, 2.445134137142996e+00, 3.754408661907416e+00)
+    p = np.asarray(p, dtype=np.float64)
+    x = np.empty_like(p)
+    lo, hi = p < 0.02425, p > 1 - 0.02425
+    mid = ~(lo | hi)
+    def tail(q):
+        return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / \
+               ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1)
+    x[lo] = tail(np.sqrt(-2 * np.log(p[lo])))
+    x[hi] = -tail(np.sqrt(-2 * np.log(1 - p[hi])))
+    q = p[mid] - 0.5
+    r = q * q
+    x[mid] = (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / \
+             (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1)
+    return x
+
+
+def norm_cdf(z):
+    return 0.5 * (1.0 + np.vectorize(math.erf)(np.asarray(z, dtype=np.float64) / math.sqrt(2.0)))
+
+
+def normal_scores(v):
+    """Phi^-1 of the mid-rank of every value of one map (ties share their mid rank)."""
+    flat = v.ravel()
+    order = np.argsort(flat, kind="stable")
+    n = flat.size
+    srt = flat[order]
+    starts = np.r_[0, np.flatnonzero(np.diff(srt)) + 1]
+    ends = np.r_[starts[1:], n]
+    ranks = np.empty(n)
+    ranks[order] = np.repeat((starts + ends - 1) / 2.0, ends - starts)
+    return norm_ppf((ranks + 0.5) / n).reshape(v.shape)
+
+
 # ---------------------------------------------------------------- library
 class Library:
     """In-memory view of the texture layout (float64 for the reference)."""
 
-    def __init__(self, header: dict, radial_s, inv_r, inv_dphi, lnm, snaps, wrap):
+    def __init__(self, header: dict, radial_s, inv_r, inv_dphi, lnm, snaps, wrap, quantile=None):
         self.h = header
         self.radial_s = radial_s
         self.inv_r = inv_r
@@ -104,6 +162,7 @@ class Library:
         self.lnm = lnm              # [nSeq, nSnap-1, nF, nW]
         self.snaps = snaps          # [nSeq, nSnap, tileNY, tileNX] linear F
         self.wrap = wrap            # [nSeq, nSnap] frac(q Lx t_n / Ly)
+        self.quantile = quantile    # v2: [nQ] Q(z), z uniform in [-zMax, zMax]; v1: None
 
     @staticmethod
     def from_texture(tex: np.ndarray) -> "Library":
@@ -113,18 +172,22 @@ class Library:
             "tileNX": int(H[1, 0]), "dtSnap": H[1, 1], "qBox": H[1, 2], "rho1": H[1, 3],
             "life": H[2, 0], "spin": H[2, 1], "hOverR": H[2, 2], "rIscoM": H[2, 3],
             "nR": int(H[3, 0]), "rNormMin": H[3, 1], "rNormMax": H[3, 2], "nS": int(H[3, 3]),
-            "sMax": H[4, 1], "nW": int(H[4, 2]), "nF": int(H[4, 3]),
+            "zMax": H[4, 0], "sMax": H[4, 1], "nW": int(H[4, 2]), "nF": int(H[4, 3]),
             "rowRadial": int(H[5, 0]), "rowInverse": int(H[5, 1]), "rowLnM": int(H[5, 2]), "rowLib": int(H[5, 3]),
             "boxLx": H[6, 0], "boxLy": H[6, 1], "blocksPerRow": int(H[6, 2]),
-            "rowWrap": int(H[7, 0]),
+            "rowWrap": int(H[7, 0]), "marginal": int(H[7, 1]), "rowQuantile": int(H[7, 2]), "nQ": int(H[7, 3]),
         }
         def lin(row, n):
             flat = tex[row:row + (n + TEX_W - 1) // TEX_W].reshape(-1, 4)
             return flat[:n].astype(np.float64)
         rad = lin(h["rowRadial"], h["nR"])
         inv = lin(h["rowInverse"], h["nS"])
-        lnm = lin(h["rowLnM"], h["nSeq"] * (h["nSnap"] - 1) * h["nW"] * h["nF"])[:, 0].reshape(
-            h["nSeq"], h["nSnap"] - 1, h["nF"], h["nW"])
+        lnm = quantile = None
+        if h["marginal"] == 0:
+            lnm = lin(h["rowLnM"], h["nSeq"] * (h["nSnap"] - 1) * h["nW"] * h["nF"])[:, 0].reshape(
+                h["nSeq"], h["nSnap"] - 1, h["nF"], h["nW"])
+        else:
+            quantile = lin(h["rowQuantile"], h["nQ"])[:, 0]
         nx, ny, bpr = h["tileNX"], h["tileNY"], h["blocksPerRow"]
         snaps = np.empty((h["nSeq"], h["nSnap"], ny, nx))
         for g in range(h["nSeq"] * h["nSnap"]):
@@ -132,7 +195,7 @@ class Library:
             y0 = h["rowLib"] + by * ny
             snaps[g // h["nSnap"], g % h["nSnap"]] = tex[y0:y0 + ny, bx * nx:(bx + 1) * nx, 0]
         wrap = lin(h["rowWrap"], h["nSeq"] * h["nSnap"])[:, 0].reshape(h["nSeq"], h["nSnap"])
-        return Library(h, rad[:, 0], inv[:, 0], inv[:, 1], lnm, snaps, wrap)
+        return Library(h, rad[:, 0], inv[:, 0], inv[:, 1], lnm, snaps, wrap, quantile)
 
 
 def _interp_table(table, u):
@@ -181,8 +244,8 @@ def _lnm(L: Library, w, f, seq, n0):
             + (1 - a) * b * T[seq, n0, jf + 1, iw] + a * b * T[seq, n0, jf + 1, iw + 1])
 
 
-def reference_ln_f(L: Library, r_norm, phi, t):
-    """Expectation-normalised ln F at (rNorm, phi, BL time t in M). Vectorised."""
+def reference_blend(L: Library, r_norm, phi, t):
+    """Window blend (sum w v, sum lnM) at (rNorm, phi, BL time t in M); lnM sum is 0 for v2."""
     h = L.h
     r_norm = np.asarray(r_norm, dtype=np.float64)
     phi = np.asarray(phi, dtype=np.float64)
@@ -236,8 +299,18 @@ def reference_ln_f(L: Library, r_norm, phi, t):
                 v = ((1 - f) * va + f * vb) / np.sqrt((1 - f) ** 2 + f ** 2 + 2 * f * (1 - f) * rho1)
                 w = ws * wt * wp
                 acc += w * v
-                lnn += _lnm(L, w, f, seq, n0)
-    return np.clip(acc - lnn, -6.0, 6.0)
+                if h["marginal"] == 0:
+                    lnn += _lnm(L, w, f, seq, n0)
+    return acc, lnn
+
+
+def reference_ln_f(L: Library, r_norm, phi, t):
+    """ln F at (rNorm, phi, BL time t in M). Vectorised; mirrors disk_mri_mosaic_time_ln_f."""
+    acc, lnn = reference_blend(L, r_norm, phi, t)
+    if L.h["marginal"] == 0:
+        return np.clip(acc - lnn, -6.0, 6.0)
+    zmax = L.h["zMax"]
+    return np.clip(_interp_table(L.quantile, (acc + zmax) / (2.0 * zmax)), -6.0, 6.0)
 
 
 # ---------------------------------------------------------------- build
@@ -309,8 +382,13 @@ def main() -> int:
     ap.add_argument("--flux-floor", type=float, default=math.exp(-6.0),
                     help="floor on F/<F> before the log (default e^-6, the renderer's lnF clamp: cells with "
                          "zero cooling flux render at the lower T_eff clamp either way)")
+    ap.add_argument("--marginal", choices=("anamorphosis", "ln"), default="anamorphosis",
+                    help="anamorphosis: v2, per-map normal scores + source quantile table (default); "
+                         "ln: v1, ln F blend with the lnM expectation table")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    v2 = a.marginal == "anamorphosis"
+    contract = CONTRACT_V2 if v2 else CONTRACT_V1
     K = _kerr()
 
     seqs, dt, origin, spacing, shape, sources, times = load_sequences(a.seq, a.flux_floor)
@@ -320,6 +398,11 @@ def main() -> int:
     if life > (n_snap - 1) * dt:
         print(f"error: life {life:.3f} exceeds sequence span {(n_snap - 1) * dt:.3f}", file=sys.stderr)
         return 2
+    if v2:
+        # target: pooled source ln F with every map normalised to E[F] = 1
+        l_e = seqs - np.log(np.exp(seqs).mean(axis=(2, 3), keepdims=True))
+        q_src = np.sort(l_e.ravel())
+        seqs = np.stack([np.stack([normal_scores(m) for m in sq]) for sq in seqs])
     rho1 = shear_corr(seqs, dt, a.box_q, lx, ly)
     wrap = np.mod(a.box_q * lx * times / ly, 1.0)
     Fsn = np.exp(seqs)
@@ -339,7 +422,7 @@ def main() -> int:
     # lnM(w | seq, n0, f): deterministic midpoint quadrature over tile position.
     # fy is uniform; the content column fx = su + xshift has the triangular
     # density of a sum of two uniforms on [0, 2).
-    nW, nF = 33, 9
+    nW, nF = (0, 0) if v2 else (33, 9)
     gy, gx = a.lnm_grid * ny, 2 * a.lnm_grid * nx
     qy = (np.arange(gy) + 0.5) / gy
     qx = 2.0 * (np.arange(gx) + 0.5) / gx
@@ -350,7 +433,7 @@ def main() -> int:
     xx = (fx - 0.5) * lx
     ws = np.linspace(0, 1, nW)
     lnm = np.empty((n_seq, n_snap - 1, nF, nW))
-    for sqi in range(n_seq):
+    for sqi in range(0 if v2 else n_seq):
         sq = np.full(fy.size, sqi)
         for n0 in range(n_snap - 1):
             for j, f in enumerate(np.linspace(0, 1, nF)):
@@ -367,16 +450,18 @@ def main() -> int:
     rows_for = lambda n: (n + TEX_W - 1) // TEX_W
     row_radial = 1
     row_inverse = row_radial + rows_for(nR)
-    row_lnm = row_inverse + rows_for(nS)
-    row_wrap = row_lnm + rows_for(lnm.size)
+    row_lnm = 0 if v2 else row_inverse + rows_for(nS)
+    row_q = row_inverse + rows_for(nS) if v2 else 0
+    n_q = N_QUANTILE if v2 else 0
+    row_wrap = (row_q + rows_for(n_q)) if v2 else (row_lnm + rows_for(lnm.size))
     row_lib = row_wrap + rows_for(n_seq * n_snap)
     tex_h = row_lib + lib_rows
     tex = np.zeros((tex_h, TEX_W, 4), np.float32)
     r_isco_m = K.r_isco(a.kerr_spin)
     header = [
         (4.0, n_seq, n_snap, ny), (nx, dt, a.box_q, rho1), (life, a.kerr_spin, a.h_over_r, r_isco_m),
-        (nR, a.rmin, a.rmax, nS), (0.0, s[-1], nW, nF), (row_radial, row_inverse, row_lnm, row_lib),
-        (lx, ly, bpr, 0.0), (row_wrap, 0.0, 0.0, 0.0),
+        (nR, a.rmin, a.rmax, nS), (Z_MAX if v2 else 0.0, s[-1], nW, nF), (row_radial, row_inverse, row_lnm, row_lib),
+        (lx, ly, bpr, 0.0), (row_wrap, 1.0 if v2 else 0.0, row_q, n_q),
     ]
     tex[0, :8] = np.array(header, np.float32)
 
@@ -386,8 +471,9 @@ def main() -> int:
 
     put(row_radial, np.stack([s, 0 * s, 0 * s, 0 * s], 1))
     put(row_inverse, np.stack([inv_r, inv_dphi, 0 * inv_r, 0 * inv_r], 1))
-    lv = lnm.reshape(-1)
-    put(row_lnm, np.stack([lv, 0 * lv, 0 * lv, 0 * lv], 1))
+    if not v2:
+        lv = lnm.reshape(-1)
+        put(row_lnm, np.stack([lv, 0 * lv, 0 * lv, 0 * lv], 1))
     wv = wrap.reshape(-1)
     put(row_wrap, np.stack([wv, 0 * wv, 0 * wv, 0 * wv], 1))
     for g in range(n_seq * n_snap):
@@ -399,24 +485,39 @@ def main() -> int:
     # self-check: the float32 texture round-trips through the reader
     L = Library.from_texture(tex)
     assert L.h["nSnap"] == n_snap and L.h["rowLib"] == row_lib and L.h["blocksPerRow"] == bpr
+    calib = {}
+    if v2:
+        # blend moments on a deterministic probe, then Q(z) = Qsrc(Phi((z - mu) / sigma))
+        crng = np.random.default_rng(11)
+        cr = crng.uniform(max(a.rmin, K.r_isco(a.kerr_spin) / 2), a.rmax, 400000)
+        acc, _ = reference_blend(L, cr, crng.uniform(0, TWO_PI, cr.size), crng.uniform(0, 5000.0, cr.size))
+        mu, sigma = float(acc.mean()), float(acc.std())
+        z = np.linspace(-Z_MAX, Z_MAX, n_q)
+        pz = norm_cdf((z - mu) / sigma)
+        qv = np.interp(pz * (q_src.size - 1), np.arange(q_src.size), q_src)
+        put(row_q, np.stack([qv, 0 * qv, 0 * qv, 0 * qv], 1))
+        L = Library.from_texture(tex)
+        calib = {"blendMean": mu, "blendSd": sigma, "calibrationPoints": int(cr.size),
+                 "sourceLnFQuantiles": {str(k): float(np.quantile(q_src, k)) for k in (1e-4, 1e-3, 0.01, 0.5, 0.99, 0.999)}}
     probe_rng = np.random.default_rng(7)
     pr = probe_rng.uniform(max(a.rmin, K.r_isco(a.kerr_spin) / 2), min(a.rmax, 8.0), 20000)
     pphi = probe_rng.uniform(0, TWO_PI, pr.size)
     pt = probe_rng.uniform(0, 2000.0, pr.size)
     lnf = reference_ln_f(L, pr, pphi, pt)
     stats = {"probeMeanF": float(np.exp(lnf).mean()), "probeSdLnF": float(lnf.std()),
-             "probeClampFraction": float(np.mean(np.abs(lnf) >= 6.0))}
+             "probeClampFraction": float(np.mean(np.abs(lnf) >= 6.0)), **calib}
 
     out = Path(a.out)
     tex.tofile(out)
     sidecar = {
-        "contract": CONTRACT,
+        "contract": contract,
         "schemaVersion": 1,
         "model": MODEL,
         "width": TEX_W,
         "height": tex_h,
         "format": "float4",
-        "layout": "header/radial/inverse/lnM/library (see build_mri_mosaic_time_library.py)",
+        "layout": ("header/radial/inverse/quantile/wrap/library" if v2 else "header/radial/inverse/lnM/library")
+                  + " (see build_mri_mosaic_time_library.py)",
         "rNormMin": a.rmin,
         "rNormMax": a.rmax,
         "atlasSHA256": sha256_file(out),
@@ -426,7 +527,7 @@ def main() -> int:
                            "sequences; one-point, local two-point and temporal statistics of the boxes, "
                            "not a global disk simulation",
         "mapping": {
-            "contract": CONTRACT,
+            "contract": contract,
             "kerrSpin": a.kerr_spin,
             "hOverR": a.h_over_r,
             "tileLxH": a.tile_lx_h,
@@ -436,7 +537,10 @@ def main() -> int:
             "lifeBoxTime": life,
             "snapshotDtBoxTime": dt,
             "adjacentShearCompensatedCorrelation": rho1,
-            "normalization": "expectation: ln F = sum w v - sum ln M(w | seq, n0, f)",
+            "normalization": ("anamorphosis: ln F = Q(sum w g), g = per-map normal scores, "
+                              "Q(z) = Qsrc(Phi((z - mu) / sigma)), Qsrc = pooled source ln F quantiles at E[F] = 1"
+                              if v2 else "expectation: ln F = sum w v - sum ln M(w | seq, n0, f)"),
+            "marginal": a.marginal,
             "windows": "sin, half overlap in s, phi (Lagrangian) and tau",
             "radialContentShift": "random per placement, through the shearing-periodic boundary",
             "sequences": n_seq,
