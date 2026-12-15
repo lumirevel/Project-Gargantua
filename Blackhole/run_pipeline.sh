@@ -2393,14 +2393,6 @@ apply_science_regime_defaults() {
         set_look_arg "linear"
       fi
       ;;
-    thin-visible|visible-thin|thin-science|scientific-thin)
-      set_default_disk_mode "thin"
-      set_default_presentation_mode "scientific"
-      apply_preset_defaults "source-models/thin-visible.json"
-      if [[ "$LOOK_SET" -eq 0 ]]; then
-        set_look_arg "linear"
-      fi
-      ;;
     thin-disk-visible-reference|thin-visible-reference|visible-disk-reference|disk-visible-reference|thin-disk-visible-reference-hq|thin-visible-reference-hq|visible-disk-reference-hq|disk-visible-reference-hq)
       set_default_disk_mode "thin"
       set_default_presentation_mode "scientific"
@@ -2467,41 +2459,6 @@ apply_science_regime_defaults() {
       apply_preset_defaults "source-models/static-transfer-reference-v1.json"
       if [[ "$LOOK_SET" -eq 0 ]]; then
         set_look_arg "linear"
-      fi
-      ;;
-    plausible-disk-v1|plausible-disk|thin-plausible-disk|plausible-disk-v1-hq|plausible-disk-hq|thin-plausible-disk-hq)
-      set_default_disk_mode "thin"
-      set_default_presentation_mode "scientific"
-      if [[ "$SCIENCE_REGIME_VALUE" == *-hq && "$SSAA_EXPLICIT" -eq 0 ]]; then
-        SSAA=2
-      fi
-      apply_preset_defaults "source-models/plausible-disk-v1.json"
-      if [[ "$LOOK_SET" -eq 0 ]]; then
-        set_look_arg "linear"
-      fi
-      ;;
-    experience|thin-experience|human|human-visible|eye-visible|eye)
-      set_default_disk_mode "thin"
-      set_default_presentation_mode "eye"
-      apply_preset_defaults "source-models/experience.json"
-      if [[ "$LOOK_SET" -eq 0 ]]; then
-        set_look_arg "realistic"
-      fi
-      ;;
-    dngr-thin|interstellar-thin|interstellar-physics|gargantua-thin)
-      set_default_disk_mode "thin"
-      set_default_presentation_mode "eye"
-      apply_preset_defaults "source-models/dngr-thin.json"
-      if [[ "$LOOK_SET" -eq 0 ]]; then
-        set_look_arg "realistic"
-      fi
-      ;;
-    dngr-flow|interstellar-flow|experience-flow|thin-photosphere-flow|photosphere-flow)
-      set_default_disk_mode "thin"
-      set_default_presentation_mode "eye"
-      apply_preset_defaults "source-models/dngr-flow.json"
-      if [[ "$LOOK_SET" -eq 0 ]]; then
-        set_look_arg "realistic"
       fi
       ;;
     dngr-volume|interstellar-volume|thin-volume|photosphere-volume|volumetric-thin|legacy-thin-disk-preset-default|thin-disk-preset-default|legacy-dngr-thin-preset)
@@ -2688,39 +2645,15 @@ apply_science_regime_defaults() {
       PIPELINE_MODE="gpu-only"
       apply_preset_defaults "source-models/thin-luminous-layer-candidate.json"
       ;;
-    grmhd-eye-flow|hot-flow-eye|grmhd-human-flow|human-grmhd-flow)
-      set_default_disk_mode "grmhd"
-      set_default_presentation_mode "eye"
-      PIPELINE_MODE="gpu-only"
-      if [[ "$LOOK_SET" -eq 0 ]]; then
-        set_look_arg "structure"
-      fi
-      apply_preset_defaults "source-models/grmhd-eye-flow.json"
-      ;;
-    grmhd-photosphere-atlas|grmhd-atlas|grmhd-thin-photosphere|grmhd-thin-eye)
-      set_default_disk_mode "thin"
-      set_default_presentation_mode "eye"
-      PIPELINE_MODE="gpu-only"
-      DISK_HDF5_PRESET="grmhd-photosphere"
-      DISK_HDF5_ATLAS_MODE="photosphere"
-      [[ -z "$DISK_HDF5_PHOTOSPHERE_CONTRAST" ]] && DISK_HDF5_PHOTOSPHERE_CONTRAST="3.2"
-      [[ -z "$DISK_HDF5_PHOTOSPHERE_MAX_RATIO" ]] && DISK_HDF5_PHOTOSPHERE_MAX_RATIO="32.0"
-      [[ -z "$DISK_HDF5_PHOTOSPHERE_CORONA_MIX" ]] && DISK_HDF5_PHOTOSPHERE_CORONA_MIX="0.18"
-      [[ -z "$DISK_HDF5_PHOTOSPHERE_CORONA_H_OVER_R" ]] && DISK_HDF5_PHOTOSPHERE_CORONA_H_OVER_R="0.35"
-      apply_preset_defaults "source-models/grmhd-photosphere-atlas.json"
-      if [[ "$LOOK_SET" -eq 0 ]]; then
-        set_look_arg "realistic"
-      fi
-      ;;
     grmhd-photosphere|photosphere-diagnostic|grmhd-visible-photosphere)
       set_default_disk_mode "grmhd"
       set_default_presentation_mode "scientific"
       PIPELINE_MODE="gpu-only"
       apply_preset_defaults "source-models/grmhd-photosphere.json"
-      echo "warn: --science-regime grmhd-photosphere is a diagnostic photosphere path; use thin-visible/experience for human-visible thin disk renders." >&2
+      echo "warn: --science-regime grmhd-photosphere is a diagnostic photosphere path; use thin-disk-visible-reference for human-visible thin disk renders." >&2
       ;;
     *)
-      echo "error: --science-regime must be one of thin-visible, thin-disk-visible-reference, thin-disk-visible-reference-hq, plausible-disk-v1, plausible-disk-v1-hq, experience, dngr-thin, dngr-flow, dngr-volume, legacy-thin-disk-preset-default, grmhd-temperature-flow, grmhd-temperature-flow-scientific, grmhd-temperature-flow-human-visible, grmhd-temperature-flow-hq, legacy-bh-finish-grmhd, grmhd-hot-flow, grmhd-structure-flow, grmhd-eye-flow, grmhd-photosphere-atlas, grmhd-photosphere" >&2
+      echo "error: --science-regime must be one of thin-disk-visible-reference, thin-disk-visible-reference-hq, dngr-volume, legacy-thin-disk-preset-default, grmhd-temperature-flow, grmhd-temperature-flow-scientific, grmhd-temperature-flow-human-visible, grmhd-temperature-flow-hq, legacy-bh-finish-grmhd, grmhd-hot-flow, grmhd-structure-flow, grmhd-photosphere" >&2
       exit 2
       ;;
   esac
@@ -2755,8 +2688,7 @@ configure_grmhd_source_fidelity() {
       grmhd-temperature-flow-human-visible|grmhd-human-visible-flow|grmhd-hot-flow|hot-flow|\
       grmhd-flow|grmhd-synchrotron|flow-science|grmhd-structure-flow|structure-flow|\
       grmhd-9band-flow|grmhd-dynamic-flow|thin-luminous-layer-candidate|\
-      grmhd-thin-luminous-layer|grmhd-photosphere-layer|grmhd-eye-flow|hot-flow-eye|\
-      grmhd-human-flow|human-grmhd-flow|grmhd-photosphere|photosphere-diagnostic|\
+      grmhd-thin-luminous-layer|grmhd-photosphere-layer|grmhd-photosphere|photosphere-diagnostic|\
       grmhd-visible-photosphere)
         GRMHD_SOURCE_FIDELITY_POLICY="source-faithful"
         ;;
@@ -3956,10 +3888,9 @@ Old experiment selector:
                                 selection, not camera/interpreter code.
 
 Old aliases still accepted for reproduction:
-  dngr-thin, interstellar-thin, gargantua-thin
-  dngr-flow, interstellar-flow, photosphere-flow
   dngr-volume, interstellar-volume, photosphere-volume
-  plausible-disk-v1, thin-plausible-disk
+(Retired 2026-12-16, last present at 70f3df7: thin-visible, plausible-disk-v1,
+ experience, dngr-thin, dngr-flow, grmhd-eye-flow, grmhd-photosphere-atlas.)
 
 Compatibility rule:
   Legacy disk models are not recommended scientific source models, but they must

@@ -896,7 +896,7 @@ enum ParamsBuilderAssets {
             }
             return rawOutputPath
         }()
-        if flagArgAny(["--compose-gpu", "--gpu-compose", "--gpu-full-compose", "--compose-in-memory", "--discard-collisions", "--skip-collision-dump"]) {
+        if flagArgAny(["--compose-gpu", "--gpu-full-compose", "--discard-collisions"]) {
             FileHandle.standardError.write(Data("warn: compose/intermediate runtime flags are deprecated and ignored; GPU full-compose with automatic memory management is now the default.\n".utf8))
         }
         let traceHDRDirectMode = stringArgAny(["--trace-hdr-direct", "--trace-linear-hdr"], default: "auto").lowercased()

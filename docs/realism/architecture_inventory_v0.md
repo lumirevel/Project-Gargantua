@@ -86,9 +86,9 @@ Most-injected route defaults: `--realism-profile` (19 routes),
 |---|---|---|---|
 | 0 | legacy (default) | — | default when unset |
 | 1 | physical / scientific | 1 | scientific admission path |
-| 2 | observational | 0 | retire candidate |
-| 3 | cinematic | 0 | retire candidate |
-| 4 | physical-flow | 1 | retire candidate |
+| 2 | observational | 0 | used by legacy-thin-disk-preset-default (corrected, retirement_v1.md) |
+| 3 | cinematic | 0 | used by legacy-bh-finish-grmhd cinema (corrected) |
+| 4 | physical-flow | 1 | used by grmhd-temperature-flow (corrected) |
 | 5 | canonical-visible-disk-v1 | 20 | early visible-disk contract |
 | 6 | physics-constrained-cinematic-disk-v1 | 11 | |
 | 7 | mri-shearing-box-data-v1 | 2 (+ all W13/W17 docs via harness) | current hero path |
@@ -200,11 +200,11 @@ evidence.
 |---|---|---|
 | Realism profiles 7, 8, 1 | keep | current hero, MRI V1, scientific admission |
 | Profiles 5, 6 | keep for now, review | many contracts cite them |
-| Profiles 2, 3, 4 | retire candidates | no or one doc, no current path |
+| Profiles 2, 3, 4 | keep until their legacy paths are decided | corrected 2026-12-16: each is still set by a pipeline path (retirement_v1.md) |
 | Source models | keep thin-disk reference (NT), MRI data (profile 7), GRMHD volume, static-transfer reference; review the 9 others | four families cover every validated result |
 | Looks | move to a preset file; keep all | taste, reviewed by the user |
 | Trace routes | canonical = collision64 full-frame, tiled when memory requires, same record; lite32 and hdr32-direct kept only behind a parity gate | size-dependent silent switches caused two of six failures |
-| 5 unreferenced flags | retire | no consumer on any branch |
+| 5 unreferenced flags | 3 no-op flags retired; `--ks-observer-worldline-readback` and `--print-science-admission-schema` kept | corrected 2026-12-16: the worldline readback has a contract and validator (retirement_v1.md) |
 | 36 pipeline-only flags | move into source-model preset files | they define models, not user options |
 | `RendererProductPair` arg list | generate from one flag table | 98 hand-kept duplicates |
 | `run_pipeline.sh` route defaults | move to named preset files the renderer reads | 284 hidden injection sites |

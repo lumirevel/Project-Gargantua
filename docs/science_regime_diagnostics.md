@@ -20,8 +20,8 @@ The script writes:
 
 - `report.json`: command log, audit stats, image stats, notes.
 - `contact_sheet.png`: side-by-side visual summary.
-- `thin_visible.png`: visible thin-disk scientific master.
-- `experience.png`: human-eye presentation.
+- `thin_reference.png`: NT thin-disk-visible-reference render (replaces the
+  retired thin-visible and experience renders).
 - `grmhd_structure_flow.png`: GRMHD-native optically thin 9-band hot-flow structure diagnostic.
 - `grmhd_hot_flow.png`: backward-compatible alias render for older comparisons.
 - `grmhd_photosphere.png`: GRMHD visible-photosphere diagnostic.

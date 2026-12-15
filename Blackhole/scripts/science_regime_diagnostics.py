@@ -379,7 +379,7 @@ def main() -> None:
         help="debug map for temporal diagnostics; may be repeated. Defaults target flow/transfer contrast.",
     )
     ap.add_argument("--temporal-only", action="store_true", help="run only the temporal GRMHD sweep and report")
-    ap.add_argument("--no-thin", action="store_true", help="skip thin-visible/experience renders")
+    ap.add_argument("--no-thin", action="store_true", help="skip the thin-disk-visible-reference render")
     ap.add_argument("--report-json", default="", help="optional report path; default is out-dir/report.json")
     args = ap.parse_args()
 
@@ -405,8 +405,9 @@ def main() -> None:
         raise SystemExit("--temporal-only requires --snapshot-next")
 
     if not args.no_thin and not args.temporal_only:
-        render("thin_visible", report, out_dir, thin_base, ["--science-regime", "thin-visible"], args.width, args.height)
-        render("experience", report, out_dir, thin_base, ["--science-regime", "experience"], args.width, args.height)
+        # thin-visible and experience were retired (docs/realism/retirement_v1.md);
+        # the thin reference is the NT thin-disk-visible-reference.
+        render("thin_reference", report, out_dir, thin_base, ["--science-regime", "thin-disk-visible-reference"], args.width, args.height)
 
     grmhd_base = ["--preset", args.preset, "--disk-hdf5", str(render_snapshot)]
 

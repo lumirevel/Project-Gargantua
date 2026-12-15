@@ -24,8 +24,9 @@ SOURCE_MODELS = [
     "grmhd-visible-disk-skin-candidate", "thin-luminous-layer-candidate",
     "grmhd-temperature-flow-diagnostic",
 ]
-EXPERIMENTAL_REGIMES = ["thin-visible", "plausible-disk-v1", "experience", "dngr-thin", "dngr-flow",
-                        "grmhd-eye-flow", "grmhd-photosphere-atlas", "grmhd-photosphere", "dngr-volume"]
+# thin-visible, plausible-disk-v1, experience, dngr-thin, dngr-flow,
+# grmhd-eye-flow and grmhd-photosphere-atlas were retired (retirement_v1.md).
+EXPERIMENTAL_REGIMES = ["grmhd-photosphere", "dngr-volume"]
 VARIANTS = {
     "default": [],
     "hq": ["--quality", "hq"],

@@ -280,7 +280,7 @@ enum RenderExecution {
         )
 
         if plan.flags.effectiveDiscardCollisionOutput && !(plan.directLinearEnabled || plan.flags.effectiveUseInMemoryCollisions || plan.flags.effectiveUseLinear32Intermediate) {
-            fail("--discard-collisions/--skip-collision-dump is only supported with --gpu-full-compose/--compose-in-memory or --linear32-intermediate/--hdr-intermediate")
+            fail("--discard-collisions is only supported with --gpu-full-compose or --linear32-intermediate/--hdr-intermediate")
         }
 
         if !quiet {
