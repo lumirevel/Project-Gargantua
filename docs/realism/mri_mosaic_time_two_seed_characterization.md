@@ -146,11 +146,15 @@ cooling flux.
   maps is 0.54.
 - They also cause the first non-zero clamp fraction (up to 1e-5), which is the
   V1 S5 threshold.
-- The low wrap-correlation minimum (0.52) comes from the same maps.
 
 The voids are a property of the source, not a renderer defect. The flux comes
 from the one-sided cooling function, so cells at or below the target
 temperature emit nothing.
+
+The low wrap-correlation minimum (0.52) is not one of these maps. It is a
+single seed-1 map at orbit 23.72 with ordinary sd ln F 0.47. The next-lowest
+value is 0.77, and the median is unchanged at 0.963. The edge-column
+correlation of one map is a noisy statistic, which is why D1 gates the median.
 
 How the log transform treats zero flux is a convention: the floor value, or a
 transform that admits zeros. A production contract must fix that convention
