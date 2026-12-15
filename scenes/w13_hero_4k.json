@@ -1,0 +1,16 @@
+{
+  "scene": "w13-hero-4k",
+  "contract": "docs/realism/mri_wide_disk_scene_w13_v1.md",
+  "notes": "4K still (8K internal). Bloom radius doubles so the halo matches the 1080p look.",
+  "extends": "presets/w13-2.5deg-hero.json",
+  "interpreter": {
+    "camera-bloom-radius": 64
+  },
+  "output": {
+    "width": 7680,
+    "height": 4320,
+    "downsample": 2,
+    "tile-size": 64,
+    "linear32-intermediate": true
+  }
+}

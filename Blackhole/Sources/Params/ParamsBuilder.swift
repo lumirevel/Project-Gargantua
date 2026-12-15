@@ -205,7 +205,7 @@ enum ParamsBuilder {
     let diskPeakTemperatureArg = doubleArg("--disk-peak-temperature", default: 0.0)
     let diskMdotEddArg: Double
     if diskPeakTemperatureArg > 0.0 {
-        if CommandLine.arguments.contains("--disk-mdot-edd") || CommandLine.arguments.contains("--mdot-edd") {
+        if cliArguments.contains("--disk-mdot-edd") || cliArguments.contains("--mdot-edd") {
             fail("--disk-peak-temperature and --disk-mdot-edd are mutually exclusive")
         }
         let peakMassKg = max(1e20, doubleArg("--bh-mass", default: 1.0e35))

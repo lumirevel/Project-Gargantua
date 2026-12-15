@@ -1,0 +1,18 @@
+{
+  "notes": "W13 wide disk seen from 2.5 degrees with the hdr-rich-bloom look; framing validated in docs/realism/mri_wide_disk_scene_w13_v1_result.md.",
+  "extends": "mri-v2-surface.json",
+  "physics": {
+    "rcp": 13
+  },
+  "observer": {
+    "camX": 26,
+    "camY": 0,
+    "camZ": 1.135,
+    "fov": 50.2,
+    "disk-time": 37
+  },
+  "interpreter": {
+    "presentation-mode": "cinema",
+    "look": "hdr-rich-bloom"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "scene": "w13-hero-video-4k",
+  "contract": "docs/realism/mri_wide_disk_scene_w13_v1.md",
+  "notes": "20 s at 30 fps, static camera: trace once, re-compose per disk time. Pass --disk-time-sweep-dir DIR on the command line. Frames use the sweep times; disk-time only sets the extra image written to --image-out.",
+  "extends": "presets/w13-2.5deg-hero.json",
+  "interpreter": {
+    "camera-bloom-radius": 64
+  },
+  "output": {
+    "width": 7680,
+    "height": 4320,
+    "downsample": 2,
+    "tile-size": 64,
+    "trace-hdr-direct": "off",
+    "disk-time-sweep": "0:599:1"
+  }
+}

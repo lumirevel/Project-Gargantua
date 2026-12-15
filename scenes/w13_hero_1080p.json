@@ -1,0 +1,11 @@
+{
+  "scene": "w13-hero-1080p",
+  "contract": "docs/realism/mri_wide_disk_scene_w13_v1.md",
+  "extends": "presets/w13-2.5deg-hero.json",
+  "output": {
+    "width": 3840,
+    "height": 2160,
+    "downsample": 2,
+    "tile-size": 64
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "notes": "MRI V2 shearing-box data on a thin Kerr surface (realism profile 7), as validated in docs/realism/mri_shearing_box_time_v2*.md and the W13/W17 scene addenda. Same flags as ~/bh_toolchain/mri_work/look/render_look.sh.",
+  "physics": {
+    "realism-profile": "mri-shearing-box-data-v1",
+    "disk-model": "atlas",
+    "disk-mode": "thin",
+    "teff-model": "grmhd-hybrid",
+    "teff-T0": 18000,
+    "teff-r0": 4.8,
+    "teff-p": 0.72,
+    "fcol": 1.0,
+    "disk-atlas-density-blend": 1.0,
+    "disk-atlas-temp-scale": 1.0,
+    "disk-atlas-vr-scale": 0.0,
+    "disk-atlas-vphi-scale": 1.0,
+    "disk-turbulence": 0.0,
+    "disk-precision-texture": 0.0,
+    "disk-cloud-coverage": 0.0,
+    "disk-cloud-optical-depth": 0.0,
+    "background": "off",
+    "metric": "kerr",
+    "spin": 0.9
+  },
+  "data": {
+    "disk-atlas": "${BH_MRI_V2_LIBRARY}"
+  }
+}
