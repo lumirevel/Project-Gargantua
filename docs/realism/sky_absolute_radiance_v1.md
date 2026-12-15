@@ -1,4 +1,4 @@
-# Sky Absolute Radiance V1 (gates FROZEN 2026-12-16, formal run pending)
+# Sky Absolute Radiance V1 (formal run PASSED 2026-12-16)
 
 Status: draft contract.
 - Implemented and characterized: the model (sections 2-4), the observer
@@ -7,7 +7,7 @@ Status: draft contract.
   the formal run, with S3 as strengthened and S2 as drafted.
 - Documented systematics: V vs Y (section 9) and diffuse light
   (section 10).
-- Nothing here is validated until the formal run (section 11) passes.
+- Validated: the formal run (section 11) passes every frozen gate. Its scope is the W13 Kerr hero routes (ZAMO, static, circular-prograde) and the systematics of sections 9 and 10.
 
 Decision (user, 2026-12-16): background-sky option (a). The sky gets an
 absolute radiance scale in the same SI units as the disk, and the
@@ -337,3 +337,32 @@ band and background.
 
 Closing the gap needs a physical diffuse-sky map in absolute units, a
 new source dataset, as a later version.
+
+## 11. Formal run (2026-12-16)
+
+Run:
+- `BH_BIN`: Release build of 8dcc759, the freeze commit.
+- `BH_REF_BIN`: build of 5ec880c.
+- Catalog: `hipparcos_galactic_n64.bin`.
+- Command: `validation/sky/run_sky_gates.py`.
+- Output: a local run directory with `sky_gates.json` (not in the repo).
+
+| Gate | Result | Value |
+|---|---|---|
+| S1 ZAMO | PASS | 34 stars, median 0.991, p10 0.977, p90 1.000 |
+| S1 static | PASS | 33 stars, median 0.987, p10 0.981, p90 0.999 |
+| S1 circular-prograde | PASS | 29 stars, median 0.989, p10 0.979, p90 1.000 |
+| S2 | PASS | 34 pairs, all within 2% (max 1.70%) |
+| S3 | PASS | 32 stars at 960, median 0.990 vs 0.991 |
+| S4 | PASS | `stars` and `off`: PNG and linear frame byte-identical to the reference |
+| S5 | PASS | compose-param-ownership and its self-test; hero-golden-quick also passes on this binary |
+| S6 | PASS | g recorded on 100% of sky pixels in all 5 frames; static g 1.0197845..1.0197849 vs analytic 1.0197845 |
+
+The numbers equal the characterization, as expected for a deterministic
+renderer with no code change in between.
+
+Not covered by this validation:
+- the Schwarzschild sky route (measured once, section 7, not a gate);
+- ray-bundle and Kerr-Schild volume routes;
+- the V-to-Y systematic (section 9) and diffuse light (section 10);
+- the look decision (section 6 item 5).
