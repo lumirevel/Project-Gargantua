@@ -1,6 +1,7 @@
 # MRI Data Route (Profile 7) Colour Correction — Contract V1
 
-Status: **draft. Its gates await user approval before the formal run.**
+Status: **contract. The gates below were approved by the user on 2026-12-15,
+before the formal run, without change to the draft.**
 Physics branch `feat/mri-mosaic-atlas`. Roles follow `06_ai_role_protocol.md`.
 
 ## Problem
@@ -70,7 +71,7 @@ Not changed:
 - the mosaic contract harnesses. They pass `--fcol 1.25` explicitly, so their
   renders are unchanged (gate F2).
 
-## Acceptance gates (to be fixed before the formal run)
+## Acceptance gates (fixed before the formal run)
 
 **Harness.** `~/bh_toolchain/mri_tools/fcol/char_fcol.sh` and `eval_f3.py`.
 
