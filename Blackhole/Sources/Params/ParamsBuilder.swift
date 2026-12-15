@@ -1660,6 +1660,14 @@ enum ParamsBuilder {
         config.backgroundNebulaStrengthArg = backgroundNebulaStrengthArg
         config.skyCatalogPath = stringArg("--sky-catalog", default: "")
         config.skyCatalogGainArg = Float(doubleArg("--sky-catalog-gain", default: 20.0))
+        if backgroundModeID == 2 {
+            if config.skyCatalogPath.isEmpty {
+                fail("--background sky-absolute requires --sky-catalog (the procedural starfield has no physical scale)")
+            }
+            if flagArgAny(["--sky-catalog-gain", "--bg-star-strength", "--bg-nebula-strength"]) {
+                fail("--background sky-absolute takes no sky gain: --sky-catalog-gain, --bg-star-strength and --bg-nebula-strength are display-domain controls")
+            }
+        }
         if !config.skyCatalogPath.isEmpty {
             if backgroundModeID == 0 {
                 fail("--sky-catalog requires --background stars")

@@ -2631,11 +2631,10 @@ static inline float comp_skycat_cell_solid_angle_v1(uint cell, uint nFace) {
     return max(omega, 1e-12);
 }
 
-static inline float3 comp_skycat_display_v1(float3 n, float2 jx, float2 jy, bool jValid,
-                                            float pixRadSrc, float ds,
-                                            constant ComposeParams& C)
+static inline float3 comp_skycat_flux_v1(float3 n, float2 jx, float2 jy, bool jValid,
+                                         float pixRadSrc, float ds, float gain,
+                                         constant ComposeParams& C)
 {
-    float gain = C.skyCatalogGain * max(C.backgroundStarStrength, 0.0);
     if (!(gain > 0.0) || !(pixRadSrc > 0.0)) return float3(0.0);
     device const float4* cat = C.skyCatalog;
     device const uint* cellStart = reinterpret_cast<device const uint*>(cat + 4); // after the 64-byte header
@@ -2714,6 +2713,49 @@ static inline float3 comp_skycat_display_v1(float3 n, float2 jx, float2 jy, bool
     return mix(sum, expectation, tMean);
 }
 
+// Display-domain catalog sky (backgroundMode 1): declared presentation gain.
+static inline float3 comp_skycat_display_v1(float3 n, float2 jx, float2 jy, bool jValid,
+                                            float pixRadSrc, float ds,
+                                            constant ComposeParams& C)
+{
+    float gain = C.skyCatalogGain * max(C.backgroundStarStrength, 0.0);
+    return comp_skycat_flux_v1(n, jx, jy, jValid, pixRadSrc, ds, gain, C);
+}
+
+// ---------------------------------------------------------------------------
+// Absolute-radiance sky (backgroundMode 2, sky-absolute-radiance prototype).
+//
+// The traced linear frame is SI: Y is luminance-weighted radiance in
+// W m^-2 sr^-1 (683 * Y = cd/m^2). A V = 0 star gives an illuminance of
+// 2.54e-6 lx, i.e. a Y-weighted irradiance of 2.54e-6 / 683 W m^-2. With that
+// as the catalog gain, comp_skycat_flux_v1 returns the Y-weighted irradiance
+// one output pixel collects; dividing by the output pixel's solid angle gives
+// the pixel-mean radiance, in the same units as the disk. No exposure term and
+// no presentation gain: the camera exposes the sky exactly as it exposes the
+// disk. Only catalog stars; the procedural starfield and nebula band have no
+// physical scale and are not drawn in this mode.
+// ---------------------------------------------------------------------------
+constant float kSkyYIrradianceV0 = 2.54e-6 / 683.002; // W m^-2 for V = 0
+
+static inline bool comp_sky_absolute_active_v1(constant ComposeParams& C) {
+    return C.backgroundMode == 2u && C.skyCatalog != nullptr && C.skyCatalogLayout.y > 0u;
+}
+
+static inline float3 comp_sky_absolute_radiance_v1(float3 n, float2 jx, float2 jy, bool jValid,
+                                                   constant ComposeParams& C)
+{
+    if (!comp_sky_absolute_active_v1(C)) return float3(0.0);
+    float pixDegIn = (C.cameraGlareParams.x > 1e-6)
+        ? C.cameraGlareParams.x
+        : (60.0 / max(float(C.fullInputWidth), 1.0));
+    float pixRadSrc = pixDegIn * 0.017453292519943295;
+    float ds = float(max(C.downsample, 1u));
+    float pixSolid = (pixRadSrc * ds) * (pixRadSrc * ds);
+    if (!(pixSolid > 0.0)) return float3(0.0);
+    float3 e = comp_skycat_flux_v1(n, jx, jy, jValid, pixRadSrc, ds, kSkyYIrradianceV0, C);
+    return e / pixSolid;
+}
+
 static inline float3 comp_background_starfield_display(float3 dir, constant ComposeParams& C) {
     if (C.backgroundMode == 0u) return float3(0.0);
 
@@ -2771,6 +2813,9 @@ static inline float3 comp_background_starfield_display(float3 dir, constant Comp
 
 static inline float3 comp_background_linear(float3 dir, constant ComposeParams& C) {
     if (C.backgroundMode == 0u) return float3(0.0);
+    if (C.backgroundMode == 2u) {
+        return comp_sky_absolute_radiance_v1(normalize(dir), float2(0.0), float2(0.0), false, C);
+    }
     float3 displayLike = comp_background_starfield_display(dir, C);
     // Background is authored in post-exposure-like domain for stable tuning.
     float invExposure = min(1.0 / max(C.exposure, 1e-30), 5.0e18);
@@ -2950,6 +2995,9 @@ static inline float3 comp_background_linear_footprint_v1(float3 n,
                                                          CompSkyFootprintV1 fp,
                                                          constant ComposeParams& C) {
     if (C.backgroundMode == 0u) return float3(0.0);
+    if (C.backgroundMode == 2u) {
+        return comp_sky_absolute_radiance_v1(n, fp.jx, fp.jy, fp.valid, C);
+    }
     float3 displayLike = comp_background_starfield_footprint_display_v1(n, fp, C);
     float invExposure = min(1.0 / max(C.exposure, 1e-30), 5.0e18);
     return displayLike * invExposure;

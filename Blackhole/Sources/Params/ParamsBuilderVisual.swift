@@ -685,8 +685,12 @@ enum ParamsBuilderVisual {
             backgroundModeID = 0
         case "stars", "starfield", "sky":
             backgroundModeID = 1
+        case "sky-absolute", "stars-absolute":
+            // Catalog stars at absolute radiance (no exposure division,
+            // no presentation gain); requires --sky-catalog.
+            backgroundModeID = 2
         default:
-            fail("invalid --background \(backgroundModeName). use one of: off, stars")
+            fail("invalid --background \(backgroundModeName). use one of: off, stars, sky-absolute")
         }
         let backgroundStarDensityArg = Float(max(0.0, min(4.0, doubleArg("--bg-star-density", default: {
             if backgroundModeID == 0 { return 0.0 }
