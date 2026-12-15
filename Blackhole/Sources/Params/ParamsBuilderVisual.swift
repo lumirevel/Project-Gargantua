@@ -698,11 +698,9 @@ enum ParamsBuilderVisual {
             if presentationModeID == 2 { return 0.22 }
             return (composeLookID == 6) ? 0.70 : 1.0
         }()))))
-        let backgroundNebulaStrengthArg = Float(max(0.0, min(2.0, doubleArg("--bg-nebula-strength", default: {
-            if backgroundModeID == 0 { return 0.0 }
-            if presentationModeID == 2 { return 0.18 }
-            return (composeLookID == 6) ? 0.22 : 0.30
-        }()))))
+        // The procedural nebula band is noise with no physical scale; it is
+        // off unless requested (2026-12-16, nebula_default_off_v1.md).
+        let backgroundNebulaStrengthArg = Float(max(0.0, min(2.0, doubleArg("--bg-nebula-strength", default: 0.0))))
         if backgroundModeID == 0 && (backgroundStarDensityArg > 1e-6 || backgroundStarStrengthArg > 1e-6 || backgroundNebulaStrengthArg > 1e-6) {
             FileHandle.standardError.write(Data("warn: background intensity args are ignored when --background off\n".utf8))
         }
