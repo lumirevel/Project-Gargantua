@@ -44,6 +44,10 @@ def run(repo: Path, args: list[str], tmp: Path) -> dict:
     out = tmp / "cmd.txt"
     out.unlink(missing_ok=True)
     env = dict(os.environ, BH_PRINT_CMD=str(out))
+    # The pipeline's helper scripts need numpy (dngr-volume prepares a cached
+    # photosphere artifact). Without a pinned interpreter the outcome depended
+    # on whether that cache already existed, which made the gate flaky.
+    env.setdefault("BH_PYTHON", sys.executable)
     cmd = [str(repo / "Blackhole/run_pipeline.sh"), "--no-build", "--width", "64", "--height", "64",
            "--output", str(tmp / "o.png"), *args]
     p = subprocess.run(cmd, capture_output=True, text=True, env=env, cwd=repo)
