@@ -2631,10 +2631,48 @@ static inline float comp_skycat_cell_solid_angle_v1(uint cell, uint nFace) {
     return max(omega, 1e-12);
 }
 
+// Observed colour of a catalog star whose light arrives frequency-shifted by
+// g = E_obs/E_inf. A blackbody keeps I_nu/nu^3 invariant, so it is observed as
+// a blackbody at g*T; with the star's apparent solid angle in the lensing
+// magnification, its Y scales by Y_bb(gT)/Y_bb(T) and its colour becomes that
+// of gT. Returns linear sRGB per unit catalog Y (catalog colours are Y = 1),
+// unclamped like the catalog builder's colours.
+static inline float3 comp_bb_xyz_v1(float T) {
+    float3 xyz = float3(0.0);
+    for (float lam = 380.0; lam <= 780.001; lam += 5.0) {
+        float xb, yb, zb;
+        comp_cie_xyz_bar(lam, xb, yb, zb);
+        xyz += comp_planck_lambda(lam * 1e-9, T) * float3(xb, yb, zb);
+    }
+    return xyz;
+}
+
+static inline float3 comp_xyz_to_srgb_unclamped_v1(float3 xyz) {
+    return float3( 3.2406 * xyz.x - 1.5372 * xyz.y - 0.4986 * xyz.z,
+                  -0.9689 * xyz.x + 1.8758 * xyz.y + 0.0415 * xyz.z,
+                   0.0557 * xyz.x - 0.2040 * xyz.y + 1.0570 * xyz.z);
+}
+
+static inline float3 comp_star_shifted_rgb_v1(float T, float g) {
+    float y0 = comp_bb_xyz_v1(T).y;
+    if (!(y0 > 0.0) || !isfinite(y0)) return float3(0.0);
+    return comp_xyz_to_srgb_unclamped_v1(comp_bb_xyz_v1(g * T)) / y0;
+}
+
+// Y_bb(gT)/Y_bb(T) at a solar-like reference temperature: the shift applied
+// to the cell-mean (unresolved) part of the splat, which has no per-star
+// temperatures.
+static inline float comp_star_shift_y_ref_v1(float g) {
+    const float Tref = 5800.0;
+    float y0 = comp_bb_xyz_v1(Tref).y;
+    return (y0 > 0.0) ? comp_bb_xyz_v1(g * Tref).y / y0 : 1.0;
+}
+
 static inline float3 comp_skycat_flux_v1(float3 n, float2 jx, float2 jy, bool jValid,
-                                         float pixRadSrc, float ds, float gain,
+                                         float pixRadSrc, float ds, float gain, float g,
                                          constant ComposeParams& C)
 {
+    bool shifted = (g > 0.0) && isfinite(g) && (g != 1.0);
     if (!(gain > 0.0) || !(pixRadSrc > 0.0)) return float3(0.0);
     device const float4* cat = C.skyCatalog;
     device const uint* cellStart = reinterpret_cast<device const uint*>(cat + 4); // after the 64-byte header
@@ -2690,6 +2728,7 @@ static inline float3 comp_skycat_flux_v1(float3 n, float2 jx, float2 jy, bool jV
     }
     float pixSolid = (pixRadSrc * ds) * (pixRadSrc * ds);
     float3 expectation = (wSum > 0.0) ? gain * pixSolid * meanSB / wSum : float3(0.0);
+    if (shifted && tMean > 0.0) expectation *= comp_star_shift_y_ref_v1(g);
     if (tMean >= 1.0) return expectation;
 
     float mu = min(pixRadSrc * pixRadSrc / abs(det), 1.0e3);
@@ -2706,7 +2745,8 @@ static inline float3 comp_skycat_flux_v1(float3 n, float2 jx, float2 jy, bool jV
             float2 xOut = float2(jy.y * tS.x - jy.x * tS.y, -jx.y * tS.x + jx.x * tS.y) * invDetDs;
             float r2 = dot(xOut, xOut);
             if (r2 > rPx * rPx) continue;
-            sum += (df.w * exp(-r2 * inv2s2)) * starColor[s].rgb;
+            float3 col = shifted ? comp_star_shifted_rgb_v1(starColor[s].w, g) : starColor[s].rgb;
+            sum += (df.w * exp(-r2 * inv2s2)) * col;
         }
     }
     sum *= gain * mu * psfNorm;
@@ -2719,7 +2759,7 @@ static inline float3 comp_skycat_display_v1(float3 n, float2 jx, float2 jy, bool
                                             constant ComposeParams& C)
 {
     float gain = C.skyCatalogGain * max(C.backgroundStarStrength, 0.0);
-    return comp_skycat_flux_v1(n, jx, jy, jValid, pixRadSrc, ds, gain, C);
+    return comp_skycat_flux_v1(n, jx, jy, jValid, pixRadSrc, ds, gain, 1.0, C);
 }
 
 // ---------------------------------------------------------------------------
@@ -2737,11 +2777,31 @@ static inline float3 comp_skycat_display_v1(float3 n, float2 jx, float2 jy, bool
 // ---------------------------------------------------------------------------
 constant float kSkyYIrradianceV0 = 2.54e-6 / 683.002; // W m^-2 for V = 0
 
+// Observer frequency shift of the sky, g = E_obs/E_inf, from an escaped ray:
+// direct_world.w carries q_t/(q.u_obs) = E_inf/E_obs (Kerr terminal schema v2;
+// Schwarzschild escapes store the same quantity). 0 means not available.
+static inline float comp_sky_observer_g_from_rec_v1(CollisionInfo rec) {
+    if (rec.terminalStatus != RayTerminalStatusOuterEscape) return 0.0;
+    float qt = rec.direct_world.w;
+    return (qt > 0.0 && isfinite(qt)) ? 1.0 / qt : 0.0;
+}
+
+// Deferred-sky texel w: -3 (no shift recorded) or -(3 + g) in mode 2.
+static inline float comp_deferred_sky_w_v1(CollisionInfo rec, constant ComposeParams& C) {
+    if (C.backgroundMode != 2u) return -3.0;
+    return -(3.0 + comp_sky_observer_g_from_rec_v1(rec));
+}
+
+static inline float comp_deferred_sky_g_v1(float w) {
+    return (w < -3.0) ? (-w - 3.0) : 0.0;
+}
+
 static inline bool comp_sky_absolute_active_v1(constant ComposeParams& C) {
     return C.backgroundMode == 2u && C.skyCatalog != nullptr && C.skyCatalogLayout.y > 0u;
 }
 
 static inline float3 comp_sky_absolute_radiance_v1(float3 n, float2 jx, float2 jy, bool jValid,
+                                                   float g,
                                                    constant ComposeParams& C)
 {
     if (!comp_sky_absolute_active_v1(C)) return float3(0.0);
@@ -2752,7 +2812,7 @@ static inline float3 comp_sky_absolute_radiance_v1(float3 n, float2 jx, float2 j
     float ds = float(max(C.downsample, 1u));
     float pixSolid = (pixRadSrc * ds) * (pixRadSrc * ds);
     if (!(pixSolid > 0.0)) return float3(0.0);
-    float3 e = comp_skycat_flux_v1(n, jx, jy, jValid, pixRadSrc, ds, kSkyYIrradianceV0, C);
+    float3 e = comp_skycat_flux_v1(n, jx, jy, jValid, pixRadSrc, ds, kSkyYIrradianceV0, g, C);
     return e / pixSolid;
 }
 
@@ -2814,12 +2874,20 @@ static inline float3 comp_background_starfield_display(float3 dir, constant Comp
 static inline float3 comp_background_linear(float3 dir, constant ComposeParams& C) {
     if (C.backgroundMode == 0u) return float3(0.0);
     if (C.backgroundMode == 2u) {
-        return comp_sky_absolute_radiance_v1(normalize(dir), float2(0.0), float2(0.0), false, C);
+        return comp_sky_absolute_radiance_v1(normalize(dir), float2(0.0), float2(0.0), false, 0.0, C);
     }
     float3 displayLike = comp_background_starfield_display(dir, C);
     // Background is authored in post-exposure-like domain for stable tuning.
     float invExposure = min(1.0 / max(C.exposure, 1e-30), 5.0e18);
     return displayLike * invExposure;
+}
+
+// Point (footprint-free) sky with the observer shift g (0 = not recorded).
+static inline float3 comp_background_linear_g_v1(float3 dir, float g, constant ComposeParams& C) {
+    if (C.backgroundMode == 2u) {
+        return comp_sky_absolute_radiance_v1(normalize(dir), float2(0.0), float2(0.0), false, g, C);
+    }
+    return comp_background_linear(dir, C);
 }
 
 // ---------------------------------------------------------------------------
@@ -2996,7 +3064,7 @@ static inline float3 comp_background_linear_footprint_v1(float3 n,
                                                          constant ComposeParams& C) {
     if (C.backgroundMode == 0u) return float3(0.0);
     if (C.backgroundMode == 2u) {
-        return comp_sky_absolute_radiance_v1(n, fp.jx, fp.jy, fp.valid, C);
+        return comp_sky_absolute_radiance_v1(n, fp.jx, fp.jy, fp.valid, 0.0, C);
     }
     float3 displayLike = comp_background_starfield_footprint_display_v1(n, fp, C);
     float invExposure = min(1.0 / max(C.exposure, 1e-30), 5.0e18);
@@ -3010,7 +3078,8 @@ static inline float3 comp_deferred_sky_linear_v1(device const float4* buf,
                                                  constant ComposeParams& C) {
     if (C.backgroundMode == 0u) return float3(0.0);
     float3 n;
-    if (!comp_deferred_sky_dir_v1(rgbw, n)) return comp_background_linear(rgbw.xyz, C);
+    float g = comp_deferred_sky_g_v1(rgbw.w);
+    if (!comp_deferred_sky_dir_v1(rgbw, n)) return comp_background_linear_g_v1(rgbw.xyz, g, C);
     float3 nL = n, nR = n, nD = n, nU = n;
     bool hasL = x > 0u && comp_deferred_sky_dir_v1(buf[y * W + (x - 1u)], nL);
     bool hasR = x + 1u < W && comp_deferred_sky_dir_v1(buf[y * W + (x + 1u)], nR);
@@ -3018,6 +3087,9 @@ static inline float3 comp_deferred_sky_linear_v1(device const float4* buf,
     bool hasU = y + 1u < H && comp_deferred_sky_dir_v1(buf[(y + 1u) * W + x], nU);
     CompSkyFootprintV1 fp = comp_sky_footprint_from_neighbours_v1(n, hasL, nL, hasR, nR,
                                                                   hasD, nD, hasU, nU);
+    if (C.backgroundMode == 2u) {
+        return comp_sky_absolute_radiance_v1(n, fp.jx, fp.jy, fp.valid, g, C);
+    }
     return comp_background_linear_footprint_v1(n, fp, C);
 }
 
@@ -4067,7 +4139,7 @@ static __attribute__((noinline)) float3 comp_collision_tile_rgb(device const Col
     uint lidx = ly * C.tileWidth + lx;
     CollisionInfo rec = inInfo[lidx];
     if (comp_ray_terminal_analysis_active(C)) return comp_ray_terminal_analysis_raw(rec, C);
-    if (rec.hit == 0u) return comp_ray_captured_v1(rec) ? float3(0.0) : comp_background_linear(rec.direct_world.xyz, C);
+    if (rec.hit == 0u) return comp_ray_captured_v1(rec) ? float3(0.0) : comp_background_linear_g_v1(rec.direct_world.xyz, comp_sky_observer_g_from_rec_v1(rec), C);
     return comp_linear_rgb(rec, P, C);
 }
 

@@ -1,3 +1,18 @@
+// Escaped Schwarzschild rays carry q_t/(q.u_obs) = E_inf/E_obs in
+// direct_world.w, the same quantity Kerr terminal diagnostics store, so the
+// deferred sky can apply the observer's frequency shift g = E_obs/E_inf.
+// The ray is launched at unit static-observer frequency at r0: E_inf =
+// sqrt(1 - rs/r0) E_static and E_obs = observerEnergyScale E_static.
+static inline void trace_store_schwarzschild_escape_qt_v1(thread CollisionInfo& info,
+                                                          float r0,
+                                                          float observerEnergyScale,
+                                                          constant Params& P)
+{
+    float lapse = sqrt(max(1.0 - P.rs / max(r0, 1e-30), 0.0));
+    float qt = lapse / max(observerEnergyScale, 1e-30);
+    info.direct_world.w = (isfinite(qt) && qt > 0.0) ? qt : 0.0;
+}
+
 static inline void trace_store_schwarzschild_invariant_diagnostic(thread CollisionInfo& info,
                                                                   bool enabled,
                                                                   float maxNormalizedNullResidual,
@@ -168,6 +183,7 @@ static inline bool trace_schwarzschild_surface_ray(constant Params& P,
     if (info.terminalStatus == RayTerminalStatusOuterEscape && info.hit == 0u) {
         info.direct_world.xyz = trace_schwarzschild_escape_sky_dir_v1(
             state, backwardQPhiOverE, newX, newY);
+        trace_store_schwarzschild_escape_qt_v1(info, r0, observerEnergyScale, P);
     }
     trace_record_terminal_diagnostics(info, state.r * massLen,
                                       escapeRadius, accepted, affineSpanM);
@@ -340,6 +356,7 @@ static inline bool trace_schwarzschild_volume_ray(constant Params& P,
     if (!hit && info.terminalStatus == RayTerminalStatusOuterEscape) {
         info.direct_world.xyz = trace_schwarzschild_escape_sky_dir_v1(
             state, backwardQPhiOverE, newX, newY);
+        trace_store_schwarzschild_escape_qt_v1(info, r0, observerEnergyScale, P);
     }
     trace_store_schwarzschild_invariant_diagnostic(
         info, invariantDiagnostic, maxNullResidual, backwardQPhiOverE
@@ -703,6 +720,7 @@ static inline bool trace_schwarzschild_surface_ray_binet(constant Params& P,
     if (info.terminalStatus == RayTerminalStatusOuterEscape && info.hit == 0u) {
         info.direct_world.xyz = trace_schwarzschild_escape_sky_dir_v1(
             state, ell, newX, newY);
+        trace_store_schwarzschild_escape_qt_v1(info, r0, observerEnergyScale, P);
     }
     trace_record_terminal_diagnostics(info, state.r * massLen,
                                       escapeRadius, accepted, affineSpanM);

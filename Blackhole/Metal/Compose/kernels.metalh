@@ -14,7 +14,7 @@ static inline float4 renderBH_linear_from_collision(bool traced,
             return float4(float3(0.0), 2.0);
         }
         if (traced && comp_ray_captured_v1(rec)) return float4(float3(0.0), -2.0);
-        float3 bg = comp_background_linear(rec.direct_world.xyz, C);
+        float3 bg = comp_background_linear_g_v1(rec.direct_world.xyz, comp_sky_observer_g_from_rec_v1(rec), C);
         return float4(bg, -2.0);
     }
     return comp_linear_rgbw_hit(rec, P, C);
@@ -1052,7 +1052,7 @@ kernel void composeLinearRGB(constant Params& P [[buffer(0)]],
             outLinear[gidx] = float4(float3(0.0), -2.0);
             return;
         }
-        outLinear[gidx] = float4(rec.direct_world.xyz, -3.0);
+        outLinear[gidx] = float4(rec.direct_world.xyz, comp_deferred_sky_w_v1(rec, C));
         return;
     }
     outLinear[gidx] = comp_linear_rgbw_hit(rec, P, C);
@@ -1083,7 +1083,7 @@ kernel void composeLinearRGBTile(constant Params& P [[buffer(0)]],
             outLinear[gid] = float4(float3(0.0), -2.0);
             return;
         }
-        outLinear[gid] = float4(rec.direct_world.xyz, -3.0);
+        outLinear[gid] = float4(rec.direct_world.xyz, comp_deferred_sky_w_v1(rec, C));
         return;
     }
     outLinear[gid] = comp_linear_rgbw_hit(rec, P, C);
@@ -1469,7 +1469,7 @@ static inline float3 comp_mri_preview_eye_full_rgb(device const float4* inLinear
                                                    constant ComposeParams& C)
 {
     float4 rgbw = inLinear[srcY * C.fullInputWidth + srcX];
-    if (rgbw.w <= -2.5) return comp_background_linear(rgbw.xyz, C); // deferred sky
+    if (rgbw.w <= -2.5) return comp_background_linear_g_v1(rgbw.xyz, comp_deferred_sky_g_v1(rgbw.w), C); // deferred sky
     if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0);
     if (rgbw.w < 0.0) return float3(0.0);
     // Profile 7 + analysis=off is formed upstream as final linear radiance and
@@ -1483,7 +1483,7 @@ static inline float3 comp_mri_preview_eye_tile_rgb(device const float4* inLinear
                                                    constant ComposeParams& C)
 {
     float4 rgbw = inLinear[ly * C.tileWidth + lx];
-    if (rgbw.w <= -2.5) return comp_background_linear(rgbw.xyz, C); // deferred sky
+    if (rgbw.w <= -2.5) return comp_background_linear_g_v1(rgbw.xyz, comp_deferred_sky_g_v1(rgbw.w), C); // deferred sky
     if (rgbw.w <= -1.5) return max(rgbw.xyz, 0.0);
     if (rgbw.w < 0.0) return float3(0.0);
     return max(rgbw.xyz, 0.0);
