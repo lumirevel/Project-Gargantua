@@ -1,6 +1,7 @@
 # MRI Local-Realization Mosaic, Time-Evolving — Contract V2
 
-Status: **draft. Its gates await user approval before the formal run.**
+Status: **contract. The gates below were approved by the user on 2026-12-15,
+before the formal run, without change to the draft.**
 Physics branch `feat/mri-mosaic-atlas`. Roles follow `06_ai_role_protocol.md`.
 
 Related documents:
@@ -158,7 +159,7 @@ build_mri_mosaic_time_library.py \
 The defaults apply: `--marginal anamorphosis`, `--flux-floor` e⁻⁶, tile 2H × 4H,
 and 4096-entry radial tables.
 
-## Acceptance gates (to be fixed before the formal run)
+## Acceptance gates (fixed before the formal run)
 
 **Measurement harness.** `~/bh_toolchain/mri_tools/`:
 
