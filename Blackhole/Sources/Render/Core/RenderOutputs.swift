@@ -1234,29 +1234,8 @@ enum RenderOutputs {
             try writePPM(path: path, width: width, height: height, rgb: rgb)
             return
         }
-        let outputURL = URL(fileURLWithPath: path)
-        let tmpPPM = outputURL.deletingLastPathComponent()
-            .appendingPathComponent(
-                ".\(outputURL.lastPathComponent)."
-                + UUID().uuidString + ".tmp.ppm"
-            ).path
-        defer {
-            // Non-recursive cleanup: a concurrent directory swap must fail,
-            // never recursively delete a tree.
-            _ = tmpPPM.withCString { Darwin.unlink($0) }
-        }
-        try writePPM(path: tmpPPM, width: width, height: height, rgb: rgb)
-        let pyConverter = FileManager.default.currentDirectoryPath + "/Blackhole/scripts/ppm_to_png.py"
-        var rc: Int32 = -1
-        if FileManager.default.fileExists(atPath: pyConverter) {
-            rc = runProcess("/usr/bin/python3", [pyConverter, "--input", tmpPPM, "--output", path])
-        }
-        if rc != 0 {
-            rc = runProcess("/usr/bin/sips", ["-s", "format", "png", tmpPPM, "--out", path])
-        }
-        if rc != 0 {
-            throw NSError(domain: "Blackhole", code: 3, userInfo: [NSLocalizedDescriptionKey: "sips conversion failed"])
-        }
+        // Every other extension gets a PNG, as the old converters wrote.
+        try writePNG(path: path, width: width, height: height, rgb: rgb)
     }
 
     static func makeMeta(

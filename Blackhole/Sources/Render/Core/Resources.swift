@@ -1,5 +1,6 @@
 import Foundation
 import Metal
+import zlib
 
 struct DiskAtlasMeta: Codable {
     var width: Int
@@ -339,6 +340,52 @@ func writePPM(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
     var data = Data(header.utf8)
     data.append(contentsOf: rgb)
     try data.write(to: url, options: .atomic)
+}
+
+/// 8-bit RGB PNG written in-process: filter 0 on every row, one zlib stream
+/// at level 6, chunks IHDR / IDAT / IEND only.  The byte layout matches
+/// Blackhole/scripts/ppm_to_png.py (same zlib), which every PNG used to pass
+/// through as a child process (about 0.5 s per 4K frame).
+func writePNG(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
+    let rowBytes = width * 3
+    guard width > 0, height > 0, rgb.count == rowBytes * height else {
+        throw NSError(domain: "Blackhole", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "PNG write: \(rgb.count) bytes for \(width) x \(height) RGB"])
+    }
+    var raw = [UInt8](repeating: 0, count: (rowBytes + 1) * height)
+    raw.withUnsafeMutableBufferPointer { dst in
+        rgb.withUnsafeBufferPointer { src in
+            for y in 0..<height {
+                let d = dst.baseAddress! + y * (rowBytes + 1) + 1
+                d.update(from: src.baseAddress! + y * rowBytes, count: rowBytes)
+            }
+        }
+    }
+    var zLen = compressBound(uLong(raw.count))
+    var z = [UInt8](repeating: 0, count: Int(zLen))
+    let zrc = compress2(&z, &zLen, raw, uLong(raw.count), 6)
+    guard zrc == Z_OK else {
+        throw NSError(domain: "Blackhole", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "PNG write: zlib compress2 failed (\(zrc))"])
+    }
+    func be32(_ v: UInt32) -> [UInt8] {
+        [UInt8(v >> 24), UInt8((v >> 16) & 0xff), UInt8((v >> 8) & 0xff), UInt8(v & 0xff)]
+    }
+    var out = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    func chunk(_ type: String, _ payload: UnsafeBufferPointer<UInt8>) {
+        let t = Array(type.utf8)
+        var crc = crc32(0, t, uInt(t.count))
+        if payload.count > 0 { crc = crc32(crc, payload.baseAddress, uInt(payload.count)) }
+        out.append(contentsOf: be32(UInt32(payload.count)))
+        out.append(contentsOf: t)
+        if payload.count > 0 { out.append(payload) }
+        out.append(contentsOf: be32(UInt32(truncatingIfNeeded: crc)))
+    }
+    let ihdr = be32(UInt32(width)) + be32(UInt32(height)) + [8, 2, 0, 0, 0]
+    ihdr.withUnsafeBufferPointer { chunk("IHDR", $0) }
+    z.withUnsafeBufferPointer { chunk("IDAT", UnsafeBufferPointer(rebasing: $0[0..<Int(zLen)])) }
+    [UInt8]().withUnsafeBufferPointer { chunk("IEND", $0) }
+    try out.write(to: URL(fileURLWithPath: path), options: .atomic)
 }
 
 @discardableResult
