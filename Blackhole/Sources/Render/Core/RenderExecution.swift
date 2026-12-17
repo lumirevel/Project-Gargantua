@@ -197,18 +197,23 @@ enum RenderExecution {
             frameConfig.diskFlowTimeArg = time
             frameParams.diskFlowTime = Float(time)
             let frameStart = Date()
-            if inputParams.diskAtlasMode == 4 {
-                // Time-evolving MRI mosaic: the transport is time-independent
-                // but the intrinsic T_eff factor is evaluated at each hit's
-                // emission time, so refresh it on the cached records first.
-                try refreshMRIAtlasSurfaceSource(
-                    context, config: frameConfig, params: frameParams, runtime: runtime
+            // The CLI has no run loop to drain autoreleased objects, so without
+            // a per-frame pool every frame's 8-bit output image stayed alive
+            // (one RGBA8 frame per sweep frame: 51 GB after 1544 4K frames).
+            try autoreleasepool {
+                if inputParams.diskAtlasMode == 4 {
+                    // Time-evolving MRI mosaic: the transport is time-independent
+                    // but the intrinsic T_eff factor is evaluated at each hit's
+                    // emission time, so refresh it on the cached records first.
+                    try refreshMRIAtlasSurfaceSource(
+                        context, config: frameConfig, params: frameParams, runtime: runtime
+                    )
+                }
+                try runFrame(
+                    context, config: frameConfig, params: frameParams, runtime: runtime,
+                    quiet: true, cachedTraceResult: trace, composeOnlyFromCachedTrace: true
                 )
             }
-            try runFrame(
-                context, config: frameConfig, params: frameParams, runtime: runtime,
-                quiet: true, cachedTraceResult: trace, composeOnlyFromCachedTrace: true
-            )
             print(String(format: "disk-time-sweep frame %d t=%g compose=%.2fs -> %@",
                          index, time, Date().timeIntervalSince(frameStart), frameConfig.imageOutPath))
             fflush(stdout)
