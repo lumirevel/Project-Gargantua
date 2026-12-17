@@ -131,3 +131,8 @@ Gate added before its formal run:
 
 - F6 procedural-stars-route: `--background stars` without a catalog,
   default route vs `--linear32-intermediate`: max diff 0.
+
+Amendment A formal run (2026-12-18, renderer from commit cff172c):
+`run_gates.py --gate sky-catalog-fullframe-v1 compose-param-ownership
+hero-golden-quick sky-absolute-v1 exposure-invariance`: all PASS; F0-F6
+max diff 0.
