@@ -199,6 +199,7 @@ enum RenderExecution {
         let video = config.videoOutPath.isEmpty ? nil : VideoEncoderPipe(
             path: config.videoOutPath, fps: config.videoFPS, crf: config.videoCRF, writer: writer
         )
+        if config.hdrOutputPQ { video?.hdrPeak = config.hdrPeak }
         RenderOutputs.videoEncoder = video
         defer {
             RenderOutputs.asyncImageWriter = nil

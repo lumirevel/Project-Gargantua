@@ -142,6 +142,12 @@ struct ResolvedRenderConfig {
     var videoCRF: Int = 16
     // --image-bit-depth 16: PNG images carry 16 bits per channel.
     var imageBitDepth: Int = 8
+    // --hdr-output pq: 16-bit / video output carries HDR10 (Rec.2020, ST 2084)
+    // with SDR white at hdrRefWhite cd/m2, highlights up to hdrPeak.
+    var hdrOutputPQ: Bool = false
+    var hdrRefWhite: Double = 203
+    var hdrPeak: Double = 1000
+    var hdrKnee: Double = 0.5
     // KS volume route (docs/realism/27): the sweep traces every frame through
     // renderBHClassicPathCache; batches of diskTimeSweepBatch frames share a
     // path-cache record (BH_PATH_CACHE=0: every frame fresh).

@@ -540,6 +540,24 @@ enum ParamsBuilder {
     guard imageBitDepth == 8 || imageBitDepth == 16 else {
         fail("--image-bit-depth must be 8 or 16", code: 2)
     }
+    // --hdr-output pq [--hdr-ref-white N] [--hdr-peak N] [--hdr-knee F]:
+    // HDR10 display encoding of the 16-bit image / --video-out (the 8-bit
+    // image stays the SDR picture).
+    let hdrOutputSpec = stringArg("--hdr-output", default: "off").lowercased()
+    guard hdrOutputSpec == "off" || hdrOutputSpec == "pq" else { fail("--hdr-output must be off or pq", code: 2) }
+    let hdrOutputPQ = hdrOutputSpec == "pq"
+    let hdrRefWhite = doubleArg("--hdr-ref-white", default: 203)
+    let hdrPeak = doubleArg("--hdr-peak", default: 1000)
+    let hdrKnee = doubleArg("--hdr-knee", default: 0.5)
+    if hdrOutputPQ {
+        guard imageBitDepth == 16 || !videoOutPath.isEmpty else {
+            fail("--hdr-output pq needs --image-bit-depth 16 or --video-out", code: 2)
+        }
+        guard hdrRefWhite >= 50, hdrPeak > hdrRefWhite, hdrPeak <= 10000 else {
+            fail("--hdr-output pq needs 50 <= --hdr-ref-white < --hdr-peak <= 10000", code: 2)
+        }
+        guard hdrKnee > 0.05, hdrKnee < 0.95 else { fail("--hdr-knee must be in (0.05, 0.95)", code: 2) }
+    }
     if !videoOutPath.isEmpty {
         guard !diskTimeSweepSpec.isEmpty else { fail("--video-out needs --disk-time-sweep", code: 2) }
         guard videoFPS > 0, videoFPS.isFinite else { fail("--video-fps must be > 0", code: 2) }
@@ -1813,6 +1831,10 @@ enum ParamsBuilder {
         config.videoFPS = videoFPS
         config.videoCRF = videoCRF
         config.imageBitDepth = imageBitDepth
+        config.hdrOutputPQ = hdrOutputPQ
+        config.hdrRefWhite = hdrRefWhite
+        config.hdrPeak = hdrPeak
+        config.hdrKnee = hdrKnee
         config.volumePathCacheSweep = !diskTimeSweepTimes.isEmpty && ksVolumeEnabled
         config.volumePathCacheEnabled = ProcessInfo.processInfo.environment["BH_PATH_CACHE"] != "0"
         config.volumePathCacheMiB = max(64, intArg("--path-cache-mib", default: 2048))

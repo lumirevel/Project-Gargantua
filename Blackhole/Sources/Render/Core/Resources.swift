@@ -365,7 +365,7 @@ func writePNG(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
 }
 
 /// 16-bit-per-channel RGB PNG (samples big-endian, filter 0 rows).
-func writePNG16(path: String, width: Int, height: Int, rgb16: [UInt16]) throws {
+func writePNG16(path: String, width: Int, height: Int, rgb16: [UInt16], hdrPQ: Bool = false) throws {
     let rowBytes = width * 6
     guard width > 0, height > 0, rgb16.count == width * 3 * height else {
         throw NSError(domain: "Blackhole", code: 3, userInfo: [
@@ -385,10 +385,13 @@ func writePNG16(path: String, width: Int, height: Int, rgb16: [UInt16]) throws {
             }
         }
     }
-    try writePNGFiltered(path: path, width: width, height: height, bitDepth: 16, raw: raw)
+    // cICP: Rec.2020 primaries (9), PQ transfer (16), RGB (0), full range.
+    try writePNGFiltered(path: path, width: width, height: height, bitDepth: 16, raw: raw,
+                         cicp: hdrPQ ? [9, 16, 0, 1] : nil)
 }
 
-private func writePNGFiltered(path: String, width: Int, height: Int, bitDepth: UInt8, raw: [UInt8]) throws {
+private func writePNGFiltered(path: String, width: Int, height: Int, bitDepth: UInt8, raw: [UInt8],
+                              cicp: [UInt8]? = nil) throws {
     var zLen = compressBound(uLong(raw.count))
     var z = [UInt8](repeating: 0, count: Int(zLen))
     let zrc = compress2(&z, &zLen, raw, uLong(raw.count), 6)
@@ -411,6 +414,7 @@ private func writePNGFiltered(path: String, width: Int, height: Int, bitDepth: U
     }
     let ihdr = be32(UInt32(width)) + be32(UInt32(height)) + [bitDepth, 2, 0, 0, 0]
     ihdr.withUnsafeBufferPointer { chunk("IHDR", $0) }
+    if let cicp { cicp.withUnsafeBufferPointer { chunk("cICP", $0) } }
     z.withUnsafeBufferPointer { chunk("IDAT", UnsafeBufferPointer(rebasing: $0[0..<Int(zLen)])) }
     [UInt8]().withUnsafeBufferPointer { chunk("IEND", $0) }
     try out.write(to: URL(fileURLWithPath: path), options: .atomic)

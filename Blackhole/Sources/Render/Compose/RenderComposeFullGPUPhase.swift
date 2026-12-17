@@ -10,10 +10,18 @@ struct RenderComposeFullGPUPhaseResult {
 enum RenderComposeFullGPUPhase {
     /// Binds composeBHLinear's 16-bit output (buffer 7) and its enable flag
     /// (buffer 8); nil binds a small placeholder with the flag off.
-    static func bindOut16(_ enc: MTLComputeCommandEncoder, device: MTLDevice, buffer: MTLBuffer?) {
+    static func bindOut16(_ enc: MTLComputeCommandEncoder, device: MTLDevice, buffer: MTLBuffer?,
+                          hdr: SIMD4<Float> = .zero) {
         enc.setBuffer(buffer ?? device.makeBuffer(length: 16, options: .storageModePrivate)!, offset: 0, index: 7)
         var flag: UInt32 = buffer != nil ? 1 : 0
         enc.setBytes(&flag, length: 4, index: 8)
+        var cfg = buffer != nil ? hdr : .zero
+        enc.setBytes(&cfg, length: MemoryLayout<SIMD4<Float>>.stride, index: 9)
+    }
+
+    static func hdrConfig(_ config: ResolvedRenderConfig) -> SIMD4<Float> {
+        guard config.hdrOutputPQ else { return .zero }
+        return SIMD4<Float>(1, Float(config.hdrRefWhite), Float(config.hdrPeak), Float(config.hdrKnee))
     }
 
     /// Host mirror of `comp_pyr_layout` / `CompPyrStep` in
@@ -714,7 +722,7 @@ enum RenderComposeFullGPUPhase {
                 if want16 {
                     out16Buf = device.makeBuffer(length: outWidth * outHeight * 8, options: .storageModeShared)
                 }
-                bindOut16(composeEnc, device: device, buffer: out16Buf)
+                bindOut16(composeEnc, device: device, buffer: out16Buf, hdr: hdrConfig(config))
             } else {
                 composeEnc.setComputePipelineState(composePipeline)
                 composeEnc.setBuffer(composeBaseBuf, offset: 0, index: 0)
@@ -899,7 +907,8 @@ enum RenderComposeFullGPUPhase {
                 fail("--image-bit-depth 16 / --video-out need the full-frame linear compose route; this render composed tile by tile", code: 2)
             }
             try RenderOutputs.writeImage16(
-                path: config.executionImageOutPath, width: outWidth, height: outHeight, rgb16: rgb16
+                path: config.executionImageOutPath, width: outWidth, height: outHeight, rgb16: rgb16,
+                hdrPQ: config.hdrOutputPQ
             )
         } else {
             try RenderOutputs.writeImage(

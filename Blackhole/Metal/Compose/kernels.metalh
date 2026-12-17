@@ -1819,6 +1819,60 @@ kernel void composeBH(constant Params& P [[buffer(0)]],
     outRGBA[gid.y * C.outTileWidth + gid.x] = pix;
 }
 
+// ---- HDR PQ display output (--hdr-output pq; interpreter only) ----
+// cfg: x = enabled, y = reference white [cd/m2], z = peak [cd/m2],
+// w = knee as a fraction of SDR white.  Below the knee the HDR picture is the
+// SDR picture with SDR white at the reference white; above it, luminance
+// follows scene luminance (slope eased in from the SDR curve's slope at the
+// knee) and soft-clips toward the peak.  Chromaticity is the
+// SDR picture's (same look, desaturation and camera colour pipeline).
+static inline float comp_hdr_scene_luma(float3 rgb, constant ComposeParams& C)
+{
+    float3 rgbExp = comp_apply_camera_scene_response(rgb * max(C.exposure, 1e-30), C);
+    return dot(max(rgbExp, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
+}
+
+static inline float comp_hdr_gain(float x, constant ComposeParams& C, float4 cfg)
+{
+    float yk = clamp(cfg.w, 0.05, 0.95);
+    float P = max(cfg.z / max(cfg.y, 1e-3), yk + 1e-3);
+    // Knee position x_k (tone curve is monotone): bisection in log x.
+    float lo = -20.0, hi = 20.0;
+    for (int i = 0; i < 40; ++i) {
+        float mid = 0.5 * (lo + hi);
+        if (comp_tonemap_luma(exp2(mid), C.look) < yk) lo = mid; else hi = mid;
+    }
+    float xk = exp2(0.5 * (lo + hi));
+    float yTm = comp_tonemap_luma(x, C.look);
+    if (!(x > xk)) return 1.0;
+    // Above the knee the log-log slope relaxes from the SDR curve's slope at
+    // the knee to 1 (scene-linear contrast) over ~half an e-fold of x, then a
+    // soft clip approaches the peak: highlights keep their true contrast
+    // instead of the SDR shoulder's compression.
+    float s0 = (comp_tonemap_luma(xk * 1.001, C.look) - comp_tonemap_luma(xk * 0.999, C.look)) / (0.002 * xk);
+    float betaK = clamp(s0 * xk / yk, 0.05, 1.0);
+    const float tau = 0.5;
+    float u = log(x / xk);
+    float lnY = log(yk) + u - (1.0 - betaK) * tau * (1.0 - exp(-u / tau));
+    float yLin = exp(lnY);
+    float yExt = yLin / precise::pow(1.0 + precise::pow(yLin / P, 4.0), 0.25);
+    return max(yExt / max(yTm, 1e-6), 1.0);
+}
+
+static inline float3 comp_hdr_pq_encode(float3 relToRefWhite, float4 cfg)
+{
+    // Rec.709 -> Rec.2020 primaries (linear), then SMPTE ST 2084.
+    float3 r709 = max(relToRefWhite, float3(0.0)) * cfg.y;
+    float3 r2020 = float3(dot(r709, float3(0.6274040, 0.3292820, 0.0433136)),
+                          dot(r709, float3(0.0690970, 0.9195400, 0.0113612)),
+                          dot(r709, float3(0.0163916, 0.0880132, 0.8955950)));
+    float3 Y = clamp(r2020 / 10000.0, 0.0, 1.0);
+    const float m1 = 0.1593017578125, m2 = 78.84375;
+    const float c1 = 0.8359375, c2 = 18.8515625, c3 = 18.6875;
+    float3 Ym = precise::pow(Y, float3(m1));
+    return clamp(precise::pow((c1 + c2 * Ym) / (1.0 + c3 * Ym), float3(m2)), 0.0, 1.0);
+}
+
 kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
                             device const float4* inLinear [[buffer(1)]],
                             device uchar4* outRGBA [[buffer(2)]],
@@ -1828,6 +1882,7 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
                             device const float4* diffFar [[buffer(6)]],
                             device ushort4* out16 [[buffer(7)]],
                             constant uint& write16 [[buffer(8)]],
+                            constant float4& hdrCfg [[buffer(9)]],
                             uint2 gid [[thread_position_in_grid]])
 {
     if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
@@ -1840,6 +1895,9 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
 
     float3 acc = float3(0.0);
     uint cnt = 0u;
+    bool hdr = (write16 != 0u) && (hdrCfg.x > 0.5);
+    float3 accHdr = float3(0.0);
+    float3 accSdrLin = float3(0.0);
     for (uint sy = 0u; sy < ds; ++sy) {
         for (uint sx = 0u; sx < ds; ++sx) {
             uint srcX = globalOutX * ds + sx;
@@ -1861,6 +1919,11 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
             }
             rgb = comp_apply_photon_noise_scene(rgb, srcX, srcY, C);
             float3 shaded = comp_shade_linear(rgb, C);
+            if (hdr) {
+                float3 sdrLin = precise::pow(clamp(shaded, 0.0, 1.0), float3(2.2));
+                accSdrLin += sdrLin;
+                accHdr += sdrLin * comp_hdr_gain(comp_hdr_scene_luma(rgb, C), C, hdrCfg);
+            }
             if (comp_eye_local_adaptation_enabled(C)) {
                 shaded = comp_eye_local_adaptation_apply(shaded, comp_eye_surround<true>(inLinear, srcX, srcY, C));
             }
@@ -1874,7 +1937,12 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
         // One sensor pixel: photon noise on the integral, then one response.
         color = comp_apply_photon_noise_scene(color, globalOutX * ds,
                                               C.fullInputHeight - 1u - globalOutY * ds, C);
+        float hdrGainIntegral = hdr ? comp_hdr_gain(comp_hdr_scene_luma(color, C), C, hdrCfg) : 1.0;
         color = comp_shade_linear(color, C);
+        if (hdr) {
+            accSdrLin = precise::pow(clamp(color, 0.0, 1.0), float3(2.2));
+            accHdr = accSdrLin * hdrGainIntegral;
+        }
     }
     if (C.dither > 0.0) {
         float d = comp_bayer8(globalOutX, globalOutY) * (C.dither / 255.0);
@@ -1882,7 +1950,15 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
     }
     color = comp_apply_camera_sensor(color, globalOutX, globalOutY, C);
 
-    if (write16 != 0u) {
+    if (hdr) {
+        // HDR = the final SDR pixel (after the display-side camera step:
+        // vignette, sensor noise) in display-linear light, times the pixel's
+        // HDR gain (1 below the knee).
+        float3 gain = max(accHdr / max(accSdrLin, float3(1e-12)), float3(1.0));
+        float3 rel = precise::pow(clamp(color, 0.0, 1.0), float3(2.2)) * gain;
+        float3 q = comp_hdr_pq_encode(rel, hdrCfg) * 65535.0 + 0.5;
+        out16[gid.y * C.outTileWidth + gid.x] = ushort4(ushort(q.x), ushort(q.y), ushort(q.z), 65535u);
+    } else if (write16 != 0u) {
         // 16-bit display-encoded output (--image-bit-depth 16, --video-out):
         // the same display value quantized to 65535 levels instead of 255.
         float3 q = clamp(color * 65535.0 + 0.5, 0.0, 65535.0);

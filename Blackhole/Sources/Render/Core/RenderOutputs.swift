@@ -1237,7 +1237,7 @@ enum RenderOutputs {
 
     /// Writes a 16-bit RGB frame: to the sweep's video encoder when one is
     /// open, else as a 16-bit PNG (on the async writer during a sweep).
-    static func writeImage16(path: String, width: Int, height: Int, rgb16: [UInt16]) throws {
+    static func writeImage16(path: String, width: Int, height: Int, rgb16: [UInt16], hdrPQ: Bool = false) throws {
         if let video = videoEncoder {
             try video.submit(width: width, height: height, rgb16: rgb16)
             return
@@ -1247,9 +1247,9 @@ enum RenderOutputs {
                 NSLocalizedDescriptionKey: "--image-bit-depth 16 needs a .png output (\(path))"])
         }
         if let writer = asyncImageWriter {
-            try writer.submitWork { try writePNG16(path: path, width: width, height: height, rgb16: rgb16) }
+            try writer.submitWork { try writePNG16(path: path, width: width, height: height, rgb16: rgb16, hdrPQ: hdrPQ) }
         } else {
-            try writePNG16(path: path, width: width, height: height, rgb16: rgb16)
+            try writePNG16(path: path, width: width, height: height, rgb16: rgb16, hdrPQ: hdrPQ)
         }
     }
 
@@ -2279,6 +2279,8 @@ final class VideoEncoderPipe: @unchecked Sendable {
     let path: String
     let fps: Double
     let crf: Int
+    /// HDR10: Rec.2020 / ST 2084 tags and mastering metadata (peak cd/m2).
+    var hdrPeak: Double? = nil
     private let writer: AsyncImageWriter
     private var process: Process?
     private var stdin: FileHandle?
@@ -2302,24 +2304,36 @@ final class VideoEncoderPipe: @unchecked Sendable {
         try Resources.ensureParentDirectory(path)
         let p = Process()
         p.executableURL = URL(fileURLWithPath: try Self.ffmpegPath())
+        let matrix: String, x265Color: String, tags: [String]
+        if let peak = hdrPeak {
+            // HDR10: the frames are already Rec.2020 primaries + PQ code values.
+            let maxL = Int((peak * 10000).rounded())
+            matrix = "bt2020nc"
+            x265Color = "colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:range=limited:hdr10=1:hdr10-opt=1:repeat-headers=1" +
+                ":master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(\(maxL),1)" +
+                ":max-cll=\(Int(peak.rounded())),\(Int((peak * 0.4).rounded()))"
+            tags = ["-color_primaries", "bt2020", "-color_trc", "smpte2084", "-colorspace", "bt2020nc"]
+        } else {
+            matrix = "bt709"
+            x265Color = "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited"
+            tags = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+        }
         p.arguments = [
             "-hide_banner", "-loglevel", "error", "-y",
             "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", "\(width)x\(height)",
             "-framerate", String(format: "%.6g", fps), "-i", "-",
-            "-vf", "scale=out_color_matrix=bt709:out_range=tv",
+            "-vf", "scale=out_color_matrix=\(matrix):out_range=tv",
             "-c:v", "libx265", "-preset", "slow", "-crf", "\(crf)",
             "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
-            "-x265-params", "log-level=error:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited",
-            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
-            "-movflags", "+faststart", path,
-        ]
+            "-x265-params", "log-level=error:" + x265Color,
+        ] + tags + ["-color_range", "tv", "-movflags", "+faststart", path]
         let pipe = Pipe()
         p.standardInput = pipe
         try p.run()
         process = p
         stdin = pipe.fileHandleForWriting
         size = (width, height)
-        print("video-out: ffmpeg HEVC 10-bit \(width)x\(height) @ \(fps) fps crf \(crf) -> \(path)")
+        print("video-out: ffmpeg HEVC 10-bit \(hdrPeak != nil ? "HDR10 PQ" : "SDR BT.709") \(width)x\(height) @ \(fps) fps crf \(crf) -> \(path)")
     }
 
     func submit(width: Int, height: Int, rgb16: [UInt16]) throws {
