@@ -524,6 +524,9 @@ enum ParamsBuilder {
     // mri-eddy (profile 8) without porosity, whose gap test runs in the tracer.
     let diskTimeSweepSpec = stringArg("--disk-time-sweep", default: "")
     let diskTimeSweepDir = stringArg("--disk-time-sweep-dir", default: "")
+    // --disk-time-sweep-start K resumes a sweep: frames K..n-1 of the same
+    // T0:T1:DT list, at the same times and with the same global file names.
+    let diskTimeSweepStart = intArg("--disk-time-sweep-start", default: 0)
     var diskTimeSweepTimes: [Double] = []
     if !diskTimeSweepSpec.isEmpty {
         let parts = diskTimeSweepSpec.split(separator: ":").map { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -533,9 +536,21 @@ enum ParamsBuilder {
         let t0 = parts[0]!, t1 = parts[1]!
         let dt = parts.count == 3 ? parts[2]! : 1.0
         guard dt > 0, t1 >= t0 else { fail("--disk-time-sweep needs DT > 0 and T1 >= T0", code: 2) }
-        let n = Int(((t1 - t0) / dt + 1e-9).rounded(.down)) + 1
+        let span = (t1 - t0) / dt
+        let n = Int((span + 1e-9).rounded(.down)) + 1
         guard n >= 1 && n <= 100_000 else { fail("--disk-time-sweep: \(n) frames is out of range", code: 2) }
+        let shortfall = (Double(n) - span) * dt
+        if shortfall < 1e-3 * dt {
+            // T1 written from a rounded n*DT can land just below the last
+            // intended frame, which then silently drops out of the video.
+            FileHandle.standardError.write(Data(String(
+                format: "warn: --disk-time-sweep T1 is %.3g short of frame %d (t=%.9g); that frame is not rendered. Raise T1 if it should be.\n",
+                shortfall, n, t0 + Double(n) * dt).utf8))
+        }
         diskTimeSweepTimes = (0..<n).map { t0 + Double($0) * dt }
+        guard diskTimeSweepStart >= 0 && diskTimeSweepStart < n else {
+            fail("--disk-time-sweep-start must be in [0, \(n - 1)] for this \(n)-frame sweep", code: 2)
+        }
         if diskTimeSweepDir.isEmpty { fail("--disk-time-sweep requires --disk-time-sweep-dir", code: 2) }
         if realismProfileID != 8 && realismProfileID != 7 {
             fail("--disk-time-sweep supports only --source-model mri-eddy-thin-disk-v1 or an MRI mosaic-time library (the transport must be time-independent)", code: 2)
@@ -545,6 +560,8 @@ enum ParamsBuilder {
         }
         if cliArguments.contains("--serve") { fail("--disk-time-sweep cannot be combined with --serve", code: 2) }
         if taaSamplesArg != 1 { fail("--disk-time-sweep requires --taa-samples 1", code: 2) }
+    } else if cliArguments.contains("--disk-time-sweep-start") {
+        fail("--disk-time-sweep-start needs --disk-time-sweep", code: 2)
     }
     let cameraProfileJSONPath = visualSettings.cameraProfileJSONPath
     let cameraPsfSigmaArg = visualSettings.cameraPsfSigmaArg
@@ -1758,6 +1775,7 @@ enum ParamsBuilder {
         config.diskFlowTimeArg = diskFlowTimeArg
         config.diskTimeSweepTimes = diskTimeSweepTimes
         config.diskTimeSweepDir = diskTimeSweepDir
+        config.diskTimeSweepStart = diskTimeSweepStart
         config.diskOrbitalBoostArg = resolvedDiskOrbitalBoostArg
         config.diskRadialDriftArg = resolvedDiskRadialDriftArg
         config.diskTurbulenceArg = diskTurbulenceArg

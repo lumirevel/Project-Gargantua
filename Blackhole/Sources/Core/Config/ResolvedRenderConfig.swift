@@ -134,6 +134,7 @@ struct ResolvedRenderConfig {
     // (fixed camera, mri-eddy only). Empty = ordinary single render.
     var diskTimeSweepTimes: [Double] = []
     var diskTimeSweepDir: String = ""
+    var diskTimeSweepStart: Int = 0
     var diskOrbitalBoostArg: Double = 0.0
     var diskRadialDriftArg: Double = 0.0
     var diskTurbulenceArg: Double = 0.0

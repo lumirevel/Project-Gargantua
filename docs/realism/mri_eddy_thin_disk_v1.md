@@ -191,6 +191,13 @@ g, μ, Page–Thorne T_eff backbone). Only the compose-side flux factor
   in-memory collision buffer, with a new `diskFlowTime`. Frames go to
   `DIR/f000.png, f001.png, …`, each with its own `.exposure_debug.json`, so
   the resolvedExposure deflicker works unchanged.
+- **Resume (2026-12-17).** `--disk-time-sweep-start K` renders frames
+  K..n-1 of the same `T0:T1:DT` list, at the same times and with the same
+  global names (`DIR/fK.png`, …), so a stopped sweep continues with the
+  original spec. A T1 within 1e-3 DT below the next frame prints a warning:
+  writing T1 from a rounded n·DT once dropped the last frame of a video.
+  The sweep drains an autorelease pool per frame, so its footprint stays
+  flat over thousands of frames.
 - **Code.** `RenderExecution.executeDiskTimeSweep`; `runFrame` takes
   `composeOnlyFromCachedTrace`, which skips the trace and the collision
   re-flush.

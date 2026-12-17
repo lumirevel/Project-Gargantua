@@ -190,8 +190,12 @@ enum RenderExecution {
         if ext.isEmpty { ext = "png" }
         var frameConfig = config
         var frameParams = inputParams
+        let first = config.diskTimeSweepStart
+        let total = config.diskTimeSweepTimes.count
+        print(String(format: "disk-time-sweep frames %d..%d of %d", first, total - 1, total))
         let sweepStart = Date()
-        for (index, time) in config.diskTimeSweepTimes.enumerated() {
+        for index in first..<total {
+            let time = config.diskTimeSweepTimes[index]
             frameConfig.imageOutPath = (config.diskTimeSweepDir as NSString)
                 .appendingPathComponent(String(format: "f%03d.%@", index, ext))
             frameConfig.diskFlowTimeArg = time
@@ -218,7 +222,7 @@ enum RenderExecution {
                          index, time, Date().timeIntervalSince(frameStart), frameConfig.imageOutPath))
             fflush(stdout)
         }
-        let n = config.diskTimeSweepTimes.count
+        let n = total - first
         let sweepSeconds = Date().timeIntervalSince(sweepStart)
         print(String(format: "disk-time-sweep done frames=%d trace+first=%.1fs compose-total=%.1fs per-frame=%.2fs",
                      n, traceSeconds, sweepSeconds, sweepSeconds / Double(max(n, 1))))
