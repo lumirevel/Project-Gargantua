@@ -26,6 +26,23 @@ struct MRISourceFileStamp: Equatable, Sendable {
     let modifiedNanoseconds: Int64
     let changedSeconds: Int64
     let changedNanoseconds: Int64
+
+    /// Identity is path, device, inode, size and modification time.  The
+    /// status-change time is recorded but not compared: it also moves on
+    /// metadata-only events (extended attributes, permissions), which file
+    /// providers such as iCloud Drive apply a moment after a file is written.
+    /// Comparing it made a freshly prepared MRI manifest look replaced, which
+    /// re-ran preparation, which rewrote the manifest, in a loop.  Content
+    /// writes still change the modification time or, for atomic replaces, the
+    /// inode; final-render admission re-hashes every file regardless.
+    static func == (lhs: MRISourceFileStamp, rhs: MRISourceFileStamp) -> Bool {
+        lhs.resolvedPath == rhs.resolvedPath
+            && lhs.device == rhs.device
+            && lhs.inode == rhs.inode
+            && lhs.size == rhs.size
+            && lhs.modifiedSeconds == rhs.modifiedSeconds
+            && lhs.modifiedNanoseconds == rhs.modifiedNanoseconds
+    }
 }
 
 struct MRIValidatedSourceBinding: Equatable, Sendable {
