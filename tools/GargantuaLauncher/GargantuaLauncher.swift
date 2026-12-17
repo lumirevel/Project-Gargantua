@@ -5,15 +5,12 @@ struct GargantuaLauncherView: View {
     @State private var commandExpanded = false
 
     var body: some View {
-        NavigationSplitView {
-            sourceSidebar
-        } detail: {
-            GeometryReader { geo in
+        GeometryReader { geo in
                 // Explicitly partition the detail width so the three columns
                 // always sum to exactly what is on screen — no overflow / clip.
                 let total = geo.size.width
-                let leftW = min(372, max(264, total * 0.32))
-                let rightW = min(320, max(232, total * 0.25))
+                let leftW = min(400, max(300, total * 0.30))
+                let rightW = min(340, max(250, total * 0.24))
                 let centerW = max(220, total - leftW - rightW - 2)
                 VStack(spacing: 0) {
                     WorkflowHeader(model: model)
@@ -45,11 +42,8 @@ struct GargantuaLauncherView: View {
                     .frame(maxHeight: .infinity)
                 }
                 .frame(width: total, height: geo.size.height)
-            }
-            .navigationTitle("Observation Workflow")
         }
-        .navigationSplitViewStyle(.balanced)
-        .frame(minWidth: 1060, minHeight: 600)
+        .frame(minWidth: 980, minHeight: 600)
         .onAppear { model.requestPreviewRender() }
         // Geometry/source/quality changes re-render (and relaunch the warm process
         // when the setup token changes).
@@ -63,37 +57,6 @@ struct GargantuaLauncherView: View {
     /// resolution, disk data, and the preview quality ladder.
     private var setupTriggerKey: String {
         model.previewSetupToken + "|" + String(describing: model.previewQuality)
-    }
-
-    private var sourceSidebar: some View {
-        List(selection: $model.selectedSourceID) {
-            Section("Recommended") {
-                sourceRows(statuses: ["recommended", "production-candidate"])
-            }
-            Section("Diagnostics") {
-                sourceRows(statuses: ["diagnostic", "surrogate"])
-            }
-            Section("Legacy") {
-                sourceRows(statuses: ["legacy"])
-            }
-        }
-        .listStyle(.sidebar)
-        .navigationTitle("Matter")
-        .navigationSplitViewColumnWidth(min: 170, ideal: 200, max: 240)
-    }
-
-    @ViewBuilder
-    private func sourceRows(statuses: Set<String>) -> some View {
-        ForEach(model.sourceModels.filter { statuses.contains($0.status) }) { source in
-            VStack(alignment: .leading, spacing: 3) {
-                Text(source.title)
-                    .font(.headline)
-                Text("Catalog \(source.status) · not certified - \(source.layer)")
-                    .font(.caption)
-                    .foregroundStyle(source.status == "legacy" ? Color.orange : Color.secondary)
-            }
-            .tag(source.id)
-        }
     }
 }
 
@@ -300,11 +263,22 @@ private struct SourceSummaryPanel: View {
 
     var body: some View {
         Panel("Matter") {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.selectedSource.title)
-                    .font(.headline)
-                Note(model.selectedSource.summary)
+            FormRow("Model") {
+                Picker("", selection: $model.selectedSourceID) {
+                    Section("Recommended") {
+                        sourceItems(statuses: ["recommended", "production-candidate"])
+                    }
+                    Section("Diagnostics") {
+                        sourceItems(statuses: ["diagnostic", "surrogate"])
+                    }
+                    Section("Legacy") {
+                        sourceItems(statuses: ["legacy"])
+                    }
+                }
+                .pickerStyle(.menu)
+                .labelsHidden()
             }
+            Note(model.selectedSource.summary)
             HStack(spacing: 6) {
                 Label(model.selectedSource.layer, systemImage: "scope")
                     .lineLimit(1)
@@ -315,6 +289,13 @@ private struct SourceSummaryPanel: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func sourceItems(statuses: Set<String>) -> some View {
+        ForEach(model.sourceModels.filter { statuses.contains($0.status) }) { source in
+            Text(source.title).tag(source.id)
         }
     }
 }
