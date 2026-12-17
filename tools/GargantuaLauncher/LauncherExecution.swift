@@ -292,7 +292,7 @@ final class LauncherModel: ObservableObject {
     private var composerPreviewState: ComposerState {
         var s = composer
         s.format = .png8
-        if s.sky == .skyAbsolute { s.sky = .off }
+        if s.sky.usesCatalog { s.sky = .off }
         return s
     }
 
@@ -356,10 +356,11 @@ final class LauncherModel: ObservableObject {
         s.bloomRadius = one("--camera-bloom-radius").flatMap(Double.init)
         s.diffractionOff = one("--camera-diffraction").flatMap(Double.init) == 0
         switch one("--background")?.lowercased() {
-        case "stars": s.sky = .stars
+        case "stars": s.sky = .catalogDisplay
         case "sky-absolute": s.sky = .skyAbsolute
         default: s.sky = .off
         }
+        s.skyGain = one("--sky-catalog-gain").flatMap(Double.init) ?? 20
         let ds = max(1, one("--downsample").flatMap(Int.init) ?? 1)
         let w = (one("--width").flatMap(Int.init) ?? 1920 * ds) / ds
         let h = (one("--height").flatMap(Int.init) ?? 1080 * ds) / ds
@@ -2602,17 +2603,21 @@ enum ComposerLook: String, CaseIterable, Identifiable {
 
 enum ComposerSky: String, CaseIterable, Identifiable {
     case off = "Off"
-    case stars = "Stars (display)"
-    case skyAbsolute = "Sky, absolute radiance"
+    /// Catalog stars with a display-domain gain (interpreter, not physics).
+    case catalogDisplay = "Catalog stars, display gain"
+    /// Catalog stars at their physical radiance (no gain allowed).
+    case skyAbsolute = "Catalog stars, absolute"
 
     var id: String { rawValue }
     var flagValue: String {
         switch self {
         case .off: return "off"
-        case .stars: return "stars"
+        case .catalogDisplay: return "stars"
         case .skyAbsolute: return "sky-absolute"
         }
     }
+    /// Both catalog skies are composed only on the hdr32 file-intermediate route.
+    var usesCatalog: Bool { self != .off }
 }
 
 enum ComposerResolution: String, CaseIterable, Identifiable {
@@ -2710,6 +2715,8 @@ struct ComposerState: Equatable {
     var bloomRadius: Double? = nil
     var diffractionOff = false
     var sky: ComposerSky = .off
+    /// --sky-catalog-gain for the display-gain sky (renderer default 20).
+    var skyGain = 20.0
     // Output
     var resolution: ComposerResolution = .p1080
     var customWidth = 1920
@@ -2740,6 +2747,7 @@ enum Composer {
     /// into the fields (or dropped, for output-run flags) instead of passed on.
     static let ownedFlags: Set<String> = [
         "--metric", "--spin", "--rcp", "--background", "--bg-stars", "--sky-catalog",
+        "--sky-catalog-gain", "--bg-star-strength", "--bg-star-density", "--bg-nebula-strength",
         "--camX", "--camY", "--camZ", "--fov", "--roll", "--disk-time",
         "--look", "--presentation-mode", "--camera-model", "--eye-photometric",
         "--exposure-mode", "--exposure", "--camera-bloom-radius", "--camera-diffraction",
@@ -2784,7 +2792,8 @@ enum Composer {
         let rcp = s.rcp.trimmingCharacters(in: .whitespaces)
         if !rcp.isEmpty { a += ["--rcp", rcp] }
         a += ["--background", s.sky.flagValue]
-        if s.sky == .skyAbsolute { a += ["--sky-catalog", skyCatalog] }
+        if s.sky.usesCatalog { a += ["--sky-catalog", skyCatalog] }
+        if s.sky == .catalogDisplay { a += ["--sky-catalog-gain", fmt(s.skyGain)] }
         a += camera.flags
         a += ["--disk-time", fmt(s.diskTime)]
         switch s.presentation {
@@ -2814,7 +2823,7 @@ enum Composer {
         // Large stills compose from a 32-bit linear intermediate (as the 4K
         // hero scene does); the absolute catalog sky is composed only on that
         // route. The video sweep cannot use it.
-        if !s.format.isVideo && (w * ss >= 7680 || s.sky == .skyAbsolute) {
+        if !s.format.isVideo && (w * ss >= 7680 || s.sky.usesCatalog) {
             a += ["--linear32-intermediate"]
         }
         return a
@@ -2862,10 +2871,10 @@ enum Composer {
         if !outputPath.lowercased().hasSuffix(".png") {
             return "output path must end in .png (videos are written next to it as .mp4)"
         }
-        if s.sky == .skyAbsolute && s.format.isVideo {
-            return "the absolute catalog sky is composed only for stills (hdr32 intermediate); the video sweep cannot use it — pick Off or Stars for video"
+        if s.sky.usesCatalog && s.format.isVideo {
+            return "catalog stars are composed only for stills (hdr32 intermediate); the video sweep cannot use them — set Sky to Off for video"
         }
-        if s.sky == .skyAbsolute && !FileManager.default.isReadableFile(atPath: skyCatalog) {
+        if s.sky.usesCatalog && !FileManager.default.isReadableFile(atPath: skyCatalog) {
             return "sky catalog not found: \(skyCatalog)"
         }
         if s.exposureFixed && s.presentation != .eye,

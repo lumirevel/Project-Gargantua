@@ -893,13 +893,18 @@ private struct ComposerPhysicsPanel: View {
                     .foregroundStyle(.tertiary)
             }
             FormRow("Metric") {
-                Picker("", selection: $model.composer.metric) {
-                    Text("Schwarzschild").tag("schwarzschild")
-                    Text("Kerr").tag("kerr")
+                if let locked = model.composerMatter?.lockedMetric {
+                    Text("\(locked == "kerr" ? "Kerr" : "Schwarzschild")  (fixed by the model)")
+                        .foregroundStyle(.secondary)
+                        .help("This matter model only exists in this metric. Pick an analytic model to choose Schwarzschild or Kerr.")
+                } else {
+                    Picker("", selection: $model.composer.metric) {
+                        Text("Schwarzschild").tag("schwarzschild")
+                        Text("Kerr").tag("kerr")
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .disabled(model.composerMatter?.lockedMetric != nil)
             }
             if (model.composerMatter?.lockedMetric ?? model.composer.metric) == "kerr" {
                 FormRow("Spin") {
@@ -1050,8 +1055,24 @@ private struct ComposerInterpreterPanel: View {
                 .labelsHidden()
                 .fixedSize()
             }
-            if model.composer.sky == .skyAbsolute {
-                Note("The catalog sky is composed only in the final still render (32-bit intermediate). The live preview shows the sky off, and videos cannot use it.")
+            if model.composer.sky == .catalogDisplay {
+                FormRow("Star gain") {
+                    HStack(spacing: 8) {
+                        Slider(value: Binding(get: { log10(model.composer.skyGain) },
+                                              set: { model.composer.skyGain = (pow(10, $0) * 10).rounded() / 10 }),
+                               in: 0...3.3)
+                            .controlSize(.small)
+                        Text(String(format: "%g×", model.composer.skyGain))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 56, alignment: .trailing)
+                    }
+                    .help("Display gain on the catalog stars only (--sky-catalog-gain); the disk and the physics are unchanged. 20× is the renderer default.")
+                }
+                Note("A display choice: real catalog stars, lensed by the hole, brightened so they show next to the disk. At physical brightness (Absolute) they are about 15 stops too faint at this exposure.")
+            }
+            if model.composer.sky.usesCatalog {
+                Note("Catalog stars are composed only in the final still render (32-bit intermediate). The live preview shows the sky off, and videos cannot use them yet.")
             }
         }
     }
