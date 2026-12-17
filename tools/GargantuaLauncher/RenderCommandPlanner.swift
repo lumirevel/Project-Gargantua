@@ -731,14 +731,7 @@ extension RenderCommandPlanner {
         if s.build { args.append("--build") }
         args += ["--mri-library", s.mriLibraryPath, "--"]
         args += ["--scene", sceneURL.path]
-        if let look = s.look.flagValue { args += ["--look", look] }
-        if let r = s.bloomRadius { args += ["--camera-bloom-radius", formatted(r)] }
-        if s.diffractionOff { args += ["--camera-diffraction", "0"] }
-        if let e = s.fixedExposure { args += ["--exposure-mode", "fixed", "--exposure", e] }
-        if let bg = s.background.flagValue {
-            args += ["--background", bg]
-            if s.background == .skyAbsolute { args += ["--sky-catalog", s.skyCatalogPath] }
-        }
+        args += sceneLookArguments(s)
         switch s.format {
         case .png8: break
         case .png16: args += ["--image-bit-depth", "16"]
@@ -763,5 +756,87 @@ extension RenderCommandPlanner {
                                      arguments: args, outputPath: s.outputPath, progressEstimate: estimate)
         plan.sweepFrames = s.format.isVideo ? sceneVideoFrameCount(s) : nil
         return plan
+    }
+
+    /// The Look-section overrides a scene render passes on top of the scene.
+    static func sceneLookArguments(_ s: SceneRenderInputs) -> [String] {
+        var args: [String] = []
+        if let look = s.look.flagValue { args += ["--look", look] }
+        if let r = s.bloomRadius { args += ["--camera-bloom-radius", formatted(r)] }
+        if s.diffractionOff { args += ["--camera-diffraction", "0"] }
+        if let e = s.fixedExposure { args += ["--exposure-mode", "fixed", "--exposure", e] }
+        if let bg = s.background.flagValue {
+            args += ["--background", bg]
+            if s.background == .skyAbsolute { args += ["--sky-catalog", s.skyCatalogPath] }
+        }
+        return args
+    }
+
+    // MARK: Scene preview
+
+    /// Output-only flags a scene sets that the warm preview must not inherit:
+    /// the preview has its own size, output files and 8-bit display PNG, and
+    /// renders one disk time, not a sweep.
+    static let sceneServeDroppedFlags: Set<String> = [
+        "--width", "--height", "--downsample", "--tile-size", "--linear32-intermediate",
+        "--disk-time-sweep", "--disk-time-sweep-dir", "--video-out", "--video-fps",
+        "--image-out", "--output", "--image-bit-depth", "--hdr-output", "--trace-hdr-direct",
+    ]
+
+    /// Splits the renderer's `--print-scene-args` line (POSIX single quotes).
+    static func shellSplit(_ line: String) -> [String] {
+        var out: [String] = []
+        var cur = ""
+        var inQuote = false
+        var hasToken = false
+        var i = line.startIndex
+        while i < line.endIndex {
+            let c = line[i]
+            if inQuote {
+                if c == "'" { inQuote = false } else { cur.append(c) }
+            } else if c == "'" {
+                inQuote = true; hasToken = true
+            } else if c == "\\", line.index(after: i) < line.endIndex {
+                i = line.index(after: i); cur.append(line[i]); hasToken = true
+            } else if c == " " || c == "\t" {
+                if hasToken { out.append(cur); cur = ""; hasToken = false }
+            } else {
+                cur.append(c); hasToken = true
+            }
+            i = line.index(after: i)
+        }
+        if hasToken { out.append(cur) }
+        return out
+    }
+
+    /// Groups expanded scene flags as (flag, values) in order.
+    static func flagGroups(_ tokens: [String]) -> [(flag: String, values: [String])] {
+        var groups: [(flag: String, values: [String])] = []
+        for t in tokens {
+            if t.hasPrefix("--") {
+                groups.append((t, []))
+            } else if !groups.isEmpty {
+                groups[groups.count - 1].values.append(t)
+            }
+        }
+        return groups
+    }
+
+    /// Scene flags for the warm preview: the scene's physics, observer and
+    /// look, without its output-only flags.
+    static func sceneServeFlags(_ tokens: [String]) -> [String] {
+        flagGroups(tokens)
+            .filter { !sceneServeDroppedFlags.contains($0.flag) }
+            .flatMap { [$0.flag] + $0.values }
+    }
+
+    /// The scene camera (position, fov, roll in degrees) from expanded flags.
+    static func sceneCamera(_ tokens: [String]) -> (x: Double, y: Double, z: Double, fov: Double, roll: Double)? {
+        var v: [String: Double] = [:]
+        for g in flagGroups(tokens) where g.values.count == 1 {
+            if let d = Double(g.values[0]) { v[g.flag] = d }
+        }
+        guard let x = v["--camX"], let y = v["--camY"], let z = v["--camZ"] else { return nil }
+        return (x, y, z, v["--fov"] ?? 58, v["--roll"] ?? 0)
     }
 }

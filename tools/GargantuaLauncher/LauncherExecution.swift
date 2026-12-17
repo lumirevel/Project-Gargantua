@@ -179,8 +179,12 @@ final class LauncherModel: ObservableObject {
     @Published var outputPath = "/private/tmp/gargantua_gui_render.png"
 
     // Scene panel: render a scene file (scenes/*.json) instead of the panels.
-    @Published var sceneModeEnabled = false
-    @Published var sceneFile = "scenes/w13_hero_1080p.json"
+    @Published var sceneModeEnabled = false {
+        didSet { if sceneModeEnabled && !oldValue { applySceneCamera() } }
+    }
+    @Published var sceneFile = "scenes/w13_hero_1080p.json" {
+        didSet { if sceneModeEnabled && sceneFile != oldValue { applySceneCamera() } }
+    }
     @Published var sceneOutputFormat: SceneOutputFormat = .png8
     @Published var sceneVideoSeconds = 5.0
     @Published var sceneVideoFPS = 30.0
@@ -217,6 +221,93 @@ final class LauncherModel: ObservableObject {
     }
 
     var scenePlan: RenderCommandPlan { RenderCommandPlanner.scenePlan(for: sceneInputs(build: !noBuild)) }
+
+    // MARK: Scene preview
+
+    /// The Release renderer run_scene.sh builds and runs.
+    var sceneRendererPath: String {
+        let dd = ProcessInfo.processInfo.environment["BH_DERIVED_DATA_PATH"] ?? "/tmp/BlackholeDD_rebuild"
+        return dd + "/Build/Products/Release/Blackhole"
+    }
+
+    private var sceneAbsolutePath: String {
+        sceneFile.hasPrefix("/") ? sceneFile
+            : ProjectPaths.repositoryRoot.appendingPathComponent(sceneFile).path
+    }
+
+    /// Explicit flags the preview puts ahead of the scene: the Look-section
+    /// overrides and, for video formats, the first frame's disk time.
+    private var scenePreviewOverrides: [String] {
+        var args = RenderCommandPlanner.sceneLookArguments(sceneInputs(build: false))
+        if sceneOutputFormat.isVideo {
+            args += ["--disk-time", String(format: "%.9g", sceneVideoStartTime)]
+        }
+        return args
+    }
+
+    /// The scene's flags as the renderer expands them (`--print-scene-args`),
+    /// with the preview overrides applied first.  Nil with a reason on failure.
+    private func expandedSceneTokens() -> (tokens: [String]?, error: String?) {
+        let binary = sceneRendererPath
+        guard FileManager.default.isExecutableFile(atPath: binary) else {
+            return (nil, "Scene preview needs the Release renderer; run one scene render (it builds it) — \(binary)")
+        }
+        guard FileManager.default.fileExists(atPath: sceneAbsolutePath) else {
+            return (nil, "Scene file not found: \(sceneFile)")
+        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = ["--scene", sceneAbsolutePath] + scenePreviewOverrides + ["--print-scene-args"]
+        process.currentDirectoryURL = ProjectPaths.repositoryRoot
+        var env = ProcessInfo.processInfo.environment
+        env["BH_MRI_V2_LIBRARY"] = sceneMRILibraryPath
+        env["BH_PROJECT_ROOT"] = ProjectPaths.repositoryRoot.path
+        process.environment = env
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        do { try process.run() } catch {
+            return (nil, "Scene expansion failed: \(error.localizedDescription)")
+        }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let text = String(data: data, encoding: .utf8) ?? ""
+        guard process.terminationStatus == 0,
+              let line = text.split(separator: "\n").last(where: { $0.hasPrefix("--") }) else {
+            return (nil, "Scene expansion failed: \(text.suffix(400))")
+        }
+        return (RenderCommandPlanner.shellSplit(String(line)), nil)
+    }
+
+    /// Moves the preview viewpoint to the scene's camera.
+    func applySceneCamera() {
+        guard let tokens = expandedSceneTokens().tokens,
+              let cam = RenderCommandPlanner.sceneCamera(tokens) else { return }
+        let r = (cam.x * cam.x + cam.y * cam.y + cam.z * cam.z).squareRoot()
+        guard r > 0 else { return }
+        camera.setRadius(r)
+        camera.setAzimuthDegrees(atan2(cam.x, cam.y) * 180 / .pi)
+        camera.setElevationDegrees(asin(cam.z / r) * 180 / .pi)
+        camera.setFov(cam.fov)
+        camera.setRoll(cam.roll)
+        objectWillChange.send()
+    }
+
+    /// The warm-serve argv for the scene: the scene's physics, observer and
+    /// look (plus overrides) without its output-only flags, at preview size.
+    private func scenePreviewCommand() -> PreviewCommandResult {
+        let expanded = expandedSceneTokens()
+        guard let tokens = expanded.tokens else {
+            return PreviewCommandResult(command: nil, diagnostic: expanded.error ?? "scene expansion failed")
+        }
+        let launch = previewSize(width: previewQuality.fastWidth)
+        let command = [sceneRendererPath,
+                       "--output", "/private/tmp/gargantua_gui_serve_collisions.bin",
+                       "--image-out", previewOutputPath]
+            + RenderCommandPlanner.sceneServeFlags(tokens)
+            + ["--width", String(launch.width), "--height", String(launch.height)]
+        return PreviewCommandResult(command: command, diagnostic: "")
+    }
 
     /// Video file a scene video render writes next to the output PNG.
     var sceneVideoPath: String? {
@@ -1026,7 +1117,10 @@ final class LauncherModel: ObservableObject {
     func setPreviewAzimuth(_ value: Double) { camera.setAzimuthDegrees(value); cameraEdited() }
     func setPreviewElevation(_ value: Double) { camera.setElevationDegrees(value); cameraEdited() }
     func setPreviewFov(_ value: Double) { camera.setFov(value); cameraEdited() }
-    func resetPreviewCamera() { camera.reset(); cameraEdited() }
+    func resetPreviewCamera() {
+        if sceneModeEnabled { applySceneCamera() } else { camera.reset() }
+        cameraEdited()
+    }
 
     private func cameraEdited() {
         objectWillChange.send()
@@ -1060,6 +1154,8 @@ final class LauncherModel: ObservableObject {
     /// full render when the warm process isn't up yet (e.g. first frame).
     func requestPreviewReconfig() {
         guard autoPreview, !isRunning else { return }
+        // Scene previews relaunch on any change (the setup token covers them).
+        if sceneModeEnabled { return }
         let setupToken = previewSetupToken
         guard previewServer.canReconfigure(setupToken: setupToken) else {
             requestPreviewRender()
@@ -1151,6 +1247,10 @@ final class LauncherModel: ObservableObject {
     /// trace profile (bigger integrator steps, ~3x quicker frames).
     private func sendPreview(width baseWidth: Int, fast: Bool = false) {
         guard autoPreview, !isRunning else { return }
+        if sceneModeEnabled {
+            sendScenePreview(width: baseWidth, fast: fast)
+            return
+        }
         guard sourceDataReady else {
             previewStatus = sourceDataStatus
             isPreviewRendering = false
@@ -1181,6 +1281,27 @@ final class LauncherModel: ObservableObject {
         previewServer.render(camera: line, fast: fast)
     }
 
+    private func sendScenePreview(width baseWidth: Int, fast: Bool) {
+        let size = previewSize(width: baseWidth)
+        previewPixelSize = "\(size.width)x\(size.height)"
+        let setupToken = previewSetupToken
+        if setupToken != previewActiveSetupToken {
+            previewActiveSetupToken = setupToken
+            previewReconfigGeneration += 1
+        }
+        let command = scenePreviewCommand()
+        guard command.command != nil else {
+            previewStatus = command.diagnostic
+            isPreviewRendering = false
+            return
+        }
+        previewServer.configure(token: setupToken, imageOut: previewOutputPath) { command }
+        let eye = camera.state.eye
+        let roll = Double(camera.state.roll) * 180.0 / .pi
+        let line = "\(Double(eye.x)) \(Double(eye.y)) \(Double(eye.z)) \(Double(camera.state.fov)) \(roll) \(size.width) \(size.height)"
+        previewServer.render(camera: line, fast: fast)
+    }
+
     /// Geometry/source setup. When THIS changes the warm serve must relaunch (new
     /// disk atlas / trace). Camera-interpreter options are deliberately excluded —
     /// they flow through `reconfig` (no relaunch), see `previewInterpreterToken`.
@@ -1189,6 +1310,9 @@ final class LauncherModel: ObservableObject {
     /// the interpreter token and relaunch instead of silently reusing a pipeline
     /// specialized for the old eye contract.
     var previewSetupToken: String {
+        if sceneModeEnabled {
+            return (["scene", sceneAbsolutePath] + scenePreviewOverrides).joined(separator: "|")
+        }
         var fields = [
             selectedSourceID, String(describing: blackHoleMetric), String(spin),
             String(describing: observerMode), renderIntentID,
