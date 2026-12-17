@@ -1,7 +1,8 @@
 # Sky Catalog Full-Frame V1
 
-Status: gates fixed (2026-12-18, after the characterization in section 4,
-before the formal run).
+Status: validated (formal run 2026-12-18, section 6: all gates pass).
+Gates (section 5) fixed on 2026-12-18 after the characterization in
+section 4 and before the formal run.
 
 Scope: interpreter only (compose routing of the catalog sky). No change to
 transport, disk radiance, emissivity, redshift, the exposure solve, the
@@ -84,7 +85,22 @@ Also required: `hero-golden`, `sky-absolute-v1`, `hdr-pq-v1`,
 
 ## 6. Formal run result
 
-Pending.
+2026-12-18, renderer built from commit bc46d14 (isolated DerivedData),
+reference renderer for F0 built before the change. `run_gates.py --gate
+sky-catalog-fullframe-v1 compose-param-ownership`: both PASS.
+
+| gate | result | max diff |
+|---|---|---|
+| F0 no-catalog-unchanged | PASS | 0 |
+| F1 display-gain-route | PASS | 0 |
+| F2 absolute-route | PASS | 0 |
+| F3 sweep-frame0-route | PASS | 0 |
+| F4 sweep-sky-stable | PASS | 0 |
+| F5 serve-preview | PASS | 0 |
+
+Same build: `hero-golden`, `hero-golden-quick`, `sky-absolute-v1`,
+`hdr-pq-v1`, `exposure-invariance`, `compose-param-ownership`,
+`scene-files-expand` and `pipeline-argv` all PASS.
 
 ## 7. Risks
 
