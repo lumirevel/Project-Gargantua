@@ -135,6 +135,14 @@ hero-golden-quick, sky-absolute-v1, exposure-invariance.
 
 Remaining risks: the SDR encoding stays gamma 2.2 tagged BT.709; the HDR
 grade depends on the display's PQ tracking above its own peak (displays
-below 1000 cd/m^2 tone-map the top of the range); the gain is evaluated
-per subsample and so does not see bloom added in compose (bloom is
-carried at SDR scale).
+below 1000 cd/m^2 tone-map the top of the range).
+
+Correction (2026-12-18, after the merge): an earlier version of this
+paragraph said bloom is carried at SDR scale. It is not. Bloom, PSF wing,
+diffraction and cinematic flare are added to the scene-linear sample in
+`comp_sample_linear_psf_full` before `comp_hdr_scene_luma`, so the HDR gain
+sees them like any other light: a glow pixel above the knee is extended, a
+glow pixel below it equals SDR, and glow keeps its scene-linear ratio to
+its source. The cinematic flare bright pass (threshold 0.9, cap 1.2-2.0
+exposed) is SDR-tuned, but on the W13 hero the brightest exposed
+luminance is about 1, so it does not limit the HDR range there.
