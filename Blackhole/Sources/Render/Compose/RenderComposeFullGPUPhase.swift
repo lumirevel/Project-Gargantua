@@ -322,6 +322,14 @@ enum RenderComposeFullGPUPhase {
         )
         composeParamsTemplate.diskPrecisionTexture = params.diskPrecisionTexture
 
+        // Catalog starfield (interpreter): the sky evaluated per pixel by the
+        // full-frame compose reads it through the compose parameters. Kept
+        // resident on the runtime queue across sweep / serve frames.
+        if !config.skyCatalogPath.isEmpty {
+            let catalog = try RenderSkyCatalogV1.residentShared(path: config.skyCatalogPath, device: device, queue: queue)
+            catalog.apply(to: &composeParamsTemplate, gain: config.skyCatalogGainArg)
+        }
+
         guard let composeParamBuf = device.makeBuffer(length: MemoryLayout<ComposeParams>.stride, options: .storageModeShared) else {
             fail("failed to allocate compose param buffer")
         }

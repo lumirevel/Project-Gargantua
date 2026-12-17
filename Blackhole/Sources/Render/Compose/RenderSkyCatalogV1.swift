@@ -104,6 +104,24 @@ final class RenderSkyCatalogV1 {
         return catalog
     }
 
+    /// Catalogs kept resident for the life of the process, one per (path,
+    /// queue): the full-frame compose runs once per frame of a disk-time
+    /// sweep or a --serve session, and re-reading, hashing and re-attaching
+    /// the file every frame would cost more than the frame's sky.
+    private static let residentLock = NSLock()
+    nonisolated(unsafe) private static var resident: [String: RenderSkyCatalogV1] = [:]
+
+    static func residentShared(path: String, device: MTLDevice, queue: MTLCommandQueue) throws -> RenderSkyCatalogV1 {
+        let key = path + "|" + String(UInt(bitPattern: ObjectIdentifier(queue).hashValue))
+        residentLock.lock()
+        defer { residentLock.unlock() }
+        if let cached = resident[key] { return cached }
+        let catalog = try attach(path: path, device: device, queue: queue)
+        resident[key] = catalog
+        print("\(catalog.summary) (resident for the full-frame compose)")
+        return catalog
+    }
+
     /// Points the compose parameters at the catalog.
     func apply(to params: inout ComposeParams, gain: Float) {
         params.skyCatalogLayout = SIMD4<UInt32>(

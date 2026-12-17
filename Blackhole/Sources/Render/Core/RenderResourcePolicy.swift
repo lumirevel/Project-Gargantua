@@ -52,6 +52,7 @@ struct RenderResourcePolicy {
             if config.diskGrmhdDebugID != 0 { return "GRMHD debug output requires collision fields" }
             if !directLinearModelSafe { return "disk model is not validated for direct HDR" }
             if !config.diskTimeSweepTimes.isEmpty { return "disk-time sweep re-composes from collision records" }
+            if !config.skyCatalogPath.isEmpty { return "catalog sky is composed from collision records (deferred sky)" }
             return ""
         }()
         directLinearTraceSafe =
@@ -64,7 +65,11 @@ struct RenderResourcePolicy {
             directLinearModelSafe &&
             // A disk-time sweep re-composes every frame from the cached
             // collision records, so it needs the route that keeps them.
-            config.diskTimeSweepTimes.isEmpty
+            config.diskTimeSweepTimes.isEmpty &&
+            // The catalog sky is evaluated after the exposure solve from the
+            // escape directions (deferred sky, lensed footprint); the direct
+            // trace bakes the sky in at trace time without the catalog.
+            config.skyCatalogPath.isEmpty
         workingSetCap = Int(min(device.recommendedMaxWorkingSetSize, UInt64(Int.max)))
         outWidth = config.width / config.downsampleArg
         outHeight = config.height / config.downsampleArg
