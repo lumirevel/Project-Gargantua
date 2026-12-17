@@ -614,116 +614,213 @@ private struct StopSlider: View {
 /// interpreter flags passed after the scene; the scene's physics is untouched.
 private struct ScenePanel: View {
     @ObservedObject var model: LauncherModel
+    @State private var advancedExpanded = false
 
     var body: some View {
-        GroupBox("Scene File") {
-            VStack(alignment: .leading, spacing: 10) {
-                Toggle("Render a scene file", isOn: $model.sceneModeEnabled)
+        GroupBox {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("Scene").font(.headline)
+                    Spacer()
+                    Toggle("", isOn: $model.sceneModeEnabled)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                        .help("Render a scene file instead of the panels below")
+                }
                 if model.sceneModeEnabled {
-                    Picker("Scene", selection: $model.sceneFile) {
+                    Picker("", selection: $model.sceneFile) {
                         ForEach(model.sceneFiles, id: \.self) { file in
-                            Text((file as NSString).lastPathComponent).tag(file)
+                            Text(Self.sceneTitle(file)).tag(file)
                         }
                     }
-                    .pickerStyle(.menu)
-                    Text("Physics, camera and framing come from the scene. The panels below it are hidden; the live preview still follows them.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    .labelsHidden()
+                    .help("Physics, camera and framing come from the scene file")
 
-                    Divider()
-                    Text("Output").font(.headline)
-                    Picker("Format", selection: $model.sceneOutputFormat) {
-                        ForEach(SceneOutputFormat.allCases) { f in Text(f.rawValue).tag(f) }
-                    }
-                    .pickerStyle(.menu)
-                    if model.sceneOutputFormat.isVideo {
-                        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
-                            GridRow {
-                                Text("Length (s)")
-                                TextField("s", value: $model.sceneVideoSeconds, format: .number)
-                                    .textFieldStyle(.roundedBorder).frame(width: 70)
+                    section("Output") {
+                        row("Format") {
+                            Picker("", selection: $model.sceneOutputFormat) {
+                                ForEach(SceneOutputFormat.allCases) { f in Text(f.rawValue).tag(f) }
                             }
-                            GridRow {
-                                Text("FPS")
+                            .labelsHidden()
+                        }
+                        if model.sceneOutputFormat.isVideo {
+                            row("Length") {
+                                HStack(spacing: 6) {
+                                    TextField("", value: $model.sceneVideoSeconds, format: .number)
+                                        .textFieldStyle(.roundedBorder)
+                                        .multilineTextAlignment(.trailing)
+                                        .frame(width: 60)
+                                    Text("seconds").foregroundStyle(.secondary)
+                                }
+                            }
+                            row("Frame rate") {
                                 Picker("", selection: $model.sceneVideoFPS) {
                                     Text("24").tag(24.0)
                                     Text("30").tag(30.0)
                                     Text("60").tag(60.0)
                                 }
-                                .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .fixedSize()
                             }
-                            GridRow {
-                                Text("Start disk time")
-                                TextField("t0", value: $model.sceneVideoStartTime, format: .number)
-                                    .textFieldStyle(.roundedBorder).frame(width: 90)
+                            row("Speed") {
+                                Picker("", selection: $model.sceneSpeed) {
+                                    ForEach([0.25, 0.5, 1.0, 2.0, 4.0, 8.0], id: \.self) { v in
+                                        Text(v == 1 ? "Real time" : String(format: "%g× real time", v)).tag(v)
+                                    }
+                                }
+                                .labelsHidden()
+                                .help("Disk rotation speed relative to W13 real time (0.0475758 disk time per 30 fps frame)")
                             }
-                            GridRow {
-                                Text("Disk time / s")
-                                TextField("rate", value: $model.sceneDiskTimePerSecond, format: .number)
-                                    .textFieldStyle(.roundedBorder).frame(width: 90)
+                            row("Start") {
+                                HStack(spacing: 6) {
+                                    TextField("", value: $model.sceneVideoStartTime, format: .number)
+                                        .textFieldStyle(.roundedBorder)
+                                        .frame(width: 90)
+                                    Text("disk time").foregroundStyle(.secondary)
+                                }
                             }
                         }
-                        Text(String(format: "%d frames. Disk time / s = %.6g is W13 real time; 2x that plays the disk twice as fast. The video goes next to the output path as .mp4; the PNG shows the first frame.",
-                                    RenderCommandPlanner.sceneVideoFrameCount(model.sceneInputs(build: false)),
-                                    RenderCommandPlanner.w13RealTimeDiskTimePerSecond))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if model.sceneOutputFormat.isHDR {
-                        Text("HDR10: Rec.2020 / PQ, reference white 203 nits, peak 1000 nits (docs/realism/hdr_pq_output_v1.md). The launcher's result view shows the PNG as SDR.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    TextField("Output path (.png)", text: $model.outputPath)
-                        .textFieldStyle(.roundedBorder)
-                    Toggle("Skip build", isOn: $model.noBuild)
-
-                    Divider()
-                    Text("Look & optics (interpreter)").font(.headline)
-                    Picker("Look", selection: $model.sceneLook) {
-                        ForEach(SceneLookOverride.allCases) { l in Text(l.rawValue).tag(l) }
-                    }
-                    .pickerStyle(.menu)
-                    Toggle("Override bloom radius", isOn: $model.sceneBloomOverride)
-                    if model.sceneBloomOverride {
-                        LabeledInputSlider(label: "Radius px", value: $model.sceneBloomRadius, range: 1...256, format: "%.0f")
-                    }
-                    Toggle("Aperture diffraction off", isOn: $model.sceneDiffractionOff)
-                    Toggle("Fixed exposure", isOn: $model.sceneExposureFixed)
-                    if model.sceneExposureFixed {
-                        TextField("exposure", text: $model.sceneExposureValue)
-                            .textFieldStyle(.roundedBorder)
-                        Text("Scene-linear multiplier (--exposure). 5.383e-09 is the W13 hero video value; a fixed value keeps a video from flickering.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Picker("Background", selection: $model.sceneBackground) {
-                        ForEach(SceneBackgroundOverride.allCases) { b in Text(b.rawValue).tag(b) }
-                    }
-                    .pickerStyle(.menu)
-                    if model.sceneBackground == .skyAbsolute {
-                        TextField("Sky catalog", text: $model.sceneSkyCatalogPath)
-                            .textFieldStyle(.roundedBorder)
-                        Text("Stars at their physical radiance; at the hero exposure they are below one display level.")
+                        row("File") {
+                            TextField("output.png", text: $model.outputPath)
+                                .textFieldStyle(.roundedBorder)
+                                .help("A video is written next to this PNG as .mp4; the PNG shows the first frame")
+                        }
+                        Text(summary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
 
-                    Divider()
-                    TextField("MRI V2 library", text: $model.sceneMRILibraryPath)
-                        .textFieldStyle(.roundedBorder)
+                    section("Look") {
+                        row("Look") {
+                            Picker("", selection: $model.sceneLook) {
+                                ForEach(SceneLookOverride.allCases) { l in Text(l.rawValue).tag(l) }
+                            }
+                            .labelsHidden()
+                        }
+                        row("Bloom") {
+                            HStack(spacing: 6) {
+                                Toggle("", isOn: $model.sceneBloomOverride)
+                                    .labelsHidden()
+                                    .help("Override the scene's bloom radius")
+                                if model.sceneBloomOverride {
+                                    Slider(value: $model.sceneBloomRadius, in: 1...256)
+                                    Text(String(format: "%.0f px", model.sceneBloomRadius))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 48, alignment: .trailing)
+                                } else {
+                                    Text("Scene").foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        row("Diffraction") {
+                            Toggle("Off", isOn: $model.sceneDiffractionOff)
+                        }
+                        row("Exposure") {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Picker("", selection: $model.sceneExposureFixed) {
+                                    Text("Scene").tag(false)
+                                    Text("Fixed").tag(true)
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                .fixedSize()
+                                if model.sceneExposureFixed {
+                                    TextField("", text: $model.sceneExposureValue)
+                                        .textFieldStyle(.roundedBorder)
+                                        .help("Scene-linear multiplier (--exposure). 5.383e-09 is the W13 hero video value; a fixed value keeps a video from flickering.")
+                                }
+                            }
+                        }
+                        row("Sky") {
+                            Picker("", selection: $model.sceneBackground) {
+                                ForEach(SceneBackgroundOverride.allCases) { b in Text(b.rawValue).tag(b) }
+                            }
+                            .labelsHidden()
+                        }
+                    }
+
+                    DisclosureGroup("Advanced", isExpanded: $advancedExpanded) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            pathField("MRI library", text: $model.sceneMRILibraryPath)
+                            pathField("Sky catalog", text: $model.sceneSkyCatalogPath)
+                            Toggle("Skip build", isOn: $model.noBuild)
+                        }
+                        .padding(.top, 6)
+                    }
+                    .font(.callout)
+
                     if let reason = model.scenePlan.admissionError {
-                        Text(reason)
+                        Label(reason, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
                             .foregroundStyle(.orange)
-                    }
-                    if model.sceneVideoPath != nil {
-                        Button("Show video in Finder") { model.revealSceneVideo() }
-                            .disabled(model.isRunning)
+                    } else if model.sceneVideoPath != nil {
+                        Button {
+                            model.revealSceneVideo()
+                        } label: {
+                            Label("Show video in Finder", systemImage: "folder")
+                        }
+                        .controlSize(.small)
+                        .disabled(model.isRunning)
                     }
                 }
             }
-            .padding(4)
+            .padding(6)
+        }
+    }
+
+    private var summary: String {
+        let name = ((model.outputPath as NSString).deletingPathExtension as NSString).lastPathComponent
+        if model.sceneOutputFormat.isVideo {
+            let n = RenderCommandPlanner.sceneVideoFrameCount(model.sceneInputs(build: false))
+            let kind = model.sceneOutputFormat == .videoHDR ? "HDR10 (PQ, 1000 nits)" : "SDR 10-bit"
+            return "\(n) frames · \(kind) → \(name).mp4"
+        }
+        switch model.sceneOutputFormat {
+        case .png16HDR: return "HDR10 PNG (PQ, 1000 nits) → \(name).png"
+        case .png16: return "16-bit PNG → \(name).png"
+        default: return "8-bit PNG → \(name).png"
+        }
+    }
+
+    private static func sceneTitle(_ file: String) -> String {
+        let base = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+        return base.replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "w13 hero", with: "W13 hero")
+            .replacingOccurrences(of: "1080p", with: "· 1080p")
+            .replacingOccurrences(of: "video 4k", with: "· 4K video")
+            .replacingOccurrences(of: " 4k", with: " · 4K")
+    }
+
+    @ViewBuilder
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased())
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            content()
+        }
+    }
+
+    private func row<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .frame(width: 72, alignment: .leading)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func pathField(_ label: String, text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(label).font(.caption).foregroundStyle(.secondary)
+            TextField(label, text: text)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.caption, design: .monospaced))
+                .truncationMode(.head)
         }
     }
 }

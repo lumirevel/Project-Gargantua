@@ -185,7 +185,8 @@ final class LauncherModel: ObservableObject {
     @Published var sceneVideoSeconds = 5.0
     @Published var sceneVideoFPS = 30.0
     @Published var sceneVideoStartTime = 37.0
-    @Published var sceneDiskTimePerSecond = RenderCommandPlanner.w13RealTimeDiskTimePerSecond
+    /// Disk speed relative to W13 real time.
+    @Published var sceneSpeed = 1.0
     @Published var sceneLook: SceneLookOverride = .sceneDefault
     @Published var sceneBloomOverride = false
     @Published var sceneBloomRadius = 64.0
@@ -203,7 +204,8 @@ final class LauncherModel: ObservableObject {
         SceneRenderInputs(
             sceneFile: sceneFile, outputPath: outputPath, format: sceneOutputFormat,
             videoSeconds: sceneVideoSeconds, videoFPS: sceneVideoFPS,
-            videoStartTime: sceneVideoStartTime, diskTimePerSecond: sceneDiskTimePerSecond,
+            videoStartTime: sceneVideoStartTime,
+            diskTimePerSecond: sceneSpeed * RenderCommandPlanner.w13RealTimeDiskTimePerSecond,
             look: sceneLook, bloomRadius: sceneBloomOverride ? sceneBloomRadius : nil,
             diffractionOff: sceneDiffractionOff,
             fixedExposure: sceneExposureFixed
