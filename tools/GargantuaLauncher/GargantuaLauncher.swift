@@ -23,19 +23,22 @@ struct GargantuaLauncherView: View {
                     HStack(spacing: 0) {
                         ScrollView {
                             VStack(alignment: .leading, spacing: 14) {
-                                BlackHolePanel(model: model)
-                                SourceSummaryPanel(model: model)
-                                SourceDataPanel(model: model)
-                                ObserverPanel(model: model)
-                                ScienceCertificationPanel(model: model)
-                                if model.observerMode == .eye {
-                                    EyeInterpreterPanel(model: model)
+                                ScenePanel(model: model)
+                                if !model.sceneModeEnabled {
+                                    BlackHolePanel(model: model)
+                                    SourceSummaryPanel(model: model)
+                                    SourceDataPanel(model: model)
+                                    ObserverPanel(model: model)
+                                    ScienceCertificationPanel(model: model)
+                                    if model.observerMode == .eye {
+                                        EyeInterpreterPanel(model: model)
+                                    }
+                                    if model.isCameraMode {
+                                        CameraInterpreterPanel(model: model)
+                                    }
+                                    RenderSetupPanel(model: model)
+                                    AdvancedPhysicsPanel(model: model)
                                 }
-                                if model.isCameraMode {
-                                    CameraInterpreterPanel(model: model)
-                                }
-                                RenderSetupPanel(model: model)
-                                AdvancedPhysicsPanel(model: model)
                                 PreviewControlsPanel(model: model)
                             }
                             .padding(14)
@@ -602,6 +605,125 @@ private struct StopSlider: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .frame(width: 56, alignment: .trailing)
+        }
+    }
+}
+
+/// Render a scene file (scenes/*.json) with a chosen output format, video
+/// length, and look / optics / exposure / sky overrides. The overrides are
+/// interpreter flags passed after the scene; the scene's physics is untouched.
+private struct ScenePanel: View {
+    @ObservedObject var model: LauncherModel
+
+    var body: some View {
+        GroupBox("Scene File") {
+            VStack(alignment: .leading, spacing: 10) {
+                Toggle("Render a scene file", isOn: $model.sceneModeEnabled)
+                if model.sceneModeEnabled {
+                    Picker("Scene", selection: $model.sceneFile) {
+                        ForEach(model.sceneFiles, id: \.self) { file in
+                            Text((file as NSString).lastPathComponent).tag(file)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    Text("Physics, camera and framing come from the scene. The panels below it are hidden; the live preview still follows them.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Divider()
+                    Text("Output").font(.headline)
+                    Picker("Format", selection: $model.sceneOutputFormat) {
+                        ForEach(SceneOutputFormat.allCases) { f in Text(f.rawValue).tag(f) }
+                    }
+                    .pickerStyle(.menu)
+                    if model.sceneOutputFormat.isVideo {
+                        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                            GridRow {
+                                Text("Length (s)")
+                                TextField("s", value: $model.sceneVideoSeconds, format: .number)
+                                    .textFieldStyle(.roundedBorder).frame(width: 70)
+                            }
+                            GridRow {
+                                Text("FPS")
+                                Picker("", selection: $model.sceneVideoFPS) {
+                                    Text("24").tag(24.0)
+                                    Text("30").tag(30.0)
+                                    Text("60").tag(60.0)
+                                }
+                                .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                            }
+                            GridRow {
+                                Text("Start disk time")
+                                TextField("t0", value: $model.sceneVideoStartTime, format: .number)
+                                    .textFieldStyle(.roundedBorder).frame(width: 90)
+                            }
+                            GridRow {
+                                Text("Disk time / s")
+                                TextField("rate", value: $model.sceneDiskTimePerSecond, format: .number)
+                                    .textFieldStyle(.roundedBorder).frame(width: 90)
+                            }
+                        }
+                        Text(String(format: "%d frames. Disk time / s = %.6g is W13 real time; 2x that plays the disk twice as fast. The video goes next to the output path as .mp4; the PNG shows the first frame.",
+                                    RenderCommandPlanner.sceneVideoFrameCount(model.sceneInputs(build: false)),
+                                    RenderCommandPlanner.w13RealTimeDiskTimePerSecond))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if model.sceneOutputFormat.isHDR {
+                        Text("HDR10: Rec.2020 / PQ, reference white 203 nits, peak 1000 nits (docs/realism/hdr_pq_output_v1.md). The launcher's result view shows the PNG as SDR.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    TextField("Output path (.png)", text: $model.outputPath)
+                        .textFieldStyle(.roundedBorder)
+                    Toggle("Skip build", isOn: $model.noBuild)
+
+                    Divider()
+                    Text("Look & optics (interpreter)").font(.headline)
+                    Picker("Look", selection: $model.sceneLook) {
+                        ForEach(SceneLookOverride.allCases) { l in Text(l.rawValue).tag(l) }
+                    }
+                    .pickerStyle(.menu)
+                    Toggle("Override bloom radius", isOn: $model.sceneBloomOverride)
+                    if model.sceneBloomOverride {
+                        LabeledInputSlider(label: "Radius px", value: $model.sceneBloomRadius, range: 1...256, format: "%.0f")
+                    }
+                    Toggle("Aperture diffraction off", isOn: $model.sceneDiffractionOff)
+                    Toggle("Fixed exposure", isOn: $model.sceneExposureFixed)
+                    if model.sceneExposureFixed {
+                        TextField("exposure", text: $model.sceneExposureValue)
+                            .textFieldStyle(.roundedBorder)
+                        Text("Scene-linear multiplier (--exposure). 5.383e-09 is the W13 hero video value; a fixed value keeps a video from flickering.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Picker("Background", selection: $model.sceneBackground) {
+                        ForEach(SceneBackgroundOverride.allCases) { b in Text(b.rawValue).tag(b) }
+                    }
+                    .pickerStyle(.menu)
+                    if model.sceneBackground == .skyAbsolute {
+                        TextField("Sky catalog", text: $model.sceneSkyCatalogPath)
+                            .textFieldStyle(.roundedBorder)
+                        Text("Stars at their physical radiance; at the hero exposure they are below one display level.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Divider()
+                    TextField("MRI V2 library", text: $model.sceneMRILibraryPath)
+                        .textFieldStyle(.roundedBorder)
+                    if let reason = model.scenePlan.admissionError {
+                        Text(reason)
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    if model.sceneVideoPath != nil {
+                        Button("Show video in Finder") { model.revealSceneVideo() }
+                            .disabled(model.isRunning)
+                    }
+                }
+            }
+            .padding(4)
         }
     }
 }

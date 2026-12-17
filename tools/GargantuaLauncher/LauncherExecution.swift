@@ -177,6 +177,49 @@ final class LauncherModel: ObservableObject {
     private let mriAnimationCyclesPerSecond = 0.15
     private var mriSettleTargetPhase: Double?
     @Published var outputPath = "/private/tmp/gargantua_gui_render.png"
+
+    // Scene panel: render a scene file (scenes/*.json) instead of the panels.
+    @Published var sceneModeEnabled = false
+    @Published var sceneFile = "scenes/w13_hero_1080p.json"
+    @Published var sceneOutputFormat: SceneOutputFormat = .png8
+    @Published var sceneVideoSeconds = 5.0
+    @Published var sceneVideoFPS = 30.0
+    @Published var sceneVideoStartTime = 37.0
+    @Published var sceneDiskTimePerSecond = RenderCommandPlanner.w13RealTimeDiskTimePerSecond
+    @Published var sceneLook: SceneLookOverride = .sceneDefault
+    @Published var sceneBloomOverride = false
+    @Published var sceneBloomRadius = 64.0
+    @Published var sceneDiffractionOff = false
+    @Published var sceneExposureFixed = false
+    @Published var sceneExposureValue = "5.383024248573065e-09"
+    @Published var sceneBackground: SceneBackgroundOverride = .sceneDefault
+    @Published var sceneMRILibraryPath = ProcessInfo.processInfo.environment["BH_MRI_V2_LIBRARY"]
+        ?? (NSHomeDirectory() + "/bh_toolchain/mri_work/formal_time_v2/lib.bin")
+    @Published var sceneSkyCatalogPath = ProcessInfo.processInfo.environment["BH_SKY_CATALOG"]
+        ?? (NSHomeDirectory() + "/bh_toolchain/catalogs/sky_star_catalog_v1/hipparcos_galactic_n64.bin")
+    let sceneFiles = RenderCommandPlanner.availableSceneFiles()
+
+    func sceneInputs(build: Bool) -> SceneRenderInputs {
+        SceneRenderInputs(
+            sceneFile: sceneFile, outputPath: outputPath, format: sceneOutputFormat,
+            videoSeconds: sceneVideoSeconds, videoFPS: sceneVideoFPS,
+            videoStartTime: sceneVideoStartTime, diskTimePerSecond: sceneDiskTimePerSecond,
+            look: sceneLook, bloomRadius: sceneBloomOverride ? sceneBloomRadius : nil,
+            diffractionOff: sceneDiffractionOff,
+            fixedExposure: sceneExposureFixed
+                ? sceneExposureValue.trimmingCharacters(in: .whitespaces) : nil,
+            background: sceneBackground,
+            mriLibraryPath: sceneMRILibraryPath, skyCatalogPath: sceneSkyCatalogPath,
+            build: build
+        )
+    }
+
+    var scenePlan: RenderCommandPlan { RenderCommandPlanner.scenePlan(for: sceneInputs(build: !noBuild)) }
+
+    /// Video file a scene video render writes next to the output PNG.
+    var sceneVideoPath: String? {
+        sceneOutputFormat.isVideo ? (outputPath as NSString).deletingPathExtension + ".mp4" : nil
+    }
     @Published var logText = "Ready."
     @Published var progressFraction = 0.0
     @Published var progressLabel = "Ready"
@@ -610,10 +653,13 @@ final class LauncherModel: ObservableObject {
         aspect.size(customWidth: customWidth, customHeight: customHeight)
     }
 
-    var commandPlan: RenderCommandPlan { RenderCommandPlanner.plan(for: commandInputs(noBuild: noBuild)) }
+    var commandPlan: RenderCommandPlan {
+        sceneModeEnabled ? scenePlan : RenderCommandPlanner.plan(for: commandInputs(noBuild: noBuild))
+    }
     var commandPreview: String { commandPlan.commandPreview }
     var renderAdmissionReady: Bool {
-        sourceDataReady
+        if sceneModeEnabled { return scenePlan.admissionError == nil }
+        return sourceDataReady
             && RenderCommandPlanner.preflightAdmissionError(
                 for: commandInputs(noBuild: true),
                 interactivePreview: false
@@ -1321,6 +1367,10 @@ final class LauncherModel: ObservableObject {
 
     func runRender() {
         guard !isRunning, !mriCommandAdmissionInFlight else { return }
+        if sceneModeEnabled {
+            beginSceneRender()
+            return
+        }
         if let reason = RenderCommandPlanner.preflightAdmissionError(
             for: commandInputs(noBuild: true),
             interactivePreview: false
@@ -1420,6 +1470,39 @@ final class LauncherModel: ObservableObject {
         progressWorkLabel = workLabel(for: plan)
         logText = "Running final render...\n\n\(plan.commandPreview)"
         startProcess(plan: plan)
+    }
+
+    /// Scene-file render: the renderer runs the scene directly (run_scene.sh),
+    /// with the Scene panel's output format and overrides on the command line.
+    private func beginSceneRender() {
+        guard !isRunning else { return }
+        let plan = scenePlan
+        guard plan.admissionError == nil else {
+            resultStatus = plan.commandPreview
+            logText = plan.commandPreview
+            return
+        }
+        ladderActive = false
+        stopMRIAnimation(settle: false)
+        previewReconfigGeneration += 1
+        previewServer.shutdown() // free the GPU for the full-resolution render
+        runningRenderSourceID = selectedSourceID
+        runningRenderInputProvenance = renderInputProvenance
+        resultImage = nil
+        resultFrameSourceID = nil
+        resultFrameInputProvenance = nil
+        resultStatus = "Scene render in progress (\((sceneFile as NSString).lastPathComponent))…"
+        isRunning = true
+        progressFraction = 0.01
+        progressLabel = "Preparing scene render"
+        progressWorkLabel = plan.sweepFrames.map { "\($0) video frames" } ?? workLabel(for: plan)
+        logText = "Running scene render...\n\n\(plan.commandPreview)"
+        startProcess(plan: plan)
+    }
+
+    func revealSceneVideo() {
+        guard let path = sceneVideoPath, FileManager.default.fileExists(atPath: path) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
     }
 
     func stopRender() {
@@ -2168,6 +2251,16 @@ final class LauncherModel: ObservableObject {
             if fraction > progressFraction {
                 progressFraction = fraction
                 progressLabel = label
+            }
+        }
+        // Scene video sweep: "disk-time-sweep frame K t=..." per finished frame.
+        if let frames = plan.sweepFrames, frames > 0,
+           let range = text.range(of: #"disk-time-sweep frame (\d+) "#, options: [.regularExpression, .backwards]) {
+            let digits = text[range].dropFirst("disk-time-sweep frame ".count).prefix { $0.isNumber }
+            if let k = Int(digits) {
+                let fraction = estimate.traceEnd + (0.99 - estimate.traceEnd) * Double(k + 1) / Double(frames)
+                if fraction > progressFraction { progressFraction = fraction }
+                progressLabel = "Frame \(k + 1) / \(frames)"
             }
         }
     }
