@@ -1298,6 +1298,12 @@ enum ProjectPaths {
         var certifiedTemperatureUnits: String?
         var selectedSourceBound = selectedSource == nil || sourceClass == "bootstrap-athena-strat"
         var selectedSourceSHA256: String?
+        // The bundled bootstrap file (data/mri/shearing_box_snapshot.h5) is a
+        // byte copy of the newest evolved snapshot, while the stack frames name
+        // data/mri/snapshots/*.h5.  Bind it by content, not by path.
+        let bootstrapSelectedHash: String? = (sourceClass == "bootstrap-athena-strat")
+            ? selectedSource.flatMap { try? Data(contentsOf: $0) }.map { sha256Hex($0) }
+            : nil
         for entry in frames {
             guard let frame = stackMember(entry["path"], manifest: manifest),
                   let sidecar = stackMember(entry["sidecarPath"], manifest: manifest),
@@ -1390,6 +1396,8 @@ enum ProjectPaths {
                URL(fileURLWithPath: sourcePath).standardizedFileURL.resolvingSymlinksInPath().path
                 == selectedSource.standardizedFileURL.resolvingSymlinksInPath().path {
                 selectedSourceBound = true
+                selectedSourceSHA256 = sourceHash
+            } else if let bootstrapSelectedHash, bootstrapSelectedHash == sourceHash {
                 selectedSourceSHA256 = sourceHash
             }
             lastTime = time

@@ -321,11 +321,30 @@ private struct SourceDataPanel: View {
                     }
                     .help("Choose a snapshot")
                 }
-                Label(model.sourceDataStatus,
-                      systemImage: model.sourceDataReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(model.sourceDataReady ? Color.green : Color.orange)
+                if model.isPreparingMRIData {
+                    HStack(alignment: .top, spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.sourceDataReady
+                                ? "Checking the snapshot and building the time stack…"
+                                : "Preparing MRI preview data…")
+                                .font(.caption.weight(.semibold))
+                            Text(model.sourceDataReady
+                                ? "The selected HDF5 is read only; this usually takes a few seconds."
+                                : "Running a small Athena++ shearing-box simulation, about 2 minutes. The first run may also download and build Athena++.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } else {
+                    Label(model.sourceDataStatus,
+                          systemImage: model.sourceDataReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(model.sourceDataReady ? Color.green : Color.orange)
+                }
                 if model.selectedSourceID == "mri-shearing-box-disk-v1"
+                    && !model.isPreparingMRIData
                     && (!model.sourceDataReady || !model.hasMRIAtlasStack) {
                     HStack(spacing: 8) {
                         Button(model.sourceDataReady
@@ -338,9 +357,6 @@ private struct SourceDataPanel: View {
                         .help(model.sourceDataReady
                             ? "Auto-discovers compatible sibling snapshots and caches a hash-bound stack without modifying the selected HDF5. Only certified radiative-photosphere T_eff frames can animate raw radiance."
                             : "Auto-starts if missing. Bootstrap has no radiative Teff. MRI Play updates measured axisymmetric diagnostic moments, not global morphology; the analytic NT body is unchanged; scientificPromotion=false.")
-                        if model.isPreparingMRIData {
-                            ProgressView().controlSize(.small)
-                        }
                     }
                 }
                 if model.hasMRIAtlasStack {
