@@ -223,3 +223,36 @@ representative subset, since the code is unchanged):
 A run with a cancelled tile, an in-flight backoff, a retried adaptive chunk
 or a GPU-hang exit 3 is rerun, its log kept.  A failure is reported as a
 failure; thresholds are not changed after a result.
+
+## Port check v1 result (2026-12-17)
+
+Run on the shared machine (another user GPU job active throughout).
+Runner and logs: `~/bh_toolchain/mri_work/volchain/val`.
+
+Deviation from the fixed text: P was built from a fresh worktree of wip
+`4c810c0` (dd_wip4c8), not dd_difffar, because `run_pipeline.sh --no-build`
+accepts only a binary built from the same tree.  Same commit, same code.
+
+- **P0 PASS.**  N1, N3 HDR and U1 - U6 HDR (table on and
+  `BH_MRI_EDDY_MODE_TABLE=0`) byte-identical to P.  N2: the first runner
+  passed `--collisions-out` to the binary instead of the pipeline, so no
+  dump was written and the compare printed DIFF; rerun through the
+  pipeline, both dumps 10,240,000 bytes, identical.  U4 table off: six
+  attempts each lost tile 142 to a GPU recovery logged as innocent-victim
+  (an external process reset the GPU; the same tile takes 0.5 - 1.1 s in
+  every other run); per the rerun rule these were discarded, and a clean
+  rerun (no cancelled tile) is identical to P.
+- **P1 PASS.**  22 compares: W1 - W4 sweep frames, W1 with
+  `BH_PATH_CACHE=0`, and W1 swept from start 2 (wrote only f002, f003),
+  each HDR raw and PNG byte-identical to the standalone render; the W3 log
+  reports pool overflow (rays beyond the pool traced fresh).
+- **P2 PASS.**  Z1 - Z4 adaptive HDR raws of R byte-identical to O
+  (identical refined-pixel counts 33.00 / 41.44 / 18.16 / 38.14 %).
+- **P3 PASS.**  Trace GPU time on / off: U1 0.601, 0.599; U5 0.588, 0.591.
+- **P4 PASS.**  W1 sweep wall on / off: 0.683, 0.688.
+- **P5 PASS.**  Process wall A / S2: Z1 0.746, 0.765; Z4 0.820, 0.811
+  (one Z4 S2 run hit a GPU-hang exit 3 and was rerun, log kept).
+
+All six gates pass.  The speed ratios are in line with the original
+contracts (doc 26 0.68, doc 27 0.59 - 0.69, doc 28 0.73) and both pairs of
+each agree; absolute times carry shared-GPU noise.
