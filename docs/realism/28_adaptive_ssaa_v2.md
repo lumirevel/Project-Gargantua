@@ -178,3 +178,48 @@ would not gain.
 - Dense chunks of 4096 rays are near the GPU watchdog on this shared
   machine; a recovery is retried, not hidden.
 - Not yet combined with the doc 27 path cache (`--disk-time-sweep`).
+
+## Port check v1 (fixed 2026-12-17, before any port run)
+
+Docs 26 - 28 were validated on a branch cut from `fe13602` and never merged.
+Branch `perf/volume-chain-on-wip` replays their nine commits onto wip
+`4c810c0`.  Conflict resolutions: the retired lite collision kernels and the
+`collisionLite32Enabled` field (deleted on wip by `93dfccf`) are dropped from
+the incoming code; the trace input uses the doc 27 helper.  Two follow-ups on
+the port: the adaptive SSAA guard no longer tests the deleted field, and the
+volume sweep honours `--disk-time-sweep-start` and drains an autorelease
+pool per batch (the wip sweep fixes `571d97b`, `f7db726`).
+
+Products: parent P = wip `4c810c0` (dd_difffar); product R = the port
+(dd_volchain); original O = `exp/adaptive-ssaa-v2` `776b829` (fresh
+isolated build).  Scenes and flags exactly as docs 26 - 28 (U1 - U6,
+W1 - W4, Z1 - Z4, N1 - N3).  Runner and logs:
+`~/bh_toolchain/mri_work/volchain/val`.
+
+Identity gates (as the contracts, re-run in full):
+
+- **P0** (doc 26 M0 / M1, doc 27 X0, doc 28 Y0): N1 - N3 and U1 - U6 HDR
+  raws (N2: collision dump) of R, table on and `BH_MRI_EDDY_MODE_TABLE=0`,
+  byte-identical to P.
+- **P1** (doc 27 X1): W1 - W4 sweep frames of R (cache on; W1 also
+  `BH_PATH_CACHE=0`), HDR raw and PNG, byte-identical to R's standalone
+  render at that disk time; the W3 log reports pool overflow.  New: W1
+  swept with `--disk-time-sweep-start 2` writes only f002, f003, each
+  byte-identical to the full sweep's.
+- **P2** (doc 28 Y1 - Y2 by transfer): Z1 - Z4 adaptive HDR raws of R
+  byte-identical to O's.  If any differs, Y1 and Y2 are run in full on R
+  (C and R4 references) and the transfer is reported as failed.
+
+Speed gates (thresholds of the contracts; two interleaved pairs on a
+representative subset, since the code is unchanged):
+
+- **P3** (doc 26 M3): U1 and U5, summed trace GPU time, table off vs on on
+  R: on / off <= 0.85 per scene.
+- **P4** (doc 27 X2): W1 at 640 x 360, sweep 0:35:5, batch 8, cache off vs
+  on on R, sweep wall time: on / off <= 0.85.
+- **P5** (doc 28 Y3): Z1 and Z4, process wall time, S2 vs A on R:
+  A / S2 <= 0.95 per scene.
+
+A run with a cancelled tile, an in-flight backoff, a retried adaptive chunk
+or a GPU-hang exit 3 is rerun, its log kept.  A failure is reported as a
+failure; thresholds are not changed after a result.
