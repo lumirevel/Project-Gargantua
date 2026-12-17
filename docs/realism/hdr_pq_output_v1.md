@@ -1,6 +1,7 @@
 # HDR PQ Output V1
 
-Status: contract. Gates (section 5) fixed on 2026-12-18 before the formal
+Status: validated (formal run 2026-12-18, section 6: all gates pass).
+Gates (section 5) fixed on 2026-12-18 before the formal
 run. Look approved by the user on 2026-12-18 from the 5 s W13 hero HDR10
 clip (reference white 203 cd/m^2, peak 1000 cd/m^2, knee 0.5, scene-linear
 shoulder).
@@ -110,3 +111,30 @@ Formal run, in addition:
 
 A failure is reported as a failure; thresholds are not changed after a
 result.
+
+## 6. Formal run result (2026-12-18): all gates pass
+
+Renderer: `interp/hdr-pq` at `844e400` (+ contract `eca46cd`); reference
+for H0b and H6: wip `94cf486`.
+
+| Gate | Result | Measured |
+|---|---|---|
+| H0a | PASS | 16-bit SDR rounded to 8 bits: max abs difference 0 |
+| H0b | PASS | 8-bit image byte-identical to the reference |
+| H1 | PASS | 16-bit RGB, cICP (9, 16, 0, 1) |
+| H2 | PASS | 1 852 080 px: p1 0.99984, median 1.00000, p99 1.00015 |
+| H3 | PASS | 840 222 px: p0.1 0.99994, median 1.16 |
+| H4 | PASS | HDR max 672 cd/m^2 (<= 1000), SDR max 176 (3.8x); 3.5 % of pixels above 203 |
+| H5 | PASS | xy difference median 9e-6, p99 2.2e-5 |
+| H6 | PASS | 4K SSAA 2 sweep frames f000, f001 byte-identical to wip |
+| H7 | PASS | 12 frames, yuv420p10le, bt2020nc / smpte2084 / bt2020, mastering display (max 1000 cd/m^2) and content light level (MaxCLL 1000) side data |
+
+Also PASS: compose-param-ownership (+ self-test), scene-files-expand,
+pipeline-argv, mri-time-v2/v1-formal, mri-fcol-v1-formal,
+hero-golden-quick, sky-absolute-v1, exposure-invariance.
+
+Remaining risks: the SDR encoding stays gamma 2.2 tagged BT.709; the HDR
+grade depends on the display's PQ tracking above its own peak (displays
+below 1000 cd/m^2 tone-map the top of the range); the gain is evaluated
+per subsample and so does not see bloom added in compose (bloom is
+carried at SDR scale).
