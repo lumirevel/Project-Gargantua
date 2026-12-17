@@ -27,96 +27,102 @@ extension RenderExecution {
         var ext = (config.imageOutPath as NSString).pathExtension
         if ext.isEmpty { ext = "png" }
         let times = config.diskTimeSweepTimes
-        let batch = max(1, min(config.diskTimeSweepBatch, times.count))
+        let first = config.diskTimeSweepStart
+        let batch = max(1, min(config.diskTimeSweepBatch, times.count - first))
         let cacheEnabled = config.volumePathCacheEnabled
         var cache: VolumePathCacheV1?
         let offBinding = try VolumePathCacheV1.offBinding(device: runtime.device)
+        print(String(format: "disk-time-sweep frames %d..%d of %d", first, times.count - 1, times.count))
         let sweepStart = Date()
 
-        for batchStart in stride(from: 0, to: times.count, by: batch) {
-            let frames = Array(batchStart..<min(batchStart + batch, times.count))
-            var configs: [ResolvedRenderConfig] = []
-            var frameParams: [PackedParams] = []
-            var contexts: [RenderFrameContext] = []
-            defer { for context in contexts { context.close() } }
-            for frame in frames {
-                var frameConfig = config
-                let stem = (config.diskTimeSweepDir as NSString)
-                    .appendingPathComponent(String(format: "f%03d", frame))
-                frameConfig.imageOutPath = stem + "." + ext
-                frameConfig.linear32OutPath = stem + ".hdr.f32"
-                frameConfig.diskFlowTimeArg = times[frame]
-                var params = inputParams
-                params.diskFlowTime = Float(times[frame])
-                let context = try makeFrameContext(
-                    config: frameConfig, params: params, runtime: runtime,
-                    quiet: frame != 0
-                )
-                contexts.append(context)
-                let plan = context.plan
-                guard !plan.directLinearEnabled,
-                      !plan.flags.effectiveUseInMemoryCollisions,
-                      plan.flags.effectiveUseLinear32Intermediate else {
-                    fail("the volume disk-time sweep needs the tiled collision64 + HDR intermediate route; this render uses trace path=\(plan.tracePathSummary)", code: 2)
-                }
-                configs.append(frameConfig)
-                frameParams.append(params)
-            }
-            if cacheEnabled && cache == nil {
-                let c = try VolumePathCacheV1(
-                    device: runtime.device, width: config.width, height: config.height,
-                    tile: contexts[0].plan.effectiveTile, budgetMiB: config.volumePathCacheMiB
-                )
-                print("volume-sweep path cache: band \(c.bandRows) rows, pool \(c.poolChunks) chunks (\(config.volumePathCacheMiB) MiB)")
-                cache = c
-            }
-
-            var results = Array(repeating: [RenderTracePhaseResult](), count: frames.count)
-            let bandRows = cache?.bandRows ?? config.height
-            var bandY = 0
-            while bandY < config.height {
-                let bandHeight = min(bandRows, config.height - bandY)
-                cache?.resetPool()
-                for j in frames.indices {
-                    runtime.mriEddyModeTable?.refresh(params: frameParams[j], queue: runtime.queue)
-                    var input = traceInput(
-                        contexts[j], config: configs[j], runtime: runtime,
-                        traceParams: frameParams[j]
+        for batchStart in stride(from: first, to: times.count, by: batch) {
+            // The CLI has no run loop, so without a per-batch pool every frame's
+            // 8-bit output image stays alive until exit (see executeDiskTimeSweep).
+            try autoreleasepool {
+                let frames = Array(batchStart..<min(batchStart + batch, times.count))
+                var configs: [ResolvedRenderConfig] = []
+                var frameParams: [PackedParams] = []
+                var contexts: [RenderFrameContext] = []
+                defer { for context in contexts { context.close() } }
+                for frame in frames {
+                    var frameConfig = config
+                    let stem = (config.diskTimeSweepDir as NSString)
+                        .appendingPathComponent(String(format: "f%03d", frame))
+                    frameConfig.imageOutPath = stem + "." + ext
+                    frameConfig.linear32OutPath = stem + ".hdr.f32"
+                    frameConfig.diskFlowTimeArg = times[frame]
+                    var params = inputParams
+                    params.diskFlowTime = Float(times[frame])
+                    let context = try makeFrameContext(
+                        config: frameConfig, params: params, runtime: runtime,
+                        quiet: frame != first
                     )
-                    input.bandOriginY = bandY
-                    input.bandHeight = bandHeight
-                    if let cache {
-                        input.pathCache = cache.binding(
-                            mode: j == 0 ? .record : .replay,
-                            bandOriginY: bandY, bandHeight: bandHeight
-                        )
-                    } else {
-                        input.pathCache = offBinding
+                    contexts.append(context)
+                    let plan = context.plan
+                    guard !plan.directLinearEnabled,
+                          !plan.flags.effectiveUseInMemoryCollisions,
+                          plan.flags.effectiveUseLinear32Intermediate else {
+                        fail("the volume disk-time sweep needs the tiled collision64 + HDR intermediate route; this render uses trace path=\(plan.tracePathSummary)", code: 2)
                     }
-                    results[j].append(try RenderTracePhase.execute(input))
+                    configs.append(frameConfig)
+                    frameParams.append(params)
                 }
-                if let cache, cache.chunksRequested > cache.poolChunks {
-                    print("volume-sweep path cache: band y=\(bandY) asked for \(cache.chunksRequested) chunks, pool holds \(cache.poolChunks); rays beyond it trace fresh")
+                if cacheEnabled && cache == nil {
+                    let c = try VolumePathCacheV1(
+                        device: runtime.device, width: config.width, height: config.height,
+                        tile: contexts[0].plan.effectiveTile, budgetMiB: config.volumePathCacheMiB
+                    )
+                    print("volume-sweep path cache: band \(c.bandRows) rows, pool \(c.poolChunks) chunks (\(config.volumePathCacheMiB) MiB)")
+                    cache = c
                 }
-                bandY += bandHeight
-            }
 
-            for (j, frame) in frames.enumerated() {
-                let frameStart = Date()
-                _ = try runFrame(
-                    contexts[j], config: configs[j], params: frameParams[j],
-                    runtime: runtime, quiet: true,
-                    cachedTraceResult: mergeBandResults(results[j]),
-                    composeOnlyFromCachedTrace: true
-                )
-                print(String(format: "volume-sweep frame %d t=%g compose=%.2fs -> %@",
-                             frame, times[frame], Date().timeIntervalSince(frameStart),
-                             configs[j].imageOutPath))
-                fflush(stdout)
+                var results = Array(repeating: [RenderTracePhaseResult](), count: frames.count)
+                let bandRows = cache?.bandRows ?? config.height
+                var bandY = 0
+                while bandY < config.height {
+                    let bandHeight = min(bandRows, config.height - bandY)
+                    cache?.resetPool()
+                    for j in frames.indices {
+                        runtime.mriEddyModeTable?.refresh(params: frameParams[j], queue: runtime.queue)
+                        var input = traceInput(
+                            contexts[j], config: configs[j], runtime: runtime,
+                            traceParams: frameParams[j]
+                        )
+                        input.bandOriginY = bandY
+                        input.bandHeight = bandHeight
+                        if let cache {
+                            input.pathCache = cache.binding(
+                                mode: j == 0 ? .record : .replay,
+                                bandOriginY: bandY, bandHeight: bandHeight
+                            )
+                        } else {
+                            input.pathCache = offBinding
+                        }
+                        results[j].append(try RenderTracePhase.execute(input))
+                    }
+                    if let cache, cache.chunksRequested > cache.poolChunks {
+                        print("volume-sweep path cache: band y=\(bandY) asked for \(cache.chunksRequested) chunks, pool holds \(cache.poolChunks); rays beyond it trace fresh")
+                    }
+                    bandY += bandHeight
+                }
+
+                for (j, frame) in frames.enumerated() {
+                    let frameStart = Date()
+                    _ = try runFrame(
+                        contexts[j], config: configs[j], params: frameParams[j],
+                        runtime: runtime, quiet: true,
+                        cachedTraceResult: mergeBandResults(results[j]),
+                        composeOnlyFromCachedTrace: true
+                    )
+                    print(String(format: "volume-sweep frame %d t=%g compose=%.2fs -> %@",
+                                 frame, times[frame], Date().timeIntervalSince(frameStart),
+                                 configs[j].imageOutPath))
+                    fflush(stdout)
+                }
             }
         }
         print(String(format: "volume-sweep done frames=%d batch=%d cache=%@ total=%.1fs",
-                     times.count, batch, cacheEnabled ? "on" : "off",
+                     times.count - first, batch, cacheEnabled ? "on" : "off",
                      Date().timeIntervalSince(sweepStart)))
     }
 
