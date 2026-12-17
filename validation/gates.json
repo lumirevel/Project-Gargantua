@@ -88,7 +88,7 @@
       "contract": "docs/realism/sky_catalog_fullframe_v1.md",
       "cmd": ["python3", "validation/sky/run_sky_fullframe_gates.py"],
       "needs_env": ["BH_BIN", "BH_MRI_V2_LIBRARY", "BH_SKY_CATALOG"],
-      "threshold": "F0-F5 of the contract section 5 (F0 needs BH_REF_BIN, else skipped)"
+      "threshold": "F0-F5 of the contract section 5 and F6 of section 8 (F0 needs BH_REF_BIN, else skipped)"
     },
     {
       "id": "hdr-pq-v1",

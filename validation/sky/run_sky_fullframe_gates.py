@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Gates F0-F5 of docs/realism/sky_catalog_fullframe_v1.md (section 5).
+"""Gates F0-F6 of docs/realism/sky_catalog_fullframe_v1.md (section 5).
 
 Renders the W13 hero frame with the catalog skies on the full-frame GPU
 compose (default route, disk-time sweep, warm --serve) and compares them
@@ -104,6 +104,13 @@ def main() -> int:
         g[key] = {"result": "PASS" if d <= ROUTE_MAX_DIFF else "FAIL", "maxdiff": d,
                   "route": route_path(out / f"{name}_ff.log"),
                   "reference_route": route_path(out / f"{name}_l32.log")}
+
+    # F6 (amendment A): the procedural starfield, no catalog.
+    a = run(binp, out, "proc_ff", ["--background", "stars"])
+    b = run(binp, out, "proc_l32", ["--background", "stars"] + l32)
+    d = maxdiff(a, b)
+    g["F6-procedural-stars-route"] = {"result": "PASS" if d <= ROUTE_MAX_DIFF else "FAIL", "maxdiff": d,
+                                      "route": route_path(out / "proc_ff.log")}
 
     # F3 / F4: disk-time sweep (the video route) at the hero video exposure.
     fixed = ["--exposure-mode", "fixed", "--exposure", FIXED_EXPOSURE]

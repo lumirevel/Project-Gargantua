@@ -110,3 +110,24 @@ Same build: `hero-golden`, `hero-golden-quick`, `sky-absolute-v1`,
 - The catalog stays resident (about 4 MB) for the life of a serve session.
 - The display-gain sky is a presentation choice (`--sky-catalog-gain`);
   the absolute sky keeps its physical contract.
+
+## 8. Amendment A (2026-12-18): every sky, not only the catalog
+
+Problem: `--background stars` without a catalog (the procedural starfield)
+on the default route washed out the whole frame (W13 hero 960x540: mean
+code value 231 vs 63 on the hdr32 route). Same cause as change 2: the
+HDR-direct trace evaluates the sky at trace time, before the exposure is
+final; the procedural starfield is authored post-exposure and divided by
+that provisional exposure.
+
+Change: `RenderResourcePolicy` uses the HDR-direct trace only with
+`--background off`; any sky goes through the deferred-sky full-frame route.
+Renders with `--background off` are unchanged (F0).
+
+Characterization (prototype, W13 hero 960x540, procedural stars): default
+route vs hdr32 max diff 0 after the change (before: frame washed out).
+
+Gate added before its formal run:
+
+- F6 procedural-stars-route: `--background stars` without a catalog,
+  default route vs `--linear32-intermediate`: max diff 0.
