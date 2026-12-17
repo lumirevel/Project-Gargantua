@@ -361,6 +361,34 @@ func writePNG(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
             }
         }
     }
+    try writePNGFiltered(path: path, width: width, height: height, bitDepth: 8, raw: raw)
+}
+
+/// 16-bit-per-channel RGB PNG (samples big-endian, filter 0 rows).
+func writePNG16(path: String, width: Int, height: Int, rgb16: [UInt16]) throws {
+    let rowBytes = width * 6
+    guard width > 0, height > 0, rgb16.count == width * 3 * height else {
+        throw NSError(domain: "Blackhole", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "PNG write: \(rgb16.count) samples for \(width) x \(height) RGB16"])
+    }
+    var raw = [UInt8](repeating: 0, count: (rowBytes + 1) * height)
+    raw.withUnsafeMutableBufferPointer { dst in
+        rgb16.withUnsafeBufferPointer { src in
+            for y in 0..<height {
+                var d = y * (rowBytes + 1) + 1
+                var i = y * width * 3
+                for _ in 0..<(width * 3) {
+                    let v = src[i]
+                    dst[d] = UInt8(v >> 8); dst[d + 1] = UInt8(v & 0xff)
+                    d += 2; i += 1
+                }
+            }
+        }
+    }
+    try writePNGFiltered(path: path, width: width, height: height, bitDepth: 16, raw: raw)
+}
+
+private func writePNGFiltered(path: String, width: Int, height: Int, bitDepth: UInt8, raw: [UInt8]) throws {
     var zLen = compressBound(uLong(raw.count))
     var z = [UInt8](repeating: 0, count: Int(zLen))
     let zrc = compress2(&z, &zLen, raw, uLong(raw.count), 6)
@@ -381,7 +409,7 @@ func writePNG(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
         if payload.count > 0 { out.append(payload) }
         out.append(contentsOf: be32(UInt32(truncatingIfNeeded: crc)))
     }
-    let ihdr = be32(UInt32(width)) + be32(UInt32(height)) + [8, 2, 0, 0, 0]
+    let ihdr = be32(UInt32(width)) + be32(UInt32(height)) + [bitDepth, 2, 0, 0, 0]
     ihdr.withUnsafeBufferPointer { chunk("IHDR", $0) }
     z.withUnsafeBufferPointer { chunk("IDAT", UnsafeBufferPointer(rebasing: $0[0..<Int(zLen)])) }
     [UInt8]().withUnsafeBufferPointer { chunk("IEND", $0) }

@@ -196,8 +196,13 @@ enum RenderExecution {
         // Frame k's PNG is encoded and written while frame k+1 composes.
         let writer = AsyncImageWriter(maxPending: 2)
         RenderOutputs.asyncImageWriter = writer
+        let video = config.videoOutPath.isEmpty ? nil : VideoEncoderPipe(
+            path: config.videoOutPath, fps: config.videoFPS, crf: config.videoCRF, writer: writer
+        )
+        RenderOutputs.videoEncoder = video
         defer {
             RenderOutputs.asyncImageWriter = nil
+            RenderOutputs.videoEncoder = nil
             try? writer.drain()
         }
         let sweepStart = Date()
@@ -230,6 +235,7 @@ enum RenderExecution {
             fflush(stdout)
         }
         try writer.drain()
+        try video?.finish()
         let n = total - first
         let sweepSeconds = Date().timeIntervalSince(sweepStart)
         print(String(format: "disk-time-sweep done frames=%d trace+first=%.1fs compose-total=%.1fs per-frame=%.2fs",

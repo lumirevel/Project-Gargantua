@@ -1826,6 +1826,8 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
                             device const float4* pyrBright [[buffer(4)]],
                             device const float4* pyrGlow [[buffer(5)]],
                             device const float4* diffFar [[buffer(6)]],
+                            device ushort4* out16 [[buffer(7)]],
+                            constant uint& write16 [[buffer(8)]],
                             uint2 gid [[thread_position_in_grid]])
 {
     if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
@@ -1880,6 +1882,12 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
     }
     color = comp_apply_camera_sensor(color, globalOutX, globalOutY, C);
 
+    if (write16 != 0u) {
+        // 16-bit display-encoded output (--image-bit-depth 16, --video-out):
+        // the same display value quantized to 65535 levels instead of 255.
+        float3 q = clamp(color * 65535.0 + 0.5, 0.0, 65535.0);
+        out16[gid.y * C.outTileWidth + gid.x] = ushort4(ushort(q.x), ushort(q.y), ushort(q.z), 65535u);
+    }
     uchar4 pix;
     pix.x = uchar(clamp(color.x * 255.0 + 0.5, 0.0, 255.0));
     pix.y = uchar(clamp(color.y * 255.0 + 0.5, 0.0, 255.0));

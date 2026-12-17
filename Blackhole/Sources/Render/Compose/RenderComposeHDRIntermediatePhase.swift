@@ -361,6 +361,7 @@ enum RenderComposeHDRIntermediatePhase {
             enc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
             enc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
             enc.setBuffer(diffFar ?? pyrGlowBuf, offset: 0, index: 6)
+            RenderComposeFullGPUPhase.bindOut16(enc, device: device, buffer: nil)
             enc.dispatchThreads(MTLSize(width: outTileW, height: outTileH, depth: 1), threadsPerThreadgroup: tg)
             enc.endEncoding()
             cmd.commit()

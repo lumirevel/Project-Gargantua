@@ -8,6 +8,14 @@ struct RenderComposeFullGPUPhaseResult {
 }
 
 enum RenderComposeFullGPUPhase {
+    /// Binds composeBHLinear's 16-bit output (buffer 7) and its enable flag
+    /// (buffer 8); nil binds a small placeholder with the flag off.
+    static func bindOut16(_ enc: MTLComputeCommandEncoder, device: MTLDevice, buffer: MTLBuffer?) {
+        enc.setBuffer(buffer ?? device.makeBuffer(length: 16, options: .storageModePrivate)!, offset: 0, index: 7)
+        var flag: UInt32 = buffer != nil ? 1 : 0
+        enc.setBytes(&flag, length: 4, index: 8)
+    }
+
     /// Host mirror of `comp_pyr_layout` / `CompPyrStep` in
     /// Metal/Compose/helpers.metalh (blur pyramid for the lens effects).
     struct ComposePyramidStep {
@@ -686,9 +694,14 @@ enum RenderComposeFullGPUPhase {
             print("warn: --camera-bloom needs the full-frame linear compose route; ignored on this route")
         }
 
+        // 16-bit output (--image-bit-depth 16 or --video-out) comes from the
+        // full-frame composeBHLinear dispatch only.
+        let want16 = config.imageBitDepth == 16 || RenderOutputs.videoEncoder != nil
+        var rgb16: [UInt16]? = nil
         if let fullComposeOutBuf {
             let composeCmd = queue.makeCommandBuffer()!
             let composeEnc = composeCmd.makeComputeCommandEncoder()!
+            var out16Buf: MTLBuffer? = nil
             if let composeLinearFullBuf {
                 composeEnc.setComputePipelineState(composeBHLinearPipeline)
                 composeEnc.setBuffer(composeParamBuf, offset: 0, index: 0)
@@ -698,6 +711,10 @@ enum RenderComposeFullGPUPhase {
                 composeEnc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
                 composeEnc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
                 composeEnc.setBuffer(diffFarBuf, offset: 0, index: 6)
+                if want16 {
+                    out16Buf = device.makeBuffer(length: outWidth * outHeight * 8, options: .storageModeShared)
+                }
+                bindOut16(composeEnc, device: device, buffer: out16Buf)
             } else {
                 composeEnc.setComputePipelineState(composePipeline)
                 composeEnc.setBuffer(composeBaseBuf, offset: 0, index: 0)
@@ -718,6 +735,16 @@ enum RenderComposeFullGPUPhase {
                 rgb[dst + 2] = outPtr[src + 2]
                 src += 4
                 dst += 3
+            }
+            if let out16Buf {
+                let p16 = out16Buf.contents().bindMemory(to: UInt16.self, capacity: outWidth * outHeight * 4)
+                var r = [UInt16](repeating: 0, count: outWidth * outHeight * 3)
+                r.withUnsafeMutableBufferPointer { d in
+                    for i in 0..<(outWidth * outHeight) {
+                        d[3 * i] = p16[4 * i]; d[3 * i + 1] = p16[4 * i + 1]; d[3 * i + 2] = p16[4 * i + 2]
+                    }
+                }
+                rgb16 = r
             }
             emitETAProgress(input.totalOps, input.totalOps, "gpu_compose", "task=compose_full_frame")
         } else {
@@ -764,6 +791,7 @@ enum RenderComposeFullGPUPhase {
                     composeEnc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
                     composeEnc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
                     composeEnc.setBuffer(diffFarBuf, offset: 0, index: 6)
+                    bindOut16(composeEnc, device: device, buffer: nil)
                 } else if let composeLinearTileBuf {
                     let tileCount = tileW * tileH
                     let linearEnc = composeCmd.makeComputeCommandEncoder()!
@@ -866,12 +894,21 @@ enum RenderComposeFullGPUPhase {
             )
         }
 
-        try RenderOutputs.writeImage(
-            path: config.executionImageOutPath,
-            width: outWidth,
-            height: outHeight,
-            rgb: rgb
-        )
+        if want16 {
+            guard let rgb16 else {
+                fail("--image-bit-depth 16 / --video-out need the full-frame linear compose route; this render composed tile by tile", code: 2)
+            }
+            try RenderOutputs.writeImage16(
+                path: config.executionImageOutPath, width: outWidth, height: outHeight, rgb16: rgb16
+            )
+        } else {
+            try RenderOutputs.writeImage(
+                path: config.executionImageOutPath,
+                width: outWidth,
+                height: outHeight,
+                rgb: rgb
+            )
+        }
         print("Saved image at: \(config.executionImageOutPath)")
         try RenderOutputs.writeExposureDiagnostics(
             config: config,

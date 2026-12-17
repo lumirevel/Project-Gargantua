@@ -529,6 +529,25 @@ enum ParamsBuilder {
     // --disk-time-sweep-start K resumes a sweep: frames K..n-1 of the same
     // T0:T1:DT list, at the same times and with the same global file names.
     let diskTimeSweepStart = intArg("--disk-time-sweep-start", default: 0)
+    // --video-out PATH.mp4 [--video-fps F] [--video-crf Q]: the sweep encodes
+    // its frames as one HEVC 10-bit video (ffmpeg libx265, BT.709 tags)
+    // from 16-bit display values instead of writing f%03d images.
+    let videoOutPath = stringArg("--video-out", default: "")
+    let videoFPS = doubleArg("--video-fps", default: 30)
+    let videoCRF = intArg("--video-crf", default: 16)
+    // --image-bit-depth 8|16: bits per channel of PNG output images.
+    let imageBitDepth = intArg("--image-bit-depth", default: 8)
+    guard imageBitDepth == 8 || imageBitDepth == 16 else {
+        fail("--image-bit-depth must be 8 or 16", code: 2)
+    }
+    if !videoOutPath.isEmpty {
+        guard !diskTimeSweepSpec.isEmpty else { fail("--video-out needs --disk-time-sweep", code: 2) }
+        guard videoFPS > 0, videoFPS.isFinite else { fail("--video-fps must be > 0", code: 2) }
+        guard (0...51).contains(videoCRF) else { fail("--video-crf must be in 0...51", code: 2) }
+        guard diskTimeSweepStart == 0 else {
+            fail("--video-out cannot resume a sweep (--disk-time-sweep-start); the video must hold every frame", code: 2)
+        }
+    }
     var diskTimeSweepTimes: [Double] = []
     if !diskTimeSweepSpec.isEmpty {
         let parts = diskTimeSweepSpec.split(separator: ":").map { Double($0.trimmingCharacters(in: .whitespaces)) }
@@ -1787,6 +1806,13 @@ enum ParamsBuilder {
         config.diskTimeSweepTimes = diskTimeSweepTimes
         config.diskTimeSweepDir = diskTimeSweepDir
         config.diskTimeSweepStart = diskTimeSweepStart
+        if !videoOutPath.isEmpty && ksVolumeEnabled {
+            fail("--video-out is not available on the KS volume sweep yet; it writes per-frame images", code: 2)
+        }
+        config.videoOutPath = videoOutPath
+        config.videoFPS = videoFPS
+        config.videoCRF = videoCRF
+        config.imageBitDepth = imageBitDepth
         config.volumePathCacheSweep = !diskTimeSweepTimes.isEmpty && ksVolumeEnabled
         config.volumePathCacheEnabled = ProcessInfo.processInfo.environment["BH_PATH_CACHE"] != "0"
         config.volumePathCacheMiB = max(64, intArg("--path-cache-mib", default: 2048))

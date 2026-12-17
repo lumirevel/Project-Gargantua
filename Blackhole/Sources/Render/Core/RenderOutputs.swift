@@ -1232,6 +1232,26 @@ enum RenderOutputs {
     /// Set by --disk-time-sweep for its frame loop: images are encoded and
     /// written on a background queue while the next frame composes.
     nonisolated(unsafe) static var asyncImageWriter: AsyncImageWriter?
+    /// Set by --disk-time-sweep --video-out: frames go to this encoder.
+    nonisolated(unsafe) static var videoEncoder: VideoEncoderPipe?
+
+    /// Writes a 16-bit RGB frame: to the sweep's video encoder when one is
+    /// open, else as a 16-bit PNG (on the async writer during a sweep).
+    static func writeImage16(path: String, width: Int, height: Int, rgb16: [UInt16]) throws {
+        if let video = videoEncoder {
+            try video.submit(width: width, height: height, rgb16: rgb16)
+            return
+        }
+        guard path.lowercased().hasSuffix(".png") else {
+            throw NSError(domain: "Blackhole", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "--image-bit-depth 16 needs a .png output (\(path))"])
+        }
+        if let writer = asyncImageWriter {
+            try writer.submitWork { try writePNG16(path: path, width: width, height: height, rgb16: rgb16) }
+        } else {
+            try writePNG16(path: path, width: width, height: height, rgb16: rgb16)
+        }
+    }
 
     static func writeImage(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
         if let writer = asyncImageWriter {
@@ -2226,13 +2246,18 @@ final class AsyncImageWriter: @unchecked Sendable {
     }
 
     func submit(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
+        try submitWork { try RenderOutputs.writeImageNow(path: path, width: width, height: height, rgb: rgb) }
+    }
+
+    /// Runs `work` on the writer's serial queue (same bound and error rules).
+    func submitWork(_ work: @escaping () throws -> Void) throws {
         try check()
         slots.wait()
         group.enter()
         queue.async { [self] in
             defer { slots.signal(); group.leave() }
             do {
-                try RenderOutputs.writeImageNow(path: path, width: width, height: height, rgb: rgb)
+                try work()
             } catch {
                 lock.lock(); if firstError == nil { firstError = error }; lock.unlock()
             }
@@ -2242,5 +2267,86 @@ final class AsyncImageWriter: @unchecked Sendable {
     func drain() throws {
         group.wait()
         try check()
+    }
+}
+
+/// ffmpeg subprocess that encodes raw 16-bit RGB frames (rgb48le on stdin)
+/// into HEVC 10-bit 4:2:0 (libx265, BT.709 matrix and tags).  The renderer's
+/// display encoding is gamma 2.2, which SDR players treat as BT.709.  Frames
+/// are written on the sweep's AsyncImageWriter queue, so stdin writes stay in
+/// frame order and overlap the next frame's compose.
+final class VideoEncoderPipe: @unchecked Sendable {
+    let path: String
+    let fps: Double
+    let crf: Int
+    private let writer: AsyncImageWriter
+    private var process: Process?
+    private var stdin: FileHandle?
+    private var size: (Int, Int)?
+    private(set) var frames = 0
+
+    init(path: String, fps: Double, crf: Int, writer: AsyncImageWriter) {
+        self.path = path; self.fps = fps; self.crf = crf; self.writer = writer
+    }
+
+    static func ffmpegPath() throws -> String {
+        if let p = ProcessInfo.processInfo.environment["BH_FFMPEG"], !p.isEmpty { return p }
+        for p in ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/usr/bin/ffmpeg"]
+            where FileManager.default.isExecutableFile(atPath: p) { return p }
+        throw NSError(domain: "Blackhole", code: 3, userInfo: [
+            NSLocalizedDescriptionKey: "--video-out needs ffmpeg (set BH_FFMPEG or install it at /opt/homebrew/bin/ffmpeg)"])
+    }
+
+    private func start(width: Int, height: Int) throws {
+        signal(SIGPIPE, SIG_IGN)  // a dead encoder must surface as a write error, not kill the render
+        try Resources.ensureParentDirectory(path)
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: try Self.ffmpegPath())
+        p.arguments = [
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "rawvideo", "-pix_fmt", "rgb48le", "-s", "\(width)x\(height)",
+            "-framerate", String(format: "%.6g", fps), "-i", "-",
+            "-vf", "scale=out_color_matrix=bt709:out_range=tv",
+            "-c:v", "libx265", "-preset", "slow", "-crf", "\(crf)",
+            "-pix_fmt", "yuv420p10le", "-tag:v", "hvc1",
+            "-x265-params", "log-level=error:colorprim=bt709:transfer=bt709:colormatrix=bt709:range=limited",
+            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv",
+            "-movflags", "+faststart", path,
+        ]
+        let pipe = Pipe()
+        p.standardInput = pipe
+        try p.run()
+        process = p
+        stdin = pipe.fileHandleForWriting
+        size = (width, height)
+        print("video-out: ffmpeg HEVC 10-bit \(width)x\(height) @ \(fps) fps crf \(crf) -> \(path)")
+    }
+
+    func submit(width: Int, height: Int, rgb16: [UInt16]) throws {
+        if size == nil { try start(width: width, height: height) }
+        guard size! == (width, height) else {
+            throw NSError(domain: "Blackhole", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "--video-out frame \(width)x\(height) differs from the first frame"])
+        }
+        frames += 1
+        let handle = stdin!
+        try writer.submitWork {
+            // rgb48le: the host is little-endian, so the samples go out as stored.
+            let data = rgb16.withUnsafeBufferPointer { Data(buffer: $0) }
+            try handle.write(contentsOf: data)
+        }
+    }
+
+    /// Waits for queued frames, closes stdin and checks ffmpeg's exit status.
+    func finish() throws {
+        try writer.drain()
+        guard let process, let stdin else { return }
+        try stdin.close()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw NSError(domain: "Blackhole", code: 3, userInfo: [
+                NSLocalizedDescriptionKey: "--video-out: ffmpeg exited with status \(process.terminationStatus)"])
+        }
+        print("video-out: \(frames) frames -> \(path)")
     }
 }

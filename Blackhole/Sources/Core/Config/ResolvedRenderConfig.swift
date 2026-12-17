@@ -135,6 +135,13 @@ struct ResolvedRenderConfig {
     var diskTimeSweepTimes: [Double] = []
     var diskTimeSweepDir: String = ""
     var diskTimeSweepStart: Int = 0
+    // --video-out: the thin-route sweep pipes its frames (16-bit display
+    // values) to ffmpeg as one HEVC 10-bit video instead of per-frame images.
+    var videoOutPath: String = ""
+    var videoFPS: Double = 30
+    var videoCRF: Int = 16
+    // --image-bit-depth 16: PNG images carry 16 bits per channel.
+    var imageBitDepth: Int = 8
     // KS volume route (docs/realism/27): the sweep traces every frame through
     // renderBHClassicPathCache; batches of diskTimeSweepBatch frames share a
     // path-cache record (BH_PATH_CACHE=0: every frame fresh).
