@@ -1050,6 +1050,9 @@ private struct ComposerInterpreterPanel: View {
                 .labelsHidden()
                 .fixedSize()
             }
+            if model.composer.sky == .skyAbsolute {
+                Note("The catalog sky is composed only in the final still render (32-bit intermediate). The live preview shows the sky off, and videos cannot use it.")
+            }
         }
     }
 }

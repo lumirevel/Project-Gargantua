@@ -275,11 +275,25 @@ final class LauncherModel: ObservableObject {
 
     /// Physics + observer + interpreter + matter flags (no output flags).
     func composerSceneFlags() -> (flags: [String]?, error: String?) {
+        composerSceneFlags(for: composer)
+    }
+
+    private func composerSceneFlags(for state: ComposerState) -> (flags: [String]?, error: String?) {
         let matter = composerMatterFlags()
         guard let matterFlags = matter.flags else { return (nil, matter.error) }
-        return (Composer.sceneFlags(composer, matter: composerMatter, camera: composerCamera,
+        return (Composer.sceneFlags(state, matter: composerMatter, camera: composerCamera,
                                     skyCatalog: sceneSkyCatalogPath)
-                + matterFlags + composer.sceneExtraFlags, nil)
+                + matterFlags + state.sceneExtraFlags, nil)
+    }
+
+    /// The composition the warm preview can show: one still frame, and no
+    /// absolute catalog sky (the serve route composes full-frame on the GPU,
+    /// which the catalog sky does not support).
+    private var composerPreviewState: ComposerState {
+        var s = composer
+        s.format = .png8
+        if s.sky == .skyAbsolute { s.sky = .off }
+        return s
     }
 
     var composerAdmissionError: String? {
@@ -409,11 +423,15 @@ final class LauncherModel: ObservableObject {
 
     /// The warm-serve argv: the composition without its output flags.
     private func scenePreviewCommand() -> PreviewCommandResult {
-        if let error = composerAdmissionError, !error.hasPrefix("output path") {
+        let state = composerPreviewState
+        if let error = Composer.admissionError(state, matter: composerMatter, libraryPath: sceneMRILibraryPath,
+                                               skyCatalog: sceneSkyCatalogPath, outputPath: "preview.png",
+                                               matterError: composerMatterFlags().error) {
             return PreviewCommandResult(command: nil, diagnostic: error)
         }
-        guard let flags = composerSceneFlags().flags else {
-            return PreviewCommandResult(command: nil, diagnostic: composerSceneFlags().error ?? "matter flags unavailable")
+        let built = composerSceneFlags(for: state)
+        guard let flags = built.flags else {
+            return PreviewCommandResult(command: nil, diagnostic: built.error ?? "matter flags unavailable")
         }
         let launch = previewSize(width: previewQuality.fastWidth)
         let command = [sceneRendererPath,
@@ -1427,7 +1445,7 @@ final class LauncherModel: ObservableObject {
     var previewSetupToken: String {
         if sceneModeEnabled {
             // Camera flags are excluded: the serve protocol sends the pose per frame.
-            let flags = composerSceneFlags().flags ?? ["unavailable"]
+            let flags = composerSceneFlags(for: composerPreviewState).flags ?? ["unavailable"]
             let cameraFlags: Set<String> = ["--camX", "--camY", "--camZ", "--fov", "--roll"]
             return (["composer"] + Composer.groups(flags).filter { !cameraFlags.contains($0.flag) }
                 .flatMap { [$0.flag] + $0.values }).joined(separator: "|")
@@ -2794,8 +2812,11 @@ enum Composer {
         if ss > 1 { a += ["--downsample", String(ss)] }
         a += ["--tile-size", "64"]
         // Large stills compose from a 32-bit linear intermediate (as the 4K
-        // hero scene does); the video sweep cannot use it.
-        if !s.format.isVideo && w * ss >= 7680 { a += ["--linear32-intermediate"] }
+        // hero scene does); the absolute catalog sky is composed only on that
+        // route. The video sweep cannot use it.
+        if !s.format.isVideo && (w * ss >= 7680 || s.sky == .skyAbsolute) {
+            a += ["--linear32-intermediate"]
+        }
         return a
     }
 
@@ -2840,6 +2861,9 @@ enum Composer {
         }
         if !outputPath.lowercased().hasSuffix(".png") {
             return "output path must end in .png (videos are written next to it as .mp4)"
+        }
+        if s.sky == .skyAbsolute && s.format.isVideo {
+            return "the absolute catalog sky is composed only for stills (hdr32 intermediate); the video sweep cannot use it — pick Off or Stars for video"
         }
         if s.sky == .skyAbsolute && !FileManager.default.isReadableFile(atPath: skyCatalog) {
             return "sky catalog not found: \(skyCatalog)"
