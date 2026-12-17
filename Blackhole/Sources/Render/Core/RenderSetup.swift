@@ -51,6 +51,7 @@ struct RenderRuntime {
     let composePyrBuild0Pipeline: MTLComputePipelineState
     let composePyrDownPipeline: MTLComputePipelineState
     let composePyrUpAddPipeline: MTLComputePipelineState
+    let composeDiffractionFarPipeline: MTLComputePipelineState
     let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
     let compiledTraceKind: TraceKernelKind?
     let grmhdUnitsReadbackPipeline: MTLComputePipelineState?
@@ -904,6 +905,7 @@ enum RenderSetup {
             composePyrBuild0Pipeline: pipelines.composePyrBuild0Pipeline,
             composePyrDownPipeline: pipelines.composePyrDownPipeline,
             composePyrUpAddPipeline: pipelines.composePyrUpAddPipeline,
+            composeDiffractionFarPipeline: pipelines.composeDiffractionFarPipeline,
             mriAtlasSourceRefreshPipeline: pipelines.mriAtlasSourceRefreshPipeline,
             compiledTraceKind: pipelines.compiledTraceKind,
             grmhdUnitsReadbackPipeline: grmhdUnitsReadbackPipeline,

@@ -320,10 +320,15 @@ enum RenderComposeHDRIntermediatePhase {
             fail("failed to allocate linear32 compose lens pyramid (\(3 * pyramidBytes) bytes)")
         }
         updateBuffer(composeParamBuf, with: &composeParamsTemplate)
+        let diffFar = RenderComposeFullGPUPhase.makeDiffractionFarBuffer(
+            device: device, width: width, height: height,
+            active: config.cameraDiffractionParams.x > 1e-6
+        )
         RenderComposeFullGPUPhase.encodeComposePyramid(
             runtime: runtime, command: pyramidCmd, layout: pyramidLayout,
             composeParams: composeParamBuf, linear: linearFullBuf,
-            pyrLin: pyrLinBuf, pyrBright: pyrBrightBuf, pyrGlow: pyrGlowBuf
+            pyrLin: pyrLinBuf, pyrBright: pyrBrightBuf, pyrGlow: pyrGlowBuf,
+            diffractionFar: diffFar
         )
         pyramidCmd.commit()
         pyramidCmd.waitUntilCompleted()
@@ -355,6 +360,7 @@ enum RenderComposeHDRIntermediatePhase {
             enc.setBuffer(pyrLinBuf, offset: 0, index: 3)
             enc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
             enc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
+            enc.setBuffer(diffFar ?? pyrGlowBuf, offset: 0, index: 6)
             enc.dispatchThreads(MTLSize(width: outTileW, height: outTileH, depth: 1), threadsPerThreadgroup: tg)
             enc.endEncoding()
             cmd.commit()

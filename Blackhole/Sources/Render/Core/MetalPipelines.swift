@@ -19,6 +19,7 @@ struct RenderPipelines {
     let composePyrBuild0Pipeline: MTLComputePipelineState
     let composePyrDownPipeline: MTLComputePipelineState
     let composePyrUpAddPipeline: MTLComputePipelineState
+    let composeDiffractionFarPipeline: MTLComputePipelineState
     let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
     /// nil: both trace kernels were compiled. Otherwise only this one was,
     /// and the other trace field aliases it and must not be dispatched.
@@ -184,7 +185,7 @@ enum MetalPipelines {
             linearFullFinalComposeName,
             "composeCloudHistLinear", "composeLumHistLinear", "composeLumHistLinearTileCloud",
             "composeSolveCloudStats", "composeSolveExposure",
-            "composePyrBuild0", "composePyrDown", "composePyrUpAdd"
+            "composePyrBuild0", "composePyrDown", "composePyrUpAdd", "composeDiffractionFar"
         ]
         if let only = onlyTrace {
             names.insert(traceName(only))
@@ -318,6 +319,7 @@ enum MetalPipelines {
             composePyrBuild0Pipeline: pipeline("composePyrBuild0"),
             composePyrDownPipeline: pipeline("composePyrDown"),
             composePyrUpAddPipeline: pipeline("composePyrUpAdd"),
+            composeDiffractionFarPipeline: pipeline("composeDiffractionFar"),
             mriAtlasSourceRefreshPipeline: compileMRIAtlasSourceRefresh
                 ? pipeline("refreshMRIAtlasSurfaceSource") : nil,
             compiledTraceKind: onlyTrace

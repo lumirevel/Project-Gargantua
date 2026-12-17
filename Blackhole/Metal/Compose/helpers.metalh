@@ -3678,55 +3678,146 @@ static inline float3 comp_pyr_linear_source(float3 sceneLin, constant ComposePar
     return clamp(sceneLin, float3(0.0), float3(cap));
 }
 
+// Tap geometry shared by the per-pixel near taps and the grid passes.
+// The tap weights do not depend on the pixel, so the spike PSF is a fixed
+// linear filter of pyrLin; it splits exactly into bands of taps. Band j
+// (grid spacing G_j = 2, 4, 8 input pixels) holds the taps whose pyramid blur
+// is at least 2 G_j (and below 2 G_{j+1}); composeDiffractionFar gathers it
+// once per grid node and composeBHLinear reads it back bilinearly. A tap
+// blurred over two grid cells interpolates far below 1/255. Taps with blur
+// under 4 pixels stay per pixel.
+#define COMP_DIFF_K 24u
+#define COMP_DIFF_GRIDS 3u
+struct CompDiffTaps {
+    float strength;
+    uint spikeCount;
+    float rot;
+    float d0;
+    float dMin;
+    float logSpan;
+    float gapFrac;
+    float beadFreq;
+    uint kStart[COMP_DIFF_GRIDS + 1u]; // band j = [kStart[j], kStart[j+1]); near = [0, kStart[0])
+};
+
+static inline uint comp_diff_grid_spacing(uint j) { return 2u << j; }
+
+static inline CompDiffTaps comp_diff_taps(constant ComposeParams& C) {
+    CompDiffTaps T;
+    T.strength = clamp(C.cameraDiffractionParams.x, 0.0, 0.25);
+    T.spikeCount = uint(clamp(C.cameraDiffractionParams.y, 2.0, 32.0));
+    T.rot = C.cameraDiffractionParams.z;
+    // d0 (and the 1.75 floor) are sensor pixels; the taps run in raw pixels,
+    // so both scale with the ssaa factor (doc 18).  Unscaled, the core was
+    // 1 / ds of a sensor pixel wide and the halo changed with --ssaa.
+    float dsF = float(max(C.downsample, 1u));
+    T.d0 = clamp(C.cameraDiffractionParams.w, 0.75, 24.0) * dsF;
+    float frameW = float(max(C.fullInputWidth, 2u) - 1u);
+    float frameH = float(max(C.fullInputHeight, 2u) - 1u);
+    T.dMin = max(1.75 * dsF, 0.6 * T.d0);
+    float dMax = max(0.46 * min(frameW, frameH), T.dMin * 4.0);
+    T.beadFreq = 0.55 / T.d0;
+    T.logSpan = log(dMax / T.dMin);
+    T.gapFrac = T.logSpan / float(COMP_DIFF_K);
+    T.kStart[COMP_DIFF_GRIDS] = COMP_DIFF_K;
+    for (uint j = 0u; j < COMP_DIFF_GRIDS; ++j) {
+        T.kStart[j] = COMP_DIFF_K;
+        for (uint k = 0u; k < COMP_DIFF_K; ++k) {
+            float t = (float(k) + 0.5) / float(COMP_DIFF_K);
+            if (T.dMin * exp(T.logSpan * t) * T.gapFrac >= 2.0 * float(comp_diff_grid_spacing(j))) { T.kStart[j] = k; break; }
+        }
+    }
+    return T;
+}
+
+static inline float comp_diff_tap_d(thread const CompDiffTaps& T, uint k) {
+    float t = (float(k) + 0.5) / float(COMP_DIFF_K);
+    return T.dMin * exp(T.logSpan * t);
+}
+
+static inline float3 comp_diff_tap_weight(thread const CompDiffTaps& T, float d) {
+    const float3 lamRatio = float3(1.0 / 1.114, 1.0, 1.0 / 0.847); // 612/549/465 nm vs green
+    float w = d / (d * d + T.d0 * T.d0);
+    float3 bead = max(1.0 + 0.55 * cos(d * T.beadFreq * lamRatio), float3(0.0));
+    return w * bead;
+}
+
+static inline float3 comp_diff_gather(device const float4* pyrLin,
+                                      thread const CompPyrLayout& p,
+                                      thread const CompDiffTaps& T,
+                                      float2 pos, uint k0, uint k1)
+{
+    // Tap distance, weight and pyramid levels depend only on k: evaluate them
+    // once per tap, then gather the spikes (same reads as
+    // comp_pyr_sample_scale at each spike position).
+    float2 dirs[32];
+    for (uint sIdx = 0u; sIdx < T.spikeCount; ++sIdx) {
+        float ang = T.rot + 6.283185307179586 * (float(sIdx) / float(T.spikeCount));
+        dirs[sIdx] = float2(cos(ang), sin(ang));
+    }
+    float3 acc = float3(0.0);
+    for (uint k = k0; k < k1; ++k) {
+        float d = comp_diff_tap_d(T, k);
+        float lf = clamp(log2(max(d * T.gapFrac, 2.0)) - 1.0, 0.0, float(p.levels - 1u));
+        uint l0 = uint(floor(lf));
+        uint l1 = min(l0 + 1u, p.levels - 1u);
+        float t = lf - float(l0);
+        bool one = (l1 == l0 || t < 1e-4);
+        float3 sk = float3(0.0);
+        for (uint sIdx = 0u; sIdx < T.spikeCount; ++sIdx) {
+            float2 q = pos + dirs[sIdx] * d;
+            float3 a = comp_pyr_sample_level(pyrLin, p, l0, q);
+            sk += one ? a : mix(a, comp_pyr_sample_level(pyrLin, p, l1, q), t);
+        }
+        acc += sk * comp_diff_tap_weight(T, d);
+    }
+    return acc;
+}
+
+// Packed grids: level j has (W-1)/G_j + 2 by (H-1)/G_j + 2 nodes, stored
+// after levels 0..j-1 (RenderComposeFullGPUPhase.diffractionGridNodes).
+static inline uint comp_diff_grid_w(constant ComposeParams& C, uint j) { return (max(C.fullInputWidth, 1u) - 1u) / comp_diff_grid_spacing(j) + 2u; }
+static inline uint comp_diff_grid_h(constant ComposeParams& C, uint j) { return (max(C.fullInputHeight, 1u) - 1u) / comp_diff_grid_spacing(j) + 2u; }
+static inline uint comp_diff_grid_off(constant ComposeParams& C, uint j) {
+    uint off = 0u;
+    for (uint i = 0u; i < j; ++i) off += comp_diff_grid_w(C, i) * comp_diff_grid_h(C, i);
+    return off;
+}
+
+static inline float3 comp_diff_grid_sample(device const float4* grids, constant ComposeParams& C, uint j, float2 pos) {
+    uint gw = comp_diff_grid_w(C, j), gh = comp_diff_grid_h(C, j);
+    device const float4* g = grids + comp_diff_grid_off(C, j);
+    float2 q = clamp(pos / float(comp_diff_grid_spacing(j)), float2(0.0), float2(float(gw - 1u), float(gh - 1u)));
+    uint x0 = min(uint(floor(q.x)), gw - 1u), y0 = min(uint(floor(q.y)), gh - 1u);
+    uint x1 = min(x0 + 1u, gw - 1u), y1 = min(y0 + 1u, gh - 1u);
+    float tx = q.x - float(x0), ty = q.y - float(y0);
+    return mix(mix(g[y0 * gw + x0].xyz, g[y0 * gw + x1].xyz, tx),
+               mix(g[y1 * gw + x0].xyz, g[y1 * gw + x1].xyz, tx), ty);
+}
+
 // Fraunhofer diffraction spikes (see comp_add_aperture_diffraction for the
 // physics and the conserved core/spike split). Same envelope, bead pattern
 // and energy split; the only change is that each of the K log-spaced taps
 // reads a pyramid level whose blur matches the gap to the next tap, so the
 // taps overlap into a continuous streak instead of K copies of the source.
+// Taps k >= kStart[0] come from the grids (composeDiffractionFar).
 static inline float3 comp_add_aperture_diffraction_pyr(float3 base,
                                                        device const float4* pyrLin,
+                                                       device const float4* diffFar,
                                                        thread const CompPyrLayout& p,
                                                        float2 srcPos,
                                                        constant ComposeParams& C)
 {
-    float strength = clamp(C.cameraDiffractionParams.x, 0.0, 0.25);
-    if (!(strength > 1e-6)) return base;
-    uint spikeCount = uint(clamp(C.cameraDiffractionParams.y, 2.0, 32.0));
-    float rot = C.cameraDiffractionParams.z;
-    // d0 (and the 1.75 floor) are sensor pixels; the taps run in raw pixels,
-    // so both scale with the ssaa factor (doc 18).  Unscaled, the core was
-    // 1 / ds of a sensor pixel wide and the halo changed with --ssaa.
-    float dsF = float(max(C.downsample, 1u));
-    float d0 = clamp(C.cameraDiffractionParams.w, 0.75, 24.0) * dsF;
-
-    float frameW = float(max(C.fullInputWidth, 2u) - 1u);
-    float frameH = float(max(C.fullInputHeight, 2u) - 1u);
-    float dMin = max(1.75 * dsF, 0.6 * d0);
-    float dMax = max(0.46 * min(frameW, frameH), dMin * 4.0);
-    float beadFreq = 0.55 / d0;
-    const float3 lamRatio = float3(1.0 / 1.114, 1.0, 1.0 / 0.847); // 612/549/465 nm vs green
-
-    constexpr uint K = 24u;
-    float logSpan = log(dMax / dMin);
-    float gapFrac = logSpan / float(K);
-    float3 acc = float3(0.0);
-    float3 wSum = float3(0.0);
-    for (uint sIdx = 0u; sIdx < spikeCount; ++sIdx) {
-        float ang = rot + 6.283185307179586 * (float(sIdx) / float(spikeCount));
-        float2 dir = float2(cos(ang), sin(ang));
-        for (uint k = 0u; k < K; ++k) {
-            float t = (float(k) + 0.5) / float(K);
-            float d = dMin * exp(logSpan * t);
-            float w = d / (d * d + d0 * d0);
-            float3 s = comp_pyr_sample_scale(pyrLin, p, d * gapFrac, srcPos + dir * d);
-            float3 bead = max(1.0 + 0.55 * cos(d * beadFreq * lamRatio), float3(0.0));
-            float3 channelWeight = w * bead;
-            acc += s * channelWeight;
-            wSum += channelWeight;
-        }
+    CompDiffTaps T = comp_diff_taps(C);
+    if (!(T.strength > 1e-6)) return base;
+    float3 acc = comp_diff_gather(pyrLin, p, T, srcPos, 0u, T.kStart[0]);
+    for (uint j = 0u; j < COMP_DIFF_GRIDS; ++j) {
+        if (T.kStart[j] < T.kStart[j + 1u]) acc += comp_diff_grid_sample(diffFar, C, j, srcPos);
     }
-    float3 spikePSF = acc / max(wSum, float3(1e-6));
-    return max((1.0 - strength) * base + strength * spikePSF, float3(0.0));
+    float3 wOne = float3(0.0);
+    for (uint k = 0u; k < COMP_DIFF_K; ++k) wOne += comp_diff_tap_weight(T, comp_diff_tap_d(T, k));
+    float3 spikePSF = acc / max(float(T.spikeCount) * wOne, float3(1e-6));
+    return max((1.0 - T.strength) * base + T.strength * spikePSF, float3(0.0));
 }
 
 // Cinematic lens flare, one clean component each:
@@ -3852,6 +3943,7 @@ static inline float3 comp_sample_linear_psf_full(device const float4* inLinear,
                                                  device const float4* pyrLin,
                                                  device const float4* pyrBright,
                                                  device const float4* pyrGlow,
+                                                 device const float4* diffFar,
                                                  thread const CompPyrLayout& pyr,
                                                  uint srcX,
                                                  uint srcY,
@@ -3908,7 +4000,7 @@ static inline float3 comp_sample_linear_psf_full(device const float4* inLinear,
                     + 0.32 * comp_pyr_sample_scale(wingSrc, pyr, rB, pos);
         out = (profile == 4u) ? (out + wing * halo) : mix(out, halo, wing);
     }
-    out = comp_add_aperture_diffraction_pyr(out, pyrLin, pyr, float2(float(srcX), float(srcY)), C);
+    out = comp_add_aperture_diffraction_pyr(out, pyrLin, diffFar, pyr, float2(float(srcX), float(srcY)), C);
     out = comp_add_camera_bloom_pyr(out, pyrLin, pyr, float2(float(srcX), float(srcY)), C);
     return comp_add_cinematic_flare_pyr(out, pyrGlow, pyr, float2(float(srcX), float(srcY)), C);
 }

@@ -1825,6 +1825,7 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
                             device const float4* pyrLin [[buffer(3)]],
                             device const float4* pyrBright [[buffer(4)]],
                             device const float4* pyrGlow [[buffer(5)]],
+                            device const float4* diffFar [[buffer(6)]],
                             uint2 gid [[thread_position_in_grid]])
 {
     if (gid.x >= C.outTileWidth || gid.y >= C.outTileHeight) return;
@@ -1844,7 +1845,7 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
             if (srcX < C.srcOffsetX || srcX >= C.srcOffsetX + C.tileWidth) continue;
             if (srcY < C.srcOffsetY || srcY >= C.srcOffsetY + C.tileHeight) continue;
 
-            float3 rgb = comp_sample_linear_psf_full(inLinear, pyrLin, pyrBright, pyrGlow, pyr, srcX, srcY, C);
+            float3 rgb = comp_sample_linear_psf_full(inLinear, pyrLin, pyrBright, pyrGlow, diffFar, pyr, srcX, srcY, C);
             if (comp_eye_local_adaptation_enabled(C)) {
                 rgb = comp_eye_scene_adapt_rgb(rgb,
                                                comp_eye_scene_surround<true>(inLinear, srcX, srcY, C),
@@ -1916,6 +1917,26 @@ kernel void composePyrBuild0(constant ComposeParams& C [[buffer(0)]],
     uint idx = gid.y * p.w[0] + gid.x;
     pyrLin[idx] = float4(lin * inv, 1.0);
     pyrBright[idx] = float4(br * inv, 1.0);
+}
+
+// Diffraction tap band j (blur >= 2 G_j) once per node of grid j;
+// composeBHLinear adds the near taps per pixel and reads the grids bilinearly.
+kernel void composeDiffractionFar(constant ComposeParams& C [[buffer(0)]],
+                                  device const float4* pyrLin [[buffer(1)]],
+                                  device float4* grids [[buffer(2)]],
+                                  constant uint& level [[buffer(3)]],
+                                  uint2 gid [[thread_position_in_grid]])
+{
+    uint gw = comp_diff_grid_w(C, level), gh = comp_diff_grid_h(C, level);
+    if (gid.x >= gw || gid.y >= gh) return;
+    CompPyrLayout p = comp_pyr_layout(C.fullInputWidth, C.fullInputHeight);
+    CompDiffTaps T = comp_diff_taps(C);
+    float3 acc = float3(0.0);
+    if (T.strength > 1e-6 && T.kStart[level] < T.kStart[level + 1u]) {
+        acc = comp_diff_gather(pyrLin, p, T, float2(gid) * float(comp_diff_grid_spacing(level)),
+                               T.kStart[level], T.kStart[level + 1u]);
+    }
+    grids[comp_diff_grid_off(C, level) + gid.y * gw + gid.x] = float4(acc, 0.0);
 }
 
 // Level k-1 -> k inside one packed buffer: 4x4 tent (four bilinear taps).

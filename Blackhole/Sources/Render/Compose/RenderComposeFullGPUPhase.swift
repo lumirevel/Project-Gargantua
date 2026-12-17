@@ -31,6 +31,8 @@ enum RenderComposeFullGPUPhase {
         let h: [Int]
         let off: [Int]
         let totalTexels: Int
+        var inputWidth: Int = 0
+        var inputHeight: Int = 0
     }
 
     static func composePyramidLayout(width: Int, height: Int) -> ComposePyramidLayout {
@@ -47,7 +49,8 @@ enum RenderComposeFullGPUPhase {
             w.append(lw); h.append(lh); off.append(total)
             total += lw * lh
         }
-        return ComposePyramidLayout(levels: levels, w: w, h: h, off: off, totalTexels: total)
+        return ComposePyramidLayout(levels: levels, w: w, h: h, off: off, totalTexels: total,
+                                    inputWidth: width, inputHeight: height)
     }
 
     /// Builds the linear, bright-pass and accumulated-glow pyramids of the
@@ -61,7 +64,8 @@ enum RenderComposeFullGPUPhase {
         linear: MTLBuffer,
         pyrLin: MTLBuffer,
         pyrBright: MTLBuffer,
-        pyrGlow: MTLBuffer
+        pyrGlow: MTLBuffer,
+        diffractionFar: MTLBuffer? = nil
     ) {
         guard let enc = command.makeComputeCommandEncoder() else {
             fail("failed to create compose pyramid encoder")
@@ -111,7 +115,38 @@ enum RenderComposeFullGPUPhase {
             enc.dispatchThreads(MTLSize(width: layout.w[k], height: layout.h[k], depth: 1), threadsPerThreadgroup: tgUp)
             sAbove = sK
         }
+        if let diffractionFar {
+            // Aperture-diffraction tap bands on grids of 2, 4, 8 input pixels
+            // (serial encoder: pyrLin above is complete).
+            let pipe = runtime.composeDiffractionFarPipeline
+            enc.setComputePipelineState(pipe)
+            enc.setBuffer(composeParams, offset: 0, index: 0)
+            enc.setBuffer(pyrLin, offset: 0, index: 1)
+            enc.setBuffer(diffractionFar, offset: 0, index: 2)
+            let tg = RenderThreadgroups.twoDimensional(pipe)
+            for (j, g) in diffractionGrids(width: layout.inputWidth, height: layout.inputHeight).enumerated() {
+                var level = UInt32(j)
+                enc.setBytes(&level, length: MemoryLayout<UInt32>.stride, index: 3)
+                enc.dispatchThreads(MTLSize(width: g.w, height: g.h, depth: 1), threadsPerThreadgroup: tg)
+            }
+        }
         enc.endEncoding()
+    }
+
+    /// Node counts of the diffraction grids (spacing 2, 4, 8 input pixels);
+    /// must match comp_diff_grid_w/h and COMP_DIFF_GRIDS (Compose/helpers.metalh).
+    static func diffractionGrids(width: Int, height: Int) -> [(w: Int, h: Int)] {
+        [2, 4, 8].map { g in ((max(width, 1) - 1) / g + 2, (max(height, 1) - 1) / g + 2) }
+    }
+
+    static func makeDiffractionFarBuffer(device: MTLDevice, width: Int, height: Int, active: Bool) -> MTLBuffer? {
+        guard active else { return nil }
+        let nodes = diffractionGrids(width: width, height: height).reduce(0) { $0 + $1.w * $1.h }
+        guard let b = device.makeBuffer(length: nodes * MemoryLayout<SIMD4<Float>>.stride,
+                                        options: .storageModePrivate) else {
+            fail("failed to allocate the far-diffraction grid")
+        }
+        return b
     }
 
     static func execute(
@@ -624,6 +659,7 @@ enum RenderComposeFullGPUPhase {
         var pyrLinBuf: MTLBuffer = pyramidDummy
         var pyrBrightBuf: MTLBuffer = pyramidDummy
         var pyrGlowBuf: MTLBuffer = pyramidDummy
+        var diffFarBuf: MTLBuffer = pyramidDummy
         if let composeLinearFullBuf {
             let layout = composePyramidLayout(width: width, height: height)
             let bytes = max(layout.totalTexels, 1) * MemoryLayout<SIMD4<Float>>.stride
@@ -634,10 +670,13 @@ enum RenderComposeFullGPUPhase {
                 fail("failed to allocate compose lens pyramid (\(3 * bytes) bytes)")
             }
             pyrLinBuf = l; pyrBrightBuf = b; pyrGlowBuf = g
+            let far = makeDiffractionFarBuffer(device: device, width: width, height: height,
+                                               active: config.cameraDiffractionParams.x > 1e-6)
+            if let far { diffFarBuf = far }
             encodeComposePyramid(
                 runtime: runtime, command: pyrCmd, layout: layout,
                 composeParams: composeParamBuf, linear: composeLinearFullBuf,
-                pyrLin: l, pyrBright: b, pyrGlow: g
+                pyrLin: l, pyrBright: b, pyrGlow: g, diffractionFar: far
             )
             pyrCmd.commit()
         } else if config.cameraFlareStrengthArg > 1e-6 || config.cameraDiffractionParams.x > 1e-6 {
@@ -658,6 +697,7 @@ enum RenderComposeFullGPUPhase {
                 composeEnc.setBuffer(pyrLinBuf, offset: 0, index: 3)
                 composeEnc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
                 composeEnc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
+                composeEnc.setBuffer(diffFarBuf, offset: 0, index: 6)
             } else {
                 composeEnc.setComputePipelineState(composePipeline)
                 composeEnc.setBuffer(composeBaseBuf, offset: 0, index: 0)
@@ -723,6 +763,7 @@ enum RenderComposeFullGPUPhase {
                     composeEnc.setBuffer(pyrLinBuf, offset: 0, index: 3)
                     composeEnc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
                     composeEnc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
+                    composeEnc.setBuffer(diffFarBuf, offset: 0, index: 6)
                 } else if let composeLinearTileBuf {
                     let tileCount = tileW * tileH
                     let linearEnc = composeCmd.makeComputeCommandEncoder()!
