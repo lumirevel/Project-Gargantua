@@ -822,22 +822,23 @@ private struct ComposerScenePanel: View {
               info: "The composer has the structure of a scene file (scenes/*.json): matter, physics, observer, interpreter and output. Start from a scene to load all of its values, change what you need, and save the result as a new scene that run_scene.sh or the renderer's --scene can run.") {
             FormRow("Start from") {
                 Menu {
+                    Button("None — start from defaults") { model.startBlankComposition() }
+                    Divider()
                     ForEach(model.sceneFiles, id: \.self) { file in
                         Button(sceneTitle(file)) { model.loadComposerScene(file) }
                     }
                 } label: {
-                    Text(model.composer.baseScene.map(sceneTitle) ?? "Custom")
+                    Text(model.composer.baseScene.map(sceneTitle) ?? "None")
                 }
                 .fixedSize()
             }
             HStack(spacing: 8) {
                 Button {
-                    if let base = model.composer.baseScene { model.loadComposerScene(base) }
+                    if let base = model.composer.baseScene { model.loadComposerScene(base) } else { model.startBlankComposition() }
                 } label: {
                     Label("Revert", systemImage: "arrow.uturn.backward")
                 }
-                .disabled(model.composer.baseScene == nil)
-                .help("Reload every value from the scene file")
+                .help("Reload every value from the scene file (or the defaults)")
                 Button {
                     save()
                 } label: {

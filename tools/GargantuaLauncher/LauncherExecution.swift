@@ -324,6 +324,19 @@ final class LauncherModel: ObservableObject {
         return plan
     }
 
+    /// A composition without a scene file: an analytic disk, the renderer's
+    /// default viewpoint and plain defaults everywhere else.
+    func startBlankComposition() {
+        var s = ComposerState()
+        s.baseScene = nil
+        s.matterID = "canonical-visible-disk-v1"
+        s.diskTime = 0
+        composer = s
+        composerExactCamera = nil
+        camera.reset()
+        objectWillChange.send()
+    }
+
     /// Fills the composer fields from a scene file's expanded flags.
     func loadComposerScene(_ repoPath: String) {
         let path = absolute(repoPath)
