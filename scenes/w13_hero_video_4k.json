@@ -1,11 +1,13 @@
 {
   "scene": "w13-hero-video-4k",
   "contract": "docs/realism/mri_wide_disk_scene_w13_v1.md",
-  "notes": "20 s at 30 fps, static camera: trace once, re-compose per disk time. Pass --disk-time-sweep-dir DIR on the command line. Frames use the sweep times; disk-time only sets the extra image written to --image-out. Aperture diffraction is off for the video (user choice 2026-12-17): at strength 0.02 it changed pixels by 0.1/255 on average (max 8/255) and was most of the compose time.",
+  "notes": "20 s at 30 fps, static camera: trace once, re-compose per disk time. Pass --disk-time-sweep-dir DIR on the command line. Frames use the sweep times; disk-time only sets the extra image written to --image-out. Aperture diffraction is off for the video (user choice 2026-12-17): at strength 0.02 it changed pixels by 0.1/255 on average (max 8/255) and was most of the compose time. Exposure is fixed at the auto value of the real-speed loop (EV -27.469, its most common per-frame value; the per-frame solve drifted 0.10 stop and blinked 0.011 stop on single frames), so the video does not flicker.",
   "extends": "presets/w13-2.5deg-hero.json",
   "interpreter": {
     "camera-bloom-radius": 64,
-    "camera-diffraction": 0
+    "camera-diffraction": 0,
+    "exposure-mode": "fixed",
+    "exposure": 5.383024248573065e-09
   },
   "output": {
     "width": 7680,
