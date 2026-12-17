@@ -286,13 +286,10 @@ final class LauncherModel: ObservableObject {
                 + matterFlags + state.sceneExtraFlags, nil)
     }
 
-    /// The composition the warm preview can show: one still frame, and no
-    /// absolute catalog sky (the serve route composes full-frame on the GPU,
-    /// which the catalog sky does not support).
+    /// The composition the warm preview shows: one still frame.
     private var composerPreviewState: ComposerState {
         var s = composer
         s.format = .png8
-        if s.sky.usesCatalog { s.sky = .off }
         return s
     }
 
@@ -2629,7 +2626,7 @@ enum ComposerSky: String, CaseIterable, Identifiable {
         case .skyAbsolute: return "sky-absolute"
         }
     }
-    /// Both catalog skies are composed only on the hdr32 file-intermediate route.
+    /// Both catalog skies read the sky-star catalog file.
     var usesCatalog: Bool { self != .off }
 }
 
@@ -2834,11 +2831,8 @@ enum Composer {
         if ss > 1 { a += ["--downsample", String(ss)] }
         a += ["--tile-size", "64"]
         // Large stills compose from a 32-bit linear intermediate (as the 4K
-        // hero scene does); the absolute catalog sky is composed only on that
-        // route. The video sweep cannot use it.
-        if !s.format.isVideo && (w * ss >= 7680 || s.sky.usesCatalog) {
-            a += ["--linear32-intermediate"]
-        }
+        // hero scene does); the video sweep cannot use it.
+        if !s.format.isVideo && w * ss >= 7680 { a += ["--linear32-intermediate"] }
         return a
     }
 
@@ -2883,9 +2877,6 @@ enum Composer {
         }
         if !outputPath.lowercased().hasSuffix(".png") {
             return "output path must end in .png (videos are written next to it as .mp4)"
-        }
-        if s.sky.usesCatalog && s.format.isVideo {
-            return "catalog stars are composed only for stills (hdr32 intermediate); the video sweep cannot use them — set Sky to Off for video"
         }
         if s.sky.usesCatalog && !FileManager.default.isReadableFile(atPath: skyCatalog) {
             return "sky catalog not found: \(skyCatalog)"
