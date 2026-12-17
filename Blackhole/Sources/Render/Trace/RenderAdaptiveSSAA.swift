@@ -79,7 +79,7 @@ enum RenderAdaptiveSSAA {
             fail("--adaptive-ssaa: cannot allocate the refine index")
         }
         let template = makeTraceInput(params)
-        guard !template.collisionLite32Enabled, !template.directLinearEnabled,
+        guard !template.directLinearEnabled,
               !template.useInMemoryCollisions, template.params.rayBundleSSAA == 0 else {
             fail("--adaptive-ssaa needs the tiled collision64 trace path", code: 2)
         }
