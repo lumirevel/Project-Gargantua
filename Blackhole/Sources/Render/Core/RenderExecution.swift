@@ -193,6 +193,13 @@ enum RenderExecution {
         let first = config.diskTimeSweepStart
         let total = config.diskTimeSweepTimes.count
         print(String(format: "disk-time-sweep frames %d..%d of %d", first, total - 1, total))
+        // Frame k's PNG is encoded and written while frame k+1 composes.
+        let writer = AsyncImageWriter(maxPending: 2)
+        RenderOutputs.asyncImageWriter = writer
+        defer {
+            RenderOutputs.asyncImageWriter = nil
+            try? writer.drain()
+        }
         let sweepStart = Date()
         for index in first..<total {
             let time = config.diskTimeSweepTimes[index]
@@ -222,6 +229,7 @@ enum RenderExecution {
                          index, time, Date().timeIntervalSince(frameStart), frameConfig.imageOutPath))
             fflush(stdout)
         }
+        try writer.drain()
         let n = total - first
         let sweepSeconds = Date().timeIntervalSince(sweepStart)
         print(String(format: "disk-time-sweep done frames=%d trace+first=%.1fs compose-total=%.1fs per-frame=%.2fs",

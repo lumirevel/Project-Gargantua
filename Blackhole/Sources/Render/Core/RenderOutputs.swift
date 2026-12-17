@@ -1228,7 +1228,19 @@ enum RenderOutputs {
         }
     }
 
+    /// Set by --disk-time-sweep for its frame loop: images are encoded and
+    /// written on a background queue while the next frame composes.
+    nonisolated(unsafe) static var asyncImageWriter: AsyncImageWriter?
+
     static func writeImage(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
+        if let writer = asyncImageWriter {
+            try writer.submit(path: path, width: width, height: height, rgb: rgb)
+            return
+        }
+        try writeImageNow(path: path, width: width, height: height, rgb: rgb)
+    }
+
+    static func writeImageNow(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
         let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
         if ext == "ppm" {
             try writePPM(path: path, width: width, height: height, rgb: rgb)
@@ -2187,5 +2199,46 @@ enum RenderOutputs {
             try data.write(to: URL(fileURLWithPath: path))
         }
         print("Saved exposure debug at:", URL(fileURLWithPath: path).path)
+    }
+}
+
+/// Background image writer with at most `maxPending` frames queued (each
+/// holds one 8-bit RGB frame, 25 MB at 4K).  `submit` blocks when the queue is
+/// full and rethrows the first earlier write failure; `drain` waits for every
+/// queued image and rethrows it too.
+final class AsyncImageWriter: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "blackhole.image-writer", qos: .userInitiated,
+                                      autoreleaseFrequency: .workItem)
+    private let slots: DispatchSemaphore
+    private let group = DispatchGroup()
+    private let lock = NSLock()
+    private var firstError: Error?
+
+    init(maxPending: Int) {
+        slots = DispatchSemaphore(value: max(maxPending, 1))
+    }
+
+    private func check() throws {
+        lock.lock(); let e = firstError; lock.unlock()
+        if let e { throw e }
+    }
+
+    func submit(path: String, width: Int, height: Int, rgb: [UInt8]) throws {
+        try check()
+        slots.wait()
+        group.enter()
+        queue.async { [self] in
+            defer { slots.signal(); group.leave() }
+            do {
+                try RenderOutputs.writeImageNow(path: path, width: width, height: height, rgb: rgb)
+            } catch {
+                lock.lock(); if firstError == nil { firstError = error }; lock.unlock()
+            }
+        }
+    }
+
+    func drain() throws {
+        group.wait()
+        try check()
     }
 }
