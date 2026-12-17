@@ -178,51 +178,30 @@ final class LauncherModel: ObservableObject {
     private var mriSettleTargetPhase: Double?
     @Published var outputPath = "/private/tmp/gargantua_gui_render.png"
 
-    // Scene panel: render a scene file (scenes/*.json) instead of the panels.
-    @Published var sceneModeEnabled = false {
-        didSet { if sceneModeEnabled && !oldValue { applySceneCamera() } }
+    // MARK: Composer (scene-file structure) vs Classic (run_pipeline catalog)
+
+    @Published var workflow: LauncherWorkflow = .composer {
+        didSet {
+            guard workflow != oldValue else { return }
+            if workflow == .composer { applyComposerCamera() }
+        }
     }
-    @Published var sceneFile = "scenes/w13_hero_1080p.json" {
-        didSet { if sceneModeEnabled && sceneFile != oldValue { applySceneCamera() } }
-    }
-    @Published var sceneOutputFormat: SceneOutputFormat = .png8
-    @Published var sceneVideoSeconds = 5.0
-    @Published var sceneVideoFPS = 30.0
-    @Published var sceneVideoStartTime = 37.0
-    /// Disk speed relative to W13 real time.
-    @Published var sceneSpeed = 1.0
-    @Published var sceneLook: SceneLookOverride = .sceneDefault
-    @Published var sceneBloomOverride = false
-    @Published var sceneBloomRadius = 64.0
-    @Published var sceneDiffractionOff = false
-    @Published var sceneExposureFixed = false
-    @Published var sceneExposureValue = "5.383024248573065e-09"
-    @Published var sceneBackground: SceneBackgroundOverride = .sceneDefault
+    /// True when the composer drives renders and the preview.
+    var sceneModeEnabled: Bool { workflow == .composer }
+
+    @Published var composer = ComposerState()
+    /// The scene's exact camera strings; nil once the viewpoint is moved.
+    private var composerExactCamera: ComposerCamera?
+    private var composerExactCameraGeneration: UInt64 = 0
+    private var composerMatterCache: [String: [String]] = [:]
     @Published var sceneMRILibraryPath = ProcessInfo.processInfo.environment["BH_MRI_V2_LIBRARY"]
         ?? (NSHomeDirectory() + "/bh_toolchain/mri_work/formal_time_v2/lib.bin")
     @Published var sceneSkyCatalogPath = ProcessInfo.processInfo.environment["BH_SKY_CATALOG"]
         ?? (NSHomeDirectory() + "/bh_toolchain/catalogs/sky_star_catalog_v1/hipparcos_galactic_n64.bin")
     let sceneFiles = RenderCommandPlanner.availableSceneFiles()
+    private(set) lazy var composerMatters: [ComposerMatter] = ComposerMatter.catalog(manifestSources: sourceModels)
 
-    func sceneInputs(build: Bool) -> SceneRenderInputs {
-        SceneRenderInputs(
-            sceneFile: sceneFile, outputPath: outputPath, format: sceneOutputFormat,
-            videoSeconds: sceneVideoSeconds, videoFPS: sceneVideoFPS,
-            videoStartTime: sceneVideoStartTime,
-            diskTimePerSecond: sceneSpeed * RenderCommandPlanner.w13RealTimeDiskTimePerSecond,
-            look: sceneLook, bloomRadius: sceneBloomOverride ? sceneBloomRadius : nil,
-            diffractionOff: sceneDiffractionOff,
-            fixedExposure: sceneExposureFixed
-                ? sceneExposureValue.trimmingCharacters(in: .whitespaces) : nil,
-            background: sceneBackground,
-            mriLibraryPath: sceneMRILibraryPath, skyCatalogPath: sceneSkyCatalogPath,
-            build: build
-        )
-    }
-
-    var scenePlan: RenderCommandPlan { RenderCommandPlanner.scenePlan(for: sceneInputs(build: !noBuild)) }
-
-    // MARK: Scene preview
+    var composerMatter: ComposerMatter? { composerMatters.first { $0.id == composer.matterID } }
 
     /// The Release renderer run_scene.sh builds and runs.
     var sceneRendererPath: String {
@@ -230,34 +209,18 @@ final class LauncherModel: ObservableObject {
         return dd + "/Build/Products/Release/Blackhole"
     }
 
-    private var sceneAbsolutePath: String {
-        sceneFile.hasPrefix("/") ? sceneFile
-            : ProjectPaths.repositoryRoot.appendingPathComponent(sceneFile).path
-    }
-
-    /// Explicit flags the preview puts ahead of the scene: the Look-section
-    /// overrides and, for video formats, the first frame's disk time.
-    private var scenePreviewOverrides: [String] {
-        var args = RenderCommandPlanner.sceneLookArguments(sceneInputs(build: false))
-        if sceneOutputFormat.isVideo {
-            args += ["--disk-time", String(format: "%.9g", sceneVideoStartTime)]
-        }
-        return args
-    }
-
-    /// The scene's flags as the renderer expands them (`--print-scene-args`),
-    /// with the preview overrides applied first.  Nil with a reason on failure.
-    private func expandedSceneTokens() -> (tokens: [String]?, error: String?) {
+    /// Runs the renderer's scene expansion (`--scene FILE --print-scene-args`).
+    private func expandScene(_ path: String) -> (tokens: [String]?, error: String?) {
         let binary = sceneRendererPath
         guard FileManager.default.isExecutableFile(atPath: binary) else {
-            return (nil, "Scene preview needs the Release renderer; run one scene render (it builds it) — \(binary)")
+            return (nil, "The composer needs the Release renderer; build it once (Render builds it, or run tools/GargantuaLauncher/run_scene.sh --build) — \(binary)")
         }
-        guard FileManager.default.fileExists(atPath: sceneAbsolutePath) else {
-            return (nil, "Scene file not found: \(sceneFile)")
+        guard FileManager.default.fileExists(atPath: path) else {
+            return (nil, "Scene file not found: \(path)")
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
-        process.arguments = ["--scene", sceneAbsolutePath] + scenePreviewOverrides + ["--print-scene-args"]
+        process.arguments = ["--scene", path, "--print-scene-args"]
         process.currentDirectoryURL = ProjectPaths.repositoryRoot
         var env = ProcessInfo.processInfo.environment
         env["BH_MRI_V2_LIBRARY"] = sceneMRILibraryPath
@@ -272,46 +235,198 @@ final class LauncherModel: ObservableObject {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         let text = String(data: data, encoding: .utf8) ?? ""
-        guard process.terminationStatus == 0,
-              let line = text.split(separator: "\n").last(where: { $0.hasPrefix("--") }) else {
+        guard process.terminationStatus == 0 else {
             return (nil, "Scene expansion failed: \(text.suffix(400))")
         }
-        return (RenderCommandPlanner.shellSplit(String(line)), nil)
+        let line = text.split(separator: "\n").last(where: { $0.hasPrefix("--") }).map(String.init) ?? ""
+        return (RenderCommandPlanner.shellSplit(line), nil)
     }
 
-    /// Moves the preview viewpoint to the scene's camera.
-    func applySceneCamera() {
-        guard let tokens = expandedSceneTokens().tokens,
-              let cam = RenderCommandPlanner.sceneCamera(tokens) else { return }
-        let r = (cam.x * cam.x + cam.y * cam.y + cam.z * cam.z).squareRoot()
+    private func absolute(_ repoPath: String) -> String {
+        repoPath.hasPrefix("/") ? repoPath : ProjectPaths.repositoryRoot.appendingPathComponent(repoPath).path
+    }
+
+    /// The matter preset's own flags (composer-owned keys removed) plus the
+    /// flags run_pipeline adds for that source.
+    func composerMatterFlags() -> (flags: [String]?, error: String?) {
+        guard let matter = composerMatter else { return (nil, "unknown matter model") }
+        let key = matter.id + "|" + sceneMRILibraryPath
+        if let cached = composerMatterCache[key] { return (cached, nil) }
+        let expanded = expandScene(absolute(matter.presetPath))
+        guard let tokens = expanded.tokens else { return (nil, expanded.error) }
+        let flags = Composer.notOwned(tokens) + matter.extraFlags
+        composerMatterCache[key] = flags
+        return (flags, nil)
+    }
+
+    /// The observer position: the scene's exact strings until the viewpoint
+    /// is moved, then the preview camera.
+    var composerCamera: ComposerCamera {
+        if let exact = composerExactCamera, camera.generation == composerExactCameraGeneration {
+            return exact
+        }
+        let eye = camera.state.eye
+        func f(_ v: Double) -> String { String(format: "%.6g", v) }
+        return ComposerCamera(
+            camX: f(Double(eye.x)), camY: f(Double(eye.y)), camZ: f(Double(eye.z)),
+            fov: f(Double(camera.state.fov)), roll: f(Double(camera.state.roll) * 180 / .pi)
+        )
+    }
+
+    /// Physics + observer + interpreter + matter flags (no output flags).
+    func composerSceneFlags() -> (flags: [String]?, error: String?) {
+        let matter = composerMatterFlags()
+        guard let matterFlags = matter.flags else { return (nil, matter.error) }
+        return (Composer.sceneFlags(composer, matter: composerMatter, camera: composerCamera,
+                                    skyCatalog: sceneSkyCatalogPath)
+                + matterFlags + composer.sceneExtraFlags, nil)
+    }
+
+    var composerAdmissionError: String? {
+        Composer.admissionError(composer, matter: composerMatter, libraryPath: sceneMRILibraryPath,
+                                skyCatalog: sceneSkyCatalogPath, outputPath: outputPath,
+                                matterError: composerMatterFlags().error)
+    }
+
+    var scenePlan: RenderCommandPlan {
+        let (w, h) = composer.outputSize
+        let ss = max(1, composer.supersample)
+        let estimate = RenderCommandPlanner.sceneProgressEstimate(width: w, height: h, supersample: ss, build: !noBuild)
+        func reject(_ reason: String) -> RenderCommandPlan {
+            RenderCommandPlan(executablePath: RenderCommandPlanner.sceneScriptPath,
+                              repositoryRoot: ProjectPaths.repositoryRoot, arguments: [],
+                              outputPath: outputPath, progressEstimate: estimate, admissionError: reason)
+        }
+        if let error = composerAdmissionError { return reject(error) }
+        guard let flags = composerSceneFlags().flags else { return reject("matter flags unavailable") }
+        var args: [String] = []
+        if !noBuild { args.append("--build") }
+        args += ["--mri-library", sceneMRILibraryPath, "--"]
+        args += flags + Composer.sizeFlags(composer) + Composer.formatFlags(composer, outputPath: outputPath)
+        var plan = RenderCommandPlan(executablePath: RenderCommandPlanner.sceneScriptPath,
+                                     repositoryRoot: ProjectPaths.repositoryRoot, arguments: args,
+                                     outputPath: outputPath, progressEstimate: estimate)
+        plan.sweepFrames = composer.format.isVideo ? Composer.videoFrameCount(composer) : nil
+        return plan
+    }
+
+    /// Fills the composer fields from a scene file's expanded flags.
+    func loadComposerScene(_ repoPath: String) {
+        let path = absolute(repoPath)
+        let expanded = expandScene(path)
+        guard let tokens = expanded.tokens else {
+            previewStatus = expanded.error ?? "scene expansion failed"
+            return
+        }
+        var s = ComposerState()
+        s.baseScene = repoPath
+        var v: [String: [String]] = [:]
+        for g in Composer.groups(tokens) where v[g.flag] == nil { v[g.flag] = g.values }
+        func one(_ f: String) -> String? { v[f]?.first }
+        // Matter: the source preset in the scene's extends chain.
+        let chain = Composer.extendsChain(path)
+        let matter = composerMatters.first { m in chain.contains((m.presetPath as NSString).lastPathComponent) }
+        s.matterID = matter?.id ?? composer.matterID
+        s.metric = one("--metric") ?? "kerr"
+        s.spin = one("--spin").flatMap(Double.init) ?? s.spin
+        s.rcp = one("--rcp") ?? ""
+        s.diskTime = one("--disk-time").flatMap(Double.init) ?? 0
+        switch one("--presentation-mode")?.lowercased() {
+        case "eye", "human", "experience", "observational": s.presentation = .eye
+        case "scientific", "science", "master": s.presentation = .scientific
+        default: s.presentation = .cinema
+        }
+        s.look = one("--look").flatMap(ComposerLook.from) ?? .hdrRichBloom
+        s.exposureFixed = one("--exposure-mode")?.lowercased() == "fixed"
+        if let e = one("--exposure") { s.exposureValue = e }
+        s.bloomRadius = one("--camera-bloom-radius").flatMap(Double.init)
+        s.diffractionOff = one("--camera-diffraction").flatMap(Double.init) == 0
+        switch one("--background")?.lowercased() {
+        case "stars": s.sky = .stars
+        case "sky-absolute": s.sky = .skyAbsolute
+        default: s.sky = .off
+        }
+        let ds = max(1, one("--downsample").flatMap(Int.init) ?? 1)
+        let w = (one("--width").flatMap(Int.init) ?? 1920 * ds) / ds
+        let h = (one("--height").flatMap(Int.init) ?? 1080 * ds) / ds
+        s.resolution = ComposerResolution.matching(w, h)
+        s.customWidth = w
+        s.customHeight = h
+        s.supersample = [1, 2, 4].contains(ds) ? ds : 2
+        s.format = v["--disk-time-sweep"] != nil ? (composer.format.isVideo ? composer.format : .videoSDR)
+            : (composer.format.isVideo ? .png8 : composer.format)
+        // Scene flags that belong neither to the fields nor to the matter preset.
+        if let matter, let presetTokens = expandScene(absolute(matter.presetPath)).tokens {
+            let presetFlags = Set(Composer.groups(presetTokens).map(\.flag))
+            s.sceneExtraFlags = Composer.groups(Composer.notOwned(tokens))
+                .filter { !presetFlags.contains($0.flag) }
+                .flatMap { [$0.flag] + $0.values }
+        }
+        composer = s
+        if let x = one("--camX"), let y = one("--camY"), let z = one("--camZ") {
+            // A scene without --roll gets its preset's default roll (-18 deg for
+            // the default preset); the preview must show that same roll.
+            let roll = one("--roll") ?? Composer.fmt(Composer.presetDefaultRoll(one("--preset")))
+            setCamera(x: x, y: y, z: z, fov: one("--fov") ?? "58", roll: roll)
+        }
+    }
+
+    private func setCamera(x: String, y: String, z: String, fov: String, roll: String) {
+        guard let cx = Double(x), let cy = Double(y), let cz = Double(z) else { return }
+        let r = (cx * cx + cy * cy + cz * cz).squareRoot()
         guard r > 0 else { return }
         camera.setRadius(r)
-        camera.setAzimuthDegrees(atan2(cam.x, cam.y) * 180 / .pi)
-        camera.setElevationDegrees(asin(cam.z / r) * 180 / .pi)
-        camera.setFov(cam.fov)
-        camera.setRoll(cam.roll)
+        camera.setAzimuthDegrees(atan2(cx, cy) * 180 / .pi)
+        camera.setElevationDegrees(asin(cz / r) * 180 / .pi)
+        camera.setFov(Double(fov) ?? 58)
+        camera.setRoll(Double(roll) ?? 0)
+        composerExactCamera = ComposerCamera(camX: x, camY: y, camZ: z, fov: fov, roll: roll)
+        composerExactCameraGeneration = camera.generation
         objectWillChange.send()
     }
 
-    /// The warm-serve argv for the scene: the scene's physics, observer and
-    /// look (plus overrides) without its output-only flags, at preview size.
+    /// Returns the viewpoint to the loaded scene's camera.
+    func applyComposerCamera() {
+        guard let exact = composerExactCamera else { return }
+        setCamera(x: exact.camX, y: exact.camY, z: exact.camZ, fov: exact.fov, roll: exact.roll)
+    }
+
+    /// Writes the composition as a self-contained scene file.
+    func saveComposerScene(to url: URL) -> String? {
+        guard let matter = composerMatter else { return "unknown matter model" }
+        let name = url.deletingPathExtension().lastPathComponent
+        let doc = Composer.sceneDocument(name: name, composer, matter: matter, camera: composerCamera)
+        do {
+            let data = try JSONSerialization.data(withJSONObject: doc, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url, options: .atomic)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    // MARK: Composer preview
+
+    /// The warm-serve argv: the composition without its output flags.
     private func scenePreviewCommand() -> PreviewCommandResult {
-        let expanded = expandedSceneTokens()
-        guard let tokens = expanded.tokens else {
-            return PreviewCommandResult(command: nil, diagnostic: expanded.error ?? "scene expansion failed")
+        if let error = composerAdmissionError, !error.hasPrefix("output path") {
+            return PreviewCommandResult(command: nil, diagnostic: error)
+        }
+        guard let flags = composerSceneFlags().flags else {
+            return PreviewCommandResult(command: nil, diagnostic: composerSceneFlags().error ?? "matter flags unavailable")
         }
         let launch = previewSize(width: previewQuality.fastWidth)
         let command = [sceneRendererPath,
                        "--output", "/private/tmp/gargantua_gui_serve_collisions.bin",
                        "--image-out", previewOutputPath]
-            + RenderCommandPlanner.sceneServeFlags(tokens)
+            + flags
             + ["--width", String(launch.width), "--height", String(launch.height)]
         return PreviewCommandResult(command: command, diagnostic: "")
     }
 
-    /// Video file a scene video render writes next to the output PNG.
+    /// Video file a composer video render writes next to the output PNG.
     var sceneVideoPath: String? {
-        sceneOutputFormat.isVideo ? (outputPath as NSString).deletingPathExtension + ".mp4" : nil
+        composer.format.isVideo ? (outputPath as NSString).deletingPathExtension + ".mp4" : nil
     }
     @Published var logText = "Ready."
     @Published var progressFraction = 0.0
@@ -1118,7 +1233,7 @@ final class LauncherModel: ObservableObject {
     func setPreviewElevation(_ value: Double) { camera.setElevationDegrees(value); cameraEdited() }
     func setPreviewFov(_ value: Double) { camera.setFov(value); cameraEdited() }
     func resetPreviewCamera() {
-        if sceneModeEnabled { applySceneCamera() } else { camera.reset() }
+        if sceneModeEnabled && composerExactCamera != nil { applyComposerCamera() } else { camera.reset() }
         cameraEdited()
     }
 
@@ -1311,7 +1426,11 @@ final class LauncherModel: ObservableObject {
     /// specialized for the old eye contract.
     var previewSetupToken: String {
         if sceneModeEnabled {
-            return (["scene", sceneAbsolutePath] + scenePreviewOverrides).joined(separator: "|")
+            // Camera flags are excluded: the serve protocol sends the pose per frame.
+            let flags = composerSceneFlags().flags ?? ["unavailable"]
+            let cameraFlags: Set<String> = ["--camX", "--camY", "--camZ", "--fov", "--roll"]
+            return (["composer"] + Composer.groups(flags).filter { !cameraFlags.contains($0.flag) }
+                .flatMap { [$0.flag] + $0.values }).joined(separator: "|")
         }
         var fields = [
             selectedSourceID, String(describing: blackHoleMetric), String(spin),
@@ -1617,7 +1736,7 @@ final class LauncherModel: ObservableObject {
         resultImage = nil
         resultFrameSourceID = nil
         resultFrameInputProvenance = nil
-        resultStatus = "Scene render in progress (\((sceneFile as NSString).lastPathComponent))…"
+        resultStatus = "Render in progress (\(composerMatter?.title ?? "composer"))…"
         isRunning = true
         progressFraction = 0.01
         progressLabel = "Preparing scene render"
@@ -2401,4 +2520,435 @@ final class LauncherModel: ObservableObject {
         }
         return String(format: "%.0f work units", units)
     }
+}
+
+
+
+// MARK: - Scene composer
+//
+// The composer mirrors the renderer's scene files (`--scene FILE.json`): a
+// scene is a source preset (matter) plus physics, observer, interpreter and
+// output flags.  The launcher builds the renderer argv itself, in the same
+// shape a scene file expands to, and runs the Release renderer directly
+// (tools/GargantuaLauncher/run_scene.sh).  "Start from" loads a scene file's
+// expanded flags into the fields; "Save as scene" writes the fields back as a
+// self-contained scene file.
+
+enum ComposerPresentation: String, CaseIterable, Identifiable {
+    case cinema = "Cinema"
+    case eye = "Eye"
+    case scientific = "Scientific"
+
+    var id: String { rawValue }
+    var flagValue: String {
+        switch self {
+        case .cinema: return "cinema"
+        case .eye: return "eye"
+        case .scientific: return "scientific"
+        }
+    }
+}
+
+enum ComposerLook: String, CaseIterable, Identifiable {
+    case hdrRichBloom = "hdr-rich-bloom"
+    case sensorFilmic = "sensor-filmic"
+    case agx = "agx"
+    case interstellar = "interstellar"
+    case realistic = "realistic"
+    case linear = "linear"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .hdrRichBloom: return "HDR rich bloom"
+        case .sensorFilmic: return "Sensor filmic"
+        case .agx: return "AgX"
+        case .interstellar: return "Interstellar"
+        case .realistic: return "Realistic"
+        case .linear: return "Linear"
+        }
+    }
+
+    static func from(_ value: String) -> ComposerLook? {
+        switch value.lowercased() {
+        case "hdr", "hdr-rich", "hdrrich", "hdr-rich-bloom": return .hdrRichBloom
+        case "sensor", "sensor-filmic", "camera-filmic", "display-filmic": return .sensorFilmic
+        case "agx", "filmic": return .agx
+        case "interstellar": return .interstellar
+        case "realistic", "natural", "observational": return .realistic
+        case "none", "linear": return .linear
+        default: return nil
+        }
+    }
+}
+
+enum ComposerSky: String, CaseIterable, Identifiable {
+    case off = "Off"
+    case stars = "Stars (display)"
+    case skyAbsolute = "Sky, absolute radiance"
+
+    var id: String { rawValue }
+    var flagValue: String {
+        switch self {
+        case .off: return "off"
+        case .stars: return "stars"
+        case .skyAbsolute: return "sky-absolute"
+        }
+    }
+}
+
+enum ComposerResolution: String, CaseIterable, Identifiable {
+    case p1080 = "1920 × 1080"
+    case p1440 = "2560 × 1440"
+    case p2160 = "3840 × 2160 (4K)"
+    case custom = "Custom"
+
+    var id: String { rawValue }
+    var size: (Int, Int)? {
+        switch self {
+        case .p1080: return (1920, 1080)
+        case .p1440: return (2560, 1440)
+        case .p2160: return (3840, 2160)
+        case .custom: return nil
+        }
+    }
+    static func matching(_ w: Int, _ h: Int) -> ComposerResolution {
+        allCases.first { $0.size.map { $0 == (w, h) } ?? false } ?? .custom
+    }
+}
+
+/// A source preset the composer can render directly.
+struct ComposerMatter: Identifiable, Hashable {
+    enum Group: String { case data = "Data-backed", analytic = "Analytic" }
+    let id: String
+    let title: String
+    let group: Group
+    let status: String
+    let summary: String
+    /// Repo-relative preset (a scene file holding physics/data sections).
+    let presetPath: String
+    /// Flags run_pipeline adds for this source on top of its preset.
+    let extraFlags: [String]
+    let lockedMetric: String?
+    let lockedSpin: Double?
+    let needsLibrary: Bool
+
+    static func catalog(manifestSources: [SourceModelOption]) -> [ComposerMatter] {
+        func info(_ id: String) -> (String, String, String)? {
+            manifestSources.first { $0.id == id }.map { ($0.title, $0.status, $0.summary) }
+        }
+        var list: [ComposerMatter] = [
+            ComposerMatter(
+                id: "mri-v2-surface", title: "MRI V2 surface (W13 data)", group: .data,
+                status: "data-backed · not certified",
+                summary: "Athena++ shearing-box time library (formal_time_v2) mapped onto a thin Kerr surface, realism profile 7. The library is built for spin 0.9, so spin is fixed.",
+                presetPath: "scenes/presets/mri-v2-surface.json", extraFlags: [],
+                lockedMetric: "kerr", lockedSpin: 0.9, needsLibrary: true
+            )
+        ]
+        let analytic = [
+            "canonical-visible-disk-v1", "thin-disk-visible-reference", "slim-disk-visible-v1",
+            "cinematic-physical-disk-v1", "physics-constrained-cinematic-disk-v1",
+            "grmhd-surrogate-disk-v1", "static-transfer-reference-v1", "mri-eddy-volume-v1",
+        ]
+        for id in analytic {
+            let preset = "scenes/presets/source-models/\(id).json"
+            guard FileManager.default.fileExists(
+                atPath: ProjectPaths.repositoryRoot.appendingPathComponent(preset).path) else { continue }
+            let meta = info(id)
+            let eddy = id == "mri-eddy-volume-v1"
+            list.append(ComposerMatter(
+                id: id,
+                title: meta?.0 ?? (eddy ? "MRI Eddy Volume (Kerr-Schild)" : id),
+                group: .analytic,
+                status: meta.map { "catalog \($0.1) · not certified" } ?? "volume · not certified",
+                summary: meta?.2 ?? "MRI eddy dissipation field carried by a gray LTE vertical layer, integrated by backward transfer on the Kerr-Schild tracer.",
+                presetPath: preset, extraFlags: ["--disk-mode", "thin"],
+                lockedMetric: eddy ? "kerr" : nil, lockedSpin: nil, needsLibrary: false
+            ))
+        }
+        return list
+    }
+}
+
+struct ComposerState: Equatable {
+    /// The scene file the fields were loaded from (for display and revert).
+    var baseScene: String? = "scenes/w13_hero_1080p.json"
+    var matterID = "mri-v2-surface"
+    /// Flags of the loaded scene that are neither composer fields nor part of
+    /// its matter preset; carried through verbatim.
+    var sceneExtraFlags: [String] = []
+    // Physics
+    var metric = "kerr"
+    var spin = 0.9
+    var rcp = ""
+    // Observer (the camera itself lives in the preview camera)
+    var diskTime = 37.0
+    // Interpreter
+    var presentation: ComposerPresentation = .cinema
+    var look: ComposerLook = .hdrRichBloom
+    var exposureFixed = false
+    var exposureValue = "5.383024248573065e-09"
+    var bloomRadius: Double? = nil
+    var diffractionOff = false
+    var sky: ComposerSky = .off
+    // Output
+    var resolution: ComposerResolution = .p1080
+    var customWidth = 1920
+    var customHeight = 1080
+    var supersample = 2
+    var format: SceneOutputFormat = .png8
+    var videoSeconds = 5.0
+    var videoFPS = 30.0
+    var speed = 1.0
+
+    var outputSize: (Int, Int) { resolution.size ?? (max(16, customWidth), max(16, customHeight)) }
+}
+
+/// Exact observer values: the scene's own strings until the camera is moved.
+struct ComposerCamera {
+    var camX: String
+    var camY: String
+    var camZ: String
+    var fov: String
+    var roll: String
+    var flags: [String] {
+        ["--camX", camX, "--camY", camY, "--camZ", camZ, "--fov", fov, "--roll", roll]
+    }
+}
+
+enum Composer {
+    /// Flags the composer owns; scene and preset values for these are read
+    /// into the fields (or dropped, for output-run flags) instead of passed on.
+    static let ownedFlags: Set<String> = [
+        "--metric", "--spin", "--rcp", "--background", "--bg-stars", "--sky-catalog",
+        "--camX", "--camY", "--camZ", "--fov", "--roll", "--disk-time",
+        "--look", "--presentation-mode", "--camera-model", "--eye-photometric",
+        "--exposure-mode", "--exposure", "--camera-bloom-radius", "--camera-diffraction",
+        "--width", "--height", "--downsample", "--tile-size", "--linear32-intermediate",
+        "--disk-time-sweep", "--disk-time-sweep-dir", "--video-out", "--video-fps",
+        "--image-out", "--output", "--image-bit-depth", "--hdr-output", "--trace-hdr-direct",
+    ]
+
+    /// Mirror of ParamsBuilderRuntime.resolvePresetDefaults(preset:).roll.
+    static func presetDefaultRoll(_ preset: String?) -> Double {
+        switch (preset ?? "balanced").lowercased() {
+        case "realistic", "natural", "observational": return -12
+        case "eht": return 0
+        default: return -18
+        }
+    }
+
+    static func groups(_ tokens: [String]) -> [(flag: String, values: [String])] {
+        RenderCommandPlanner.flagGroups(tokens)
+    }
+
+    static func notOwned(_ tokens: [String]) -> [String] {
+        groups(tokens).filter { !ownedFlags.contains($0.flag) }.flatMap { [$0.flag] + $0.values }
+    }
+
+    static func fmt(_ v: Double) -> String {
+        v == v.rounded() && abs(v) < 1e15 ? String(Int(v)) : String(format: "%.9g", v)
+    }
+
+    // MARK: argv
+
+    /// Physics, observer and interpreter flags (everything but output).
+    static func sceneFlags(
+        _ s: ComposerState, matter: ComposerMatter?, camera: ComposerCamera,
+        skyCatalog: String
+    ) -> [String] {
+        var a: [String] = []
+        a += ["--metric", matter?.lockedMetric ?? s.metric]
+        if (matter?.lockedMetric ?? s.metric) == "kerr" {
+            a += ["--spin", fmt(matter?.lockedSpin ?? s.spin)]
+        }
+        let rcp = s.rcp.trimmingCharacters(in: .whitespaces)
+        if !rcp.isEmpty { a += ["--rcp", rcp] }
+        a += ["--background", s.sky.flagValue]
+        if s.sky == .skyAbsolute { a += ["--sky-catalog", skyCatalog] }
+        a += camera.flags
+        a += ["--disk-time", fmt(s.diskTime)]
+        switch s.presentation {
+        case .eye:
+            a += ["--presentation-mode", "eye", "--camera-model", "eye", "--look", "realistic",
+                  "--eye-photometric", "auto"]
+        case .cinema:
+            a += ["--presentation-mode", "cinema", "--look", s.look.rawValue]
+            if let r = s.bloomRadius { a += ["--camera-bloom-radius", fmt(r)] }
+            if s.diffractionOff { a += ["--camera-diffraction", "0"] }
+        case .scientific:
+            a += ["--presentation-mode", "scientific", "--look", "linear"]
+        }
+        if s.exposureFixed && s.presentation != .eye {
+            a += ["--exposure-mode", "fixed", "--exposure", s.exposureValue.trimmingCharacters(in: .whitespaces)]
+        }
+        return a
+    }
+
+    /// Output-size flags for a final render.
+    static func sizeFlags(_ s: ComposerState) -> [String] {
+        let (w, h) = s.outputSize
+        let ss = max(1, s.supersample)
+        var a = ["--width", String(w * ss), "--height", String(h * ss)]
+        if ss > 1 { a += ["--downsample", String(ss)] }
+        a += ["--tile-size", "64"]
+        // Large stills compose from a 32-bit linear intermediate (as the 4K
+        // hero scene does); the video sweep cannot use it.
+        if !s.format.isVideo && w * ss >= 7680 { a += ["--linear32-intermediate"] }
+        return a
+    }
+
+    static func videoFrameCount(_ s: ComposerState) -> Int {
+        max(1, Int((s.videoSeconds * s.videoFPS).rounded()))
+    }
+
+    /// Format and file flags for a final render.
+    static func formatFlags(_ s: ComposerState, outputPath: String) -> [String] {
+        let base = (outputPath as NSString).deletingPathExtension
+        var a: [String] = []
+        switch s.format {
+        case .png8: break
+        case .png16: a += ["--image-bit-depth", "16"]
+        case .png16HDR: a += ["--image-bit-depth", "16", "--hdr-output", "pq"]
+        case .videoSDR, .videoHDR:
+            let n = videoFrameCount(s)
+            let dt = s.speed * RenderCommandPlanner.w13RealTimeDiskTimePerSecond / s.videoFPS
+            // T1 half a step past the last frame, so rounding never drops it.
+            let t1 = s.diskTime + (Double(n - 1) + 0.5) * dt
+            a += [
+                "--trace-hdr-direct", "off",
+                "--disk-time-sweep", String(format: "%.9g:%.9g:%.9g", s.diskTime, t1, dt),
+                "--disk-time-sweep-dir", base + "_frames",
+                "--video-out", base + ".mp4",
+                "--video-fps", fmt(s.videoFPS),
+            ]
+            if s.format == .videoHDR { a += ["--hdr-output", "pq"] }
+        }
+        a += ["--output", base + ".collisions.bin", "--image-out", outputPath]
+        return a
+    }
+
+    static func admissionError(
+        _ s: ComposerState, matter: ComposerMatter?, libraryPath: String,
+        skyCatalog: String, outputPath: String, matterError: String?
+    ) -> String? {
+        guard let matter else { return "unknown matter model" }
+        if let matterError { return matterError }
+        if matter.needsLibrary && !FileManager.default.isReadableFile(atPath: libraryPath) {
+            return "MRI V2 library not found: \(libraryPath) (set it under Advanced)"
+        }
+        if !outputPath.lowercased().hasSuffix(".png") {
+            return "output path must end in .png (videos are written next to it as .mp4)"
+        }
+        if s.sky == .skyAbsolute && !FileManager.default.isReadableFile(atPath: skyCatalog) {
+            return "sky catalog not found: \(skyCatalog)"
+        }
+        if s.exposureFixed && s.presentation != .eye,
+           !(Double(s.exposureValue.trimmingCharacters(in: .whitespaces)).map { $0 > 0 && $0.isFinite } ?? false) {
+            return "fixed exposure must be a positive number"
+        }
+        let rcp = s.rcp.trimmingCharacters(in: .whitespaces)
+        if !rcp.isEmpty, !(Double(rcp).map { $0 > 0 } ?? false) {
+            return "disk outer radius must be a positive number (or empty for the default)"
+        }
+        return nil
+    }
+
+    // MARK: Scene files
+
+    /// Section dictionaries of a scene file merged over its `extends` chain
+    /// (raw JSON values, `${VAR}` left unexpanded).
+    static func rawSections(_ path: String) -> [String: [String: Any]] {
+        var out: [String: [String: Any]] = [:]
+        func load(_ p: String, depth: Int) {
+            guard depth < 8, let data = FileManager.default.contents(atPath: p),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            let dir = (p as NSString).deletingLastPathComponent
+            var ext: [String] = []
+            if let s = root["extends"] as? String { ext = [s] }
+            if let a = root["extends"] as? [String] { ext = a }
+            for e in ext { load(e.hasPrefix("/") ? e : (dir as NSString).appendingPathComponent(e), depth: depth + 1) }
+            for section in SceneSections.all {
+                for (k, v) in (root[section] as? [String: Any]) ?? [:] { out[section, default: [:]][k] = v }
+            }
+        }
+        load(path, depth: 0)
+        return out
+    }
+
+    /// Basenames of every file in a scene's `extends` chain.
+    static func extendsChain(_ path: String) -> [String] {
+        var names: [String] = []
+        func walk(_ p: String, depth: Int) {
+            guard depth < 8, let data = FileManager.default.contents(atPath: p),
+                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+            let dir = (p as NSString).deletingLastPathComponent
+            var ext: [String] = []
+            if let s = root["extends"] as? String { ext = [s] }
+            if let a = root["extends"] as? [String] { ext = a }
+            for e in ext {
+                let full = e.hasPrefix("/") ? e : (dir as NSString).appendingPathComponent(e)
+                names.append((full as NSString).lastPathComponent)
+                walk(full, depth: depth + 1)
+            }
+        }
+        walk(path, depth: 0)
+        return names
+    }
+
+    /// A self-contained scene file for the current composition: the matter
+    /// preset's own physics/data (raw, `${VAR}` kept) plus every field.
+    static func sceneDocument(
+        name: String, _ s: ComposerState, matter: ComposerMatter, camera: ComposerCamera
+    ) -> [String: Any] {
+        let preset = rawSections(ProjectPaths.repositoryRoot.appendingPathComponent(matter.presetPath).path)
+        func value(_ v: String) -> Any {
+            if let i = Int(v) { return i }
+            if let d = Double(v) { return d }
+            return v
+        }
+        func put(_ flags: [String], into dict: inout [String: Any]) {
+            for g in groups(flags) {
+                let key = String(g.flag.dropFirst(2))
+                dict[key] = g.values.isEmpty ? true : value(g.values.joined(separator: " "))
+            }
+        }
+        var physics: [String: Any] = [:]
+        for (k, v) in preset["physics"] ?? [:] where !ownedFlags.contains("--" + k) { physics[k] = v }
+        put(matter.extraFlags + s.sceneExtraFlags, into: &physics)
+        let sceneFlags = sceneFlags(s, matter: matter, camera: camera, skyCatalog: "${BH_SKY_CATALOG}")
+        var observer: [String: Any] = [:]
+        var interpreter: [String: Any] = [:]
+        let observerKeys: Set<String> = ["--camX", "--camY", "--camZ", "--fov", "--roll", "--disk-time"]
+        let physicsKeys: Set<String> = ["--metric", "--spin", "--rcp", "--background", "--sky-catalog"]
+        for g in groups(sceneFlags) {
+            let key = String(g.flag.dropFirst(2))
+            let v: Any = g.values.isEmpty ? true : value(g.values.joined(separator: " "))
+            if observerKeys.contains(g.flag) { observer[key] = v }
+            else if physicsKeys.contains(g.flag) { physics[key] = v }
+            else { interpreter[key] = v }
+        }
+        var output: [String: Any] = [:]
+        var still = s
+        if still.format.isVideo { still.format = .png8 }
+        put(sizeFlags(still), into: &output)
+        var doc: [String: Any] = [
+            "scene": name,
+            "notes": "Saved from the Gargantua launcher composer (matter: \(matter.title)). Output format and video length are chosen at render time.",
+            "physics": physics, "observer": observer, "interpreter": interpreter, "output": output,
+        ]
+        if let data = preset["data"], !data.isEmpty { doc["data"] = data }
+        return doc
+    }
+}
+
+enum SceneSections {
+    static let all = ["physics", "observer", "interpreter", "output", "data"]
+}
+
+enum LauncherWorkflow: String, CaseIterable, Identifiable {
+    case composer = "Composer"
+    case classic = "Classic"
+    var id: String { rawValue }
 }

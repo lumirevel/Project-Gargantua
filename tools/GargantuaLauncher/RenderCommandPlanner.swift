@@ -601,56 +601,6 @@ enum SceneOutputFormat: String, CaseIterable, Identifiable {
     var isHDR: Bool { self == .png16HDR || self == .videoHDR }
 }
 
-enum SceneLookOverride: String, CaseIterable, Identifiable {
-    case sceneDefault = "Scene default"
-    case hdrRichBloom = "hdr-rich-bloom"
-    case sensorFilmic = "sensor-filmic"
-    case agx = "agx"
-    case realistic = "realistic"
-    case linear = "linear"
-
-    var id: String { rawValue }
-    var flagValue: String? { self == .sceneDefault ? nil : rawValue }
-}
-
-enum SceneBackgroundOverride: String, CaseIterable, Identifiable {
-    case sceneDefault = "Scene default"
-    case off = "Off"
-    case stars = "Stars (display)"
-    case skyAbsolute = "Sky, absolute radiance"
-
-    var id: String { rawValue }
-    var flagValue: String? {
-        switch self {
-        case .sceneDefault: return nil
-        case .off: return "off"
-        case .stars: return "stars"
-        case .skyAbsolute: return "sky-absolute"
-        }
-    }
-}
-
-struct SceneRenderInputs {
-    var sceneFile: String
-    var outputPath: String
-    var format: SceneOutputFormat
-    var videoSeconds: Double
-    var videoFPS: Double
-    var videoStartTime: Double
-    /// Disk time (the renderer's --disk-time units) per second of video.
-    var diskTimePerSecond: Double
-    var look: SceneLookOverride
-    /// nil keeps the scene's bloom radius.
-    var bloomRadius: Double?
-    var diffractionOff: Bool
-    /// nil keeps the scene's exposure.
-    var fixedExposure: String?
-    var background: SceneBackgroundOverride
-    var mriLibraryPath: String
-    var skyCatalogPath: String
-    var build: Bool
-}
-
 extension RenderCommandPlanner {
     /// W13 hero real time: one 30 fps frame is 0.0475758 disk-time units.
     static let w13RealTimeDiskTimePerSecond = 0.0475758 * 30.0
@@ -667,121 +617,13 @@ extension RenderCommandPlanner {
         return names.filter { $0.hasSuffix(".json") }.sorted().map { "scenes/" + $0 }
     }
 
-    /// Keys of the scene file itself (not its presets), sections merged.
-    static func sceneTopLevelKeys(_ sceneFile: String) -> [String: Any] {
-        let url = sceneFile.hasPrefix("/")
-            ? URL(fileURLWithPath: sceneFile)
-            : ProjectPaths.repositoryRoot.appendingPathComponent(sceneFile)
-        guard let data = try? Data(contentsOf: url),
-              let doc = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
-        var keys: [String: Any] = [:]
-        for section in ["physics", "observer", "interpreter", "output", "data"] {
-            for (k, v) in (doc[section] as? [String: Any]) ?? [:] { keys[k] = v }
-        }
-        return keys
-    }
-
-    static func sceneVideoFrameCount(_ s: SceneRenderInputs) -> Int {
-        max(1, Int((s.videoSeconds * s.videoFPS).rounded()))
-    }
-
-    static func scenePlan(for s: SceneRenderInputs) -> RenderCommandPlan {
-        let keys = sceneTopLevelKeys(s.sceneFile)
-        let width = (keys["width"] as? NSNumber)?.intValue ?? 3840
-        let height = (keys["height"] as? NSNumber)?.intValue ?? 2160
-        let ds = max((keys["downsample"] as? NSNumber)?.intValue ?? 1, 1)
-        let outW = width / ds, outH = height / ds
-        let estimate = progressEstimate(
-            width: outW, height: outH,
-            ssaa: RenderSampling(rawValue: "\(ds)") ?? .one,
-            quality: .hq, rayBundleMode: .off, noBuild: !s.build
-        )
-        func reject(_ reason: String) -> RenderCommandPlan {
-            RenderCommandPlan(executablePath: sceneScriptPath, repositoryRoot: ProjectPaths.repositoryRoot,
-                              arguments: [], outputPath: s.outputPath, progressEstimate: estimate,
-                              admissionError: reason)
-        }
-        let sceneURL = s.sceneFile.hasPrefix("/")
-            ? URL(fileURLWithPath: s.sceneFile)
-            : ProjectPaths.repositoryRoot.appendingPathComponent(s.sceneFile)
-        guard FileManager.default.fileExists(atPath: sceneURL.path) else {
-            return reject("scene file not found: \(s.sceneFile)")
-        }
-        guard s.outputPath.lowercased().hasSuffix(".png") else {
-            return reject("scene output path must end in .png (videos are written next to it as .mp4)")
-        }
-        guard FileManager.default.isReadableFile(atPath: s.mriLibraryPath) else {
-            return reject("MRI V2 library not found: \(s.mriLibraryPath)")
-        }
-        if keys["disk-time-sweep"] != nil && !s.format.isVideo {
-            return reject("this scene is a video scene (it sets disk-time-sweep); choose a video format")
-        }
-        if s.format.isVideo && (keys["linear32-intermediate"] as? Bool) == true {
-            return reject("this scene sets linear32-intermediate, which the video sweep cannot use; use a 1080p or video scene")
-        }
-        if s.background == .skyAbsolute && !FileManager.default.isReadableFile(atPath: s.skyCatalogPath) {
-            return reject("sky catalog not found: \(s.skyCatalogPath)")
-        }
-        if let e = s.fixedExposure, !(Double(e).map { $0 > 0 && $0.isFinite } ?? false) {
-            return reject("fixed exposure must be a positive number")
-        }
-
-        let base = (s.outputPath as NSString).deletingPathExtension
-        var args: [String] = []
-        if s.build { args.append("--build") }
-        args += ["--mri-library", s.mriLibraryPath, "--"]
-        args += ["--scene", sceneURL.path]
-        args += sceneLookArguments(s)
-        switch s.format {
-        case .png8: break
-        case .png16: args += ["--image-bit-depth", "16"]
-        case .png16HDR: args += ["--image-bit-depth", "16", "--hdr-output", "pq"]
-        case .videoSDR, .videoHDR:
-            let n = sceneVideoFrameCount(s)
-            let dt = s.diskTimePerSecond / s.videoFPS
-            // T1 half a step past the last frame, so rounding never drops it.
-            let t1 = s.videoStartTime + (Double(n - 1) + 0.5) * dt
-            args += [
-                "--trace-hdr-direct", "off",
-                "--disk-time", String(format: "%.9g", s.videoStartTime),
-                "--disk-time-sweep", String(format: "%.9g:%.9g:%.9g", s.videoStartTime, t1, dt),
-                "--disk-time-sweep-dir", base + "_frames",
-                "--video-out", base + ".mp4",
-                "--video-fps", formatted(s.videoFPS)
-            ]
-            if s.format == .videoHDR { args += ["--hdr-output", "pq"] }
-        }
-        args += ["--output", base + ".collisions.bin", "--image-out", s.outputPath]
-        var plan = RenderCommandPlan(executablePath: sceneScriptPath, repositoryRoot: ProjectPaths.repositoryRoot,
-                                     arguments: args, outputPath: s.outputPath, progressEstimate: estimate)
-        plan.sweepFrames = s.format.isVideo ? sceneVideoFrameCount(s) : nil
-        return plan
-    }
-
-    /// The Look-section overrides a scene render passes on top of the scene.
-    static func sceneLookArguments(_ s: SceneRenderInputs) -> [String] {
-        var args: [String] = []
-        if let look = s.look.flagValue { args += ["--look", look] }
-        if let r = s.bloomRadius { args += ["--camera-bloom-radius", formatted(r)] }
-        if s.diffractionOff { args += ["--camera-diffraction", "0"] }
-        if let e = s.fixedExposure { args += ["--exposure-mode", "fixed", "--exposure", e] }
-        if let bg = s.background.flagValue {
-            args += ["--background", bg]
-            if s.background == .skyAbsolute { args += ["--sky-catalog", s.skyCatalogPath] }
-        }
-        return args
+    static func sceneProgressEstimate(width: Int, height: Int, supersample: Int, build: Bool) -> RenderProgressEstimate {
+        progressEstimate(width: width, height: height,
+                         ssaa: RenderSampling(rawValue: "\(supersample)") ?? .one,
+                         quality: .hq, rayBundleMode: .off, noBuild: !build)
     }
 
     // MARK: Scene preview
-
-    /// Output-only flags a scene sets that the warm preview must not inherit:
-    /// the preview has its own size, output files and 8-bit display PNG, and
-    /// renders one disk time, not a sweep.
-    static let sceneServeDroppedFlags: Set<String> = [
-        "--width", "--height", "--downsample", "--tile-size", "--linear32-intermediate",
-        "--disk-time-sweep", "--disk-time-sweep-dir", "--video-out", "--video-fps",
-        "--image-out", "--output", "--image-bit-depth", "--hdr-output", "--trace-hdr-direct",
-    ]
 
     /// Splits the renderer's `--print-scene-args` line (POSIX single quotes).
     static func shellSplit(_ line: String) -> [String] {
@@ -822,21 +664,4 @@ extension RenderCommandPlanner {
         return groups
     }
 
-    /// Scene flags for the warm preview: the scene's physics, observer and
-    /// look, without its output-only flags.
-    static func sceneServeFlags(_ tokens: [String]) -> [String] {
-        flagGroups(tokens)
-            .filter { !sceneServeDroppedFlags.contains($0.flag) }
-            .flatMap { [$0.flag] + $0.values }
-    }
-
-    /// The scene camera (position, fov, roll in degrees) from expanded flags.
-    static func sceneCamera(_ tokens: [String]) -> (x: Double, y: Double, z: Double, fov: Double, roll: Double)? {
-        var v: [String: Double] = [:]
-        for g in flagGroups(tokens) where g.values.count == 1 {
-            if let d = Double(g.values[0]) { v[g.flag] = d }
-        }
-        guard let x = v["--camX"], let y = v["--camY"], let z = v["--camZ"] else { return nil }
-        return (x, y, z, v["--fov"] ?? 58, v["--roll"] ?? 0)
-    }
 }

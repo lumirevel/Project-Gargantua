@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct GargantuaLauncherView: View {
     @StateObject private var model = LauncherModel()
@@ -44,7 +45,12 @@ struct GargantuaLauncherView: View {
                 .frame(width: total, height: geo.size.height)
         }
         .frame(minWidth: 980, minHeight: 600)
-        .onAppear { model.requestPreviewRender() }
+        .onAppear {
+            if model.sceneModeEnabled, let base = model.composer.baseScene {
+                model.loadComposerScene(base)
+            }
+            model.requestPreviewRender()
+        }
         // Geometry/source/quality changes re-render (and relaunch the warm process
         // when the setup token changes).
         .onChange(of: setupTriggerKey) { model.requestPreviewRender() }
@@ -170,11 +176,21 @@ private struct WorkflowHeader: View {
 
     var body: some View {
         HStack(spacing: 8) {
+            Picker("", selection: $model.workflow) {
+                ForEach(LauncherWorkflow.allCases) { w in Text(w.rawValue).tag(w) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+            .help("Composer: scene-file structure, renders the Release renderer directly. Classic: the source catalog through run_pipeline.sh (MRI bootstrap data, science certification).")
             if model.sceneModeEnabled {
-                WorkflowStep(title: "Scene", detail: ((model.sceneFile as NSString).lastPathComponent as NSString).deletingPathExtension, isActive: true)
-                WorkflowStep(title: "Output", detail: model.sceneOutputFormat.rawValue, isActive: true)
-                WorkflowStep(title: "Look", detail: model.sceneLook.rawValue, isActive: true)
-                WorkflowStep(title: "Render", detail: model.isRunning ? "Rendering…" : "Ready", isActive: model.isRunning)
+                WorkflowStep(title: "Physics", detail: physicsDetail, isActive: true)
+                chevron
+                WorkflowStep(title: "Observer", detail: observerDetail, isActive: true)
+                chevron
+                WorkflowStep(title: "Interpreter", detail: interpreterDetail, isActive: true)
+                chevron
+                WorkflowStep(title: "Output", detail: outputDetail, isActive: model.isRunning)
             } else {
                 WorkflowStep(title: "Black Hole", detail: model.blackHoleMetric.title, isActive: true)
                 chevron
@@ -199,6 +215,33 @@ private struct WorkflowHeader: View {
                 WorkflowStep(title: "Render", detail: "\(model.outputSize.width)×\(model.outputSize.height)", isActive: model.isRunning)
             }
         }
+    }
+
+    private var physicsDetail: String {
+        let m = model.composerMatter
+        let metric = m?.lockedMetric ?? model.composer.metric
+        let spin = m?.lockedSpin ?? model.composer.spin
+        let bh = metric == "kerr" ? String(format: "Kerr a=%.2g", spin) : "Schwarzschild"
+        return "\(m?.title ?? "?") · \(bh)"
+    }
+
+    private var observerDetail: String {
+        String(format: "r=%.1f · %.1f° · fov %.0f°", Double(model.camera.state.radius),
+               model.camera.state.elevationDegrees, Double(model.camera.state.fov))
+    }
+
+    private var interpreterDetail: String {
+        switch model.composer.presentation {
+        case .cinema: return "Cinema · \(model.composer.look.title)"
+        case .eye: return "Human eye"
+        case .scientific: return "Scientific · linear"
+        }
+    }
+
+    private var outputDetail: String {
+        if model.isRunning { return "Rendering…" }
+        let (w, h) = model.composer.outputSize
+        return "\(w)×\(h) · \(model.composer.format.rawValue)"
     }
 
     private var chevron: some View {
@@ -711,14 +754,20 @@ private struct StopSlider: View {
     }
 }
 
-/// Left column: scene file, then the physics / observer / interpreter panels.
+/// Left column: the composer (scene-file sections) or the Classic panels.
 struct ControlColumn: View {
     @ObservedObject var model: LauncherModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ScenePanel(model: model)
-            if !model.sceneModeEnabled {
+            if model.sceneModeEnabled {
+                ComposerScenePanel(model: model)
+                ComposerPhysicsPanel(model: model)
+                ComposerObserverPanel(model: model)
+                ComposerInterpreterPanel(model: model)
+                ComposerOutputPanel(model: model)
+                ComposerAdvancedPanel(model: model)
+            } else {
                 BlackHolePanel(model: model)
                 SourceSummaryPanel(model: model)
                 SourceDataPanel(model: model)
@@ -752,192 +801,388 @@ struct RunColumn: View {
     }
 }
 
-/// Render a scene file (scenes/*.json) with a chosen output format, video
-/// length, and look / optics / exposure / sky overrides. The overrides are
-/// interpreter flags passed after the scene; the scene's physics is untouched.
-private struct ScenePanel: View {
+// MARK: - Composer panels (scene-file structure)
+
+private func sceneTitle(_ file: String) -> String {
+    let base = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+    return base.replacingOccurrences(of: "_", with: " ")
+        .replacingOccurrences(of: "w13 hero", with: "W13 hero")
+        .replacingOccurrences(of: "1080p", with: "· 1080p")
+        .replacingOccurrences(of: "video 4k", with: "· 4K video")
+        .replacingOccurrences(of: " 4k", with: " · 4K")
+}
+
+/// Start from a scene file; save the composition as one.
+private struct ComposerScenePanel: View {
     @ObservedObject var model: LauncherModel
-    @State private var advancedExpanded = false
+    @State private var saveMessage: String?
 
     var body: some View {
-        Panel("Scene file", accessory: {
-            Toggle("", isOn: $model.sceneModeEnabled)
-                .toggleStyle(.switch)
-                .controlSize(.mini)
+        Panel("Scene",
+              info: "The composer has the structure of a scene file (scenes/*.json): matter, physics, observer, interpreter and output. Start from a scene to load all of its values, change what you need, and save the result as a new scene that run_scene.sh or the renderer's --scene can run.") {
+            FormRow("Start from") {
+                Menu {
+                    ForEach(model.sceneFiles, id: \.self) { file in
+                        Button(sceneTitle(file)) { model.loadComposerScene(file) }
+                    }
+                } label: {
+                    Text(model.composer.baseScene.map(sceneTitle) ?? "Custom")
+                }
+                .fixedSize()
+            }
+            HStack(spacing: 8) {
+                Button {
+                    if let base = model.composer.baseScene { model.loadComposerScene(base) }
+                } label: {
+                    Label("Revert", systemImage: "arrow.uturn.backward")
+                }
+                .disabled(model.composer.baseScene == nil)
+                .help("Reload every value from the scene file")
+                Button {
+                    save()
+                } label: {
+                    Label("Save as scene…", systemImage: "square.and.arrow.down")
+                }
+                .help("Write this composition as a self-contained scene file")
+            }
+            .controlSize(.small)
+            if let saveMessage {
+                Note(saveMessage)
+            }
+        }
+    }
+
+    private func save() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.directoryURL = ProjectPaths.repositoryRoot.appendingPathComponent("scenes")
+        panel.nameFieldStringValue = "my_scene.json"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if let error = model.saveComposerScene(to: url) {
+            saveMessage = "Save failed: \(error)"
+        } else {
+            saveMessage = "Saved \(url.lastPathComponent). Run it with run_scene.sh -- --scene \(url.lastPathComponent)"
+        }
+    }
+}
+
+private struct ComposerPhysicsPanel: View {
+    @ObservedObject var model: LauncherModel
+
+    var body: some View {
+        Panel("Physics") {
+            FormRow("Matter") {
+                Picker("", selection: $model.composer.matterID) {
+                    Section("Data-backed") {
+                        ForEach(model.composerMatters.filter { $0.group == .data }) { m in
+                            Text(m.title).tag(m.id)
+                        }
+                    }
+                    Section("Analytic") {
+                        ForEach(model.composerMatters.filter { $0.group == .analytic }) { m in
+                            Text(m.title).tag(m.id)
+                        }
+                    }
+                }
                 .labelsHidden()
-                .help("Render a scene file instead of the panels below")
+            }
+            if let matter = model.composerMatter {
+                Note(matter.summary)
+                Text(matter.status)
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            FormRow("Metric") {
+                Picker("", selection: $model.composer.metric) {
+                    Text("Schwarzschild").tag("schwarzschild")
+                    Text("Kerr").tag("kerr")
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .disabled(model.composerMatter?.lockedMetric != nil)
+            }
+            if (model.composerMatter?.lockedMetric ?? model.composer.metric) == "kerr" {
+                FormRow("Spin") {
+                    if let locked = model.composerMatter?.lockedSpin {
+                        Text(String(format: "%.2g  (fixed by the data)", locked))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        HStack(spacing: 8) {
+                            Slider(value: $model.composer.spin, in: 0...0.998)
+                                .controlSize(.small)
+                            TextField("", value: $model.composer.spin, format: .number.precision(.fractionLength(0...3)))
+                                .textFieldStyle(.roundedBorder)
+                                .multilineTextAlignment(.trailing)
+                                .frame(width: 58)
+                        }
+                    }
+                }
+            }
+            FormRow("Disk radius") {
+                HStack(spacing: 6) {
+                    TextField("default", text: $model.composer.rcp)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 70)
+                    Text("r_s, outer edge").foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct ComposerObserverPanel: View {
+    @ObservedObject var model: LauncherModel
+
+    var body: some View {
+        Panel("Observer", accessory: {
+            Button {
+                model.resetPreviewCamera()
+            } label: {
+                Label("Reset", systemImage: "arrow.counterclockwise").font(.caption)
+            }
+            .buttonStyle(.borderless)
+            .help("Back to the scene's camera")
         }) {
-                if !model.sceneModeEnabled {
-                    Note("Off: the panels below drive the render. On: a scene file (scenes/*.json) does.")
-                } else {
-                    Picker("", selection: $model.sceneFile) {
-                        ForEach(model.sceneFiles, id: \.self) { file in
-                            Text(Self.sceneTitle(file)).tag(file)
+            PreviewSlider(label: "Distance",
+                          value: Binding(get: { Double(model.camera.state.radius) },
+                                         set: { model.setPreviewRadius($0) }),
+                          range: Double(model.camera.minRadius)...Double(model.camera.maxRadius),
+                          format: "%.1f")
+            PreviewSlider(label: "Azimuth",
+                          value: Binding(get: {
+                              let d = model.camera.state.azimuthDegrees
+                              return d - 360.0 * (d / 360.0).rounded()
+                          }, set: { model.setPreviewAzimuth($0) }),
+                          range: -180...180, format: "%.0f°")
+            PreviewSlider(label: "Elevation",
+                          value: Binding(get: { model.camera.state.elevationDegrees },
+                                         set: { model.setPreviewElevation($0) }),
+                          range: -86...86, format: "%.1f°")
+            PreviewSlider(label: "FOV",
+                          value: Binding(get: { Double(model.camera.state.fov) },
+                                         set: { model.setPreviewFov($0) }),
+                          range: 14...110, format: "%.1f°")
+            FormRow("Disk time") {
+                HStack(spacing: 6) {
+                    TextField("", value: $model.composer.diskTime, format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 80)
+                    Text(model.composer.format.isVideo ? "first video frame" : "snapshot")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
+private struct ComposerInterpreterPanel: View {
+    @ObservedObject var model: LauncherModel
+
+    var body: some View {
+        Panel("Interpreter",
+              info: "Everything here acts after the physical radiance is formed: presentation, look, exposure and optics. None of it changes the physics.") {
+            FormRow("Presentation") {
+                Picker("", selection: $model.composer.presentation) {
+                    ForEach(ComposerPresentation.allCases) { p in Text(p.rawValue).tag(p) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            switch model.composer.presentation {
+            case .cinema:
+                FormRow("Look") {
+                    Picker("", selection: $model.composer.look) {
+                        ForEach(ComposerLook.allCases) { l in Text(l.title).tag(l) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                FormRow("Bloom") {
+                    HStack(spacing: 6) {
+                        Toggle("", isOn: Binding(
+                            get: { model.composer.bloomRadius != nil },
+                            set: { model.composer.bloomRadius = $0 ? (model.composer.bloomRadius ?? 32) : nil }))
+                            .labelsHidden()
+                            .help("Set the bloom radius; off uses the look's default")
+                        if let r = model.composer.bloomRadius {
+                            Slider(value: Binding(get: { r }, set: { model.composer.bloomRadius = $0.rounded() }),
+                                   in: 1...256)
+                                .controlSize(.small)
+                            Text(String(format: "%.0f px", r))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 48, alignment: .trailing)
+                        } else {
+                            Text("Look default").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                FormRow("Diffraction") {
+                    Toggle("Off", isOn: $model.composer.diffractionOff)
+                }
+            case .eye:
+                Note("Human-eye output: photopic/mesopic adaptation and safe viewing, realistic look.")
+            case .scientific:
+                Note("Linear, display-neutral output for measurement.")
+            }
+            if model.composer.presentation != .eye {
+                FormRow("Exposure") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker("", selection: $model.composer.exposureFixed) {
+                            Text("Auto").tag(false)
+                            Text("Fixed").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                        if model.composer.exposureFixed {
+                            TextField("", text: $model.composer.exposureValue)
+                                .textFieldStyle(.roundedBorder)
+                                .help("Scene-linear multiplier (--exposure). 5.383e-09 is the W13 hero video value; a fixed value keeps a video from flickering.")
+                        }
+                    }
+                }
+            }
+            FormRow("Sky") {
+                Picker("", selection: $model.composer.sky) {
+                    ForEach(ComposerSky.allCases) { b in Text(b.rawValue).tag(b) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+        }
+    }
+}
+
+private struct ComposerOutputPanel: View {
+    @ObservedObject var model: LauncherModel
+
+    var body: some View {
+        Panel("Output") {
+            FormRow("Format") {
+                Picker("", selection: $model.composer.format) {
+                    ForEach(SceneOutputFormat.allCases) { f in Text(f.rawValue).tag(f) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            FormRow("Size") {
+                Picker("", selection: $model.composer.resolution) {
+                    ForEach(ComposerResolution.allCases) { r in Text(r.rawValue).tag(r) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            if model.composer.resolution == .custom {
+                FormRow("Custom") {
+                    HStack(spacing: 6) {
+                        TextField("W", value: $model.composer.customWidth, format: .number)
+                            .textFieldStyle(.roundedBorder).frame(width: 66)
+                        Text("×").foregroundStyle(.secondary)
+                        TextField("H", value: $model.composer.customHeight, format: .number)
+                            .textFieldStyle(.roundedBorder).frame(width: 66)
+                    }
+                }
+            }
+            FormRow("Supersample") {
+                Picker("", selection: $model.composer.supersample) {
+                    Text("1×").tag(1)
+                    Text("2×").tag(2)
+                    Text("4×").tag(4)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .help("Traced at N× the size and averaged down (--downsample)")
+            }
+            if model.composer.format.isVideo {
+                FormRow("Length") {
+                    HStack(spacing: 6) {
+                        TextField("", value: $model.composer.videoSeconds, format: .number)
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 60)
+                        Text("seconds").foregroundStyle(.secondary)
+                    }
+                }
+                FormRow("Frame rate") {
+                    Picker("", selection: $model.composer.videoFPS) {
+                        Text("24").tag(24.0)
+                        Text("30").tag(30.0)
+                        Text("60").tag(60.0)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                FormRow("Speed") {
+                    Picker("", selection: $model.composer.speed) {
+                        ForEach([0.25, 0.5, 1.0, 2.0, 4.0, 8.0], id: \.self) { v in
+                            Text(v == 1 ? "Real time" : String(format: "%g× real time", v)).tag(v)
                         }
                     }
                     .labelsHidden()
-                    .help("Physics, camera and framing come from the scene file")
-
-                    section("Output") {
-                        FormRow("Format") {
-                            Picker("", selection: $model.sceneOutputFormat) {
-                                ForEach(SceneOutputFormat.allCases) { f in Text(f.rawValue).tag(f) }
-                            }
-                            .labelsHidden()
-                        }
-                        if model.sceneOutputFormat.isVideo {
-                            FormRow("Length") {
-                                HStack(spacing: 6) {
-                                    TextField("", value: $model.sceneVideoSeconds, format: .number)
-                                        .textFieldStyle(.roundedBorder)
-                                        .multilineTextAlignment(.trailing)
-                                        .frame(width: 60)
-                                    Text("seconds").foregroundStyle(.secondary)
-                                }
-                            }
-                            FormRow("Frame rate") {
-                                Picker("", selection: $model.sceneVideoFPS) {
-                                    Text("24").tag(24.0)
-                                    Text("30").tag(30.0)
-                                    Text("60").tag(60.0)
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .fixedSize()
-                            }
-                            FormRow("Speed") {
-                                Picker("", selection: $model.sceneSpeed) {
-                                    ForEach([0.25, 0.5, 1.0, 2.0, 4.0, 8.0], id: \.self) { v in
-                                        Text(v == 1 ? "Real time" : String(format: "%g× real time", v)).tag(v)
-                                    }
-                                }
-                                .labelsHidden()
-                                .help("Disk rotation speed relative to W13 real time (0.0475758 disk time per 30 fps frame)")
-                            }
-                            FormRow("Start") {
-                                HStack(spacing: 6) {
-                                    TextField("", value: $model.sceneVideoStartTime, format: .number)
-                                        .textFieldStyle(.roundedBorder)
-                                        .frame(width: 90)
-                                    Text("disk time").foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        FormRow("File") {
-                            TextField("output.png", text: $model.outputPath)
-                                .textFieldStyle(.roundedBorder)
-                                .help("A video is written next to this PNG as .mp4; the PNG shows the first frame")
-                        }
-                        Text(summary)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    section("Look") {
-                        FormRow("Look") {
-                            Picker("", selection: $model.sceneLook) {
-                                ForEach(SceneLookOverride.allCases) { l in Text(l.rawValue).tag(l) }
-                            }
-                            .labelsHidden()
-                        }
-                        FormRow("Bloom") {
-                            HStack(spacing: 6) {
-                                Toggle("", isOn: $model.sceneBloomOverride)
-                                    .labelsHidden()
-                                    .help("Override the scene's bloom radius")
-                                if model.sceneBloomOverride {
-                                    Slider(value: $model.sceneBloomRadius, in: 1...256)
-                                    Text(String(format: "%.0f px", model.sceneBloomRadius))
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                        .frame(width: 48, alignment: .trailing)
-                                } else {
-                                    Text("Scene").foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                        FormRow("Diffraction") {
-                            Toggle("Off", isOn: $model.sceneDiffractionOff)
-                        }
-                        FormRow("Exposure") {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Picker("", selection: $model.sceneExposureFixed) {
-                                    Text("Scene").tag(false)
-                                    Text("Fixed").tag(true)
-                                }
-                                .pickerStyle(.segmented)
-                                .labelsHidden()
-                                .fixedSize()
-                                if model.sceneExposureFixed {
-                                    TextField("", text: $model.sceneExposureValue)
-                                        .textFieldStyle(.roundedBorder)
-                                        .help("Scene-linear multiplier (--exposure). 5.383e-09 is the W13 hero video value; a fixed value keeps a video from flickering.")
-                                }
-                            }
-                        }
-                        FormRow("Sky") {
-                            Picker("", selection: $model.sceneBackground) {
-                                ForEach(SceneBackgroundOverride.allCases) { b in Text(b.rawValue).tag(b) }
-                            }
-                            .labelsHidden()
-                        }
-                    }
-
-                    DisclosureGroup("Advanced", isExpanded: $advancedExpanded) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            pathField("MRI library", text: $model.sceneMRILibraryPath)
-                            pathField("Sky catalog", text: $model.sceneSkyCatalogPath)
-                            Toggle("Skip build", isOn: $model.noBuild)
-                        }
-                        .padding(.top, 6)
-                    }
-                    .font(.callout)
-
-                    if let reason = model.scenePlan.admissionError {
-                        Label(reason, systemImage: "exclamationmark.triangle.fill")
-                            .font(.caption)
-                            .foregroundStyle(.orange)
-                    } else if model.sceneVideoPath != nil {
-                        Button {
-                            model.revealSceneVideo()
-                        } label: {
-                            Label("Show video in Finder", systemImage: "folder")
-                        }
-                        .controlSize(.small)
-                        .disabled(model.isRunning)
-                    }
+                    .fixedSize()
+                    .help("Disk rotation speed relative to W13 real time (0.0475758 disk time per 30 fps frame)")
                 }
+            }
+            FormRow("File") {
+                TextField("output.png", text: $model.outputPath)
+                    .textFieldStyle(.roundedBorder)
+                    .help("A video is written next to this PNG as .mp4; the PNG shows the first frame")
+            }
+            Text(summary)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let reason = model.composerAdmissionError {
+                Label(reason, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            } else if model.sceneVideoPath != nil {
+                Button {
+                    model.revealSceneVideo()
+                } label: {
+                    Label("Show video in Finder", systemImage: "folder")
+                }
+                .controlSize(.small)
+                .disabled(model.isRunning)
+            }
         }
     }
 
     private var summary: String {
+        let (w, h) = model.composer.outputSize
+        let ss = model.composer.supersample
         let name = ((model.outputPath as NSString).deletingPathExtension as NSString).lastPathComponent
-        if model.sceneOutputFormat.isVideo {
-            let n = RenderCommandPlanner.sceneVideoFrameCount(model.sceneInputs(build: false))
-            let kind = model.sceneOutputFormat == .videoHDR ? "HDR10 (PQ, 1000 nits)" : "SDR 10-bit"
-            return "\(n) frames · \(kind) → \(name).mp4"
+        let size = ss > 1 ? "\(w)×\(h), traced at \(w * ss)×\(h * ss)" : "\(w)×\(h)"
+        if model.composer.format.isVideo {
+            let n = Composer.videoFrameCount(model.composer)
+            let kind = model.composer.format == .videoHDR ? "HDR10" : "SDR 10-bit"
+            return "\(size) · \(n) frames · \(kind) → \(name).mp4"
         }
-        switch model.sceneOutputFormat {
-        case .png16HDR: return "HDR10 PNG (PQ, 1000 nits) → \(name).png"
-        case .png16: return "16-bit PNG → \(name).png"
-        default: return "8-bit PNG → \(name).png"
+        switch model.composer.format {
+        case .png16HDR: return "\(size) · HDR10 PNG (PQ, 1000 nits)"
+        case .png16: return "\(size) · 16-bit PNG"
+        default: return "\(size) · 8-bit PNG"
         }
     }
+}
 
-    private static func sceneTitle(_ file: String) -> String {
-        let base = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
-        return base.replacingOccurrences(of: "_", with: " ")
-            .replacingOccurrences(of: "w13 hero", with: "W13 hero")
-            .replacingOccurrences(of: "1080p", with: "· 1080p")
-            .replacingOccurrences(of: "video 4k", with: "· 4K video")
-            .replacingOccurrences(of: " 4k", with: " · 4K")
-    }
+private struct ComposerAdvancedPanel: View {
+    @ObservedObject var model: LauncherModel
+    @State private var expanded = false
 
-    @ViewBuilder
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SubHeading(title)
-            content()
+    var body: some View {
+        Panel("Advanced") {
+            DisclosureGroup("Data, catalogs and build", isExpanded: $expanded) {
+                VStack(alignment: .leading, spacing: 8) {
+                    pathField("MRI V2 library", text: $model.sceneMRILibraryPath)
+                    pathField("Sky catalog", text: $model.sceneSkyCatalogPath)
+                    Toggle("Skip build", isOn: $model.noBuild)
+                }
+                .padding(.top, 6)
+            }
+            .font(.callout)
         }
     }
 
@@ -1203,6 +1448,7 @@ private struct PreviewControlsPanel: View {
                 .labelsHidden()
             }
             Toggle("Re-render automatically", isOn: $model.autoPreview)
+            if !model.sceneModeEnabled {
             HStack {
                 SubHeading("Viewpoint")
                 Spacer()
@@ -1215,6 +1461,7 @@ private struct PreviewControlsPanel: View {
                 .buttonStyle(.borderless)
             }
             cameraControls
+            }
         }
     }
 
