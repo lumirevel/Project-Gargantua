@@ -1348,8 +1348,22 @@ final class LauncherModel: ObservableObject {
         previewServeCmdPrefix + UUID().uuidString + ".txt"
     }
 
+    /// Catalog stars need a pixel well below a catalog cell (1.4 deg): under
+    /// about 960 px across the frame the renderer switches demagnified sky to
+    /// the cell-mean surface brightness, and bright stars show as cell-sized
+    /// patches. With a catalog sky the settled preview frame is at least this
+    /// wide; drag frames stay small.
+    static let catalogPreviewMinWidth = 960
+
+    private var activeRefineLadder: [Int] {
+        let ladder = previewQuality.refineLadder
+        guard sceneModeEnabled, composer.sky.usesCatalog,
+              (ladder.last ?? 0) < Self.catalogPreviewMinWidth else { return ladder }
+        return Array(ladder.dropLast()) + [Self.catalogPreviewMinWidth]
+    }
+
     func refinePreview() {
-        refineLadderWidths = previewQuality.refineLadder
+        refineLadderWidths = activeRefineLadder
         guard let first = refineLadderWidths.first else {
             ladderActive = false
             sendPreview(width: previewQuality.refineWidth, fast: false)

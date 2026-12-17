@@ -1070,7 +1070,7 @@ private struct ComposerInterpreterPanel: View {
                     }
                     .help("Display gain on the catalog stars only (--sky-catalog-gain); the disk and the physics are unchanged. 20× is the renderer default.")
                 }
-                Note("A display choice: real catalog stars, lensed by the hole, brightened so they show next to the disk. At physical brightness (Absolute) they are about 15 stops too faint at this exposure. The low-resolution preview shows them brighter and blockier near the ring; the final render spreads the same light over more pixels.")
+                Note("A display choice: real catalog stars, lensed by the hole, brightened so they show next to the disk. At physical brightness (Absolute) they are about 15 stops too faint at this exposure. While you drag, the small preview frames show stars as patches; the settled preview is rendered at least 960 px wide, where they are points.")
             }
         }
     }
