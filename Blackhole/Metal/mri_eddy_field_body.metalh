@@ -5,28 +5,35 @@
 // constants from the per-frame mode table where it covers the
 // (band, layer, generation).  One body, so the field has one definition.
 
-// Mode sum math (docs/realism/29_mri_eddy_field_fast_math_v1.md):
+// Mode sum math (docs/realism/29_mri_eddy_field_fast_math_v1.md, v2):
 // BH_MRI_EDDY_FAST 1 (default) uses fast::exp for the damping and a
-// polynomial sin of the phase in turns; 0 compiles the exact expressions.
+// polynomial sin after a Cody-Waite reduction; 0 compiles the exact
+// expressions.
 #ifndef BH_MRI_EDDY_FAST
 #define BH_MRI_EDDY_FAST 1
 #endif
-#if BH_MRI_EDDY_FAST && !defined(BH_SIN_TURNS_V1)
-#define BH_SIN_TURNS_V1
-// sin(2 pi t) for t in [-0.5, 0.5]: fold to [-0.25, 0.25] (sin(pi - x) =
-// sin x), then the degree-11 odd Taylor polynomial in x = 2 pi t,
-// |x| <= pi/2 (float32 max abs error 2.1e-7, doc 29 E0).
-static inline float bh_sin_turns_v1(float t) {
-    float h = (t > 0.25) ? 0.5 - t : ((t < -0.25) ? -0.5 - t : t);
-    float x = 6.283185307179586 * h;
-    float x2 = x * x;
-    float p = -2.5052108e-8;
-    p = fma(p, x2, 2.7557319e-6);
-    p = fma(p, x2, -1.9841270e-4);
-    p = fma(p, x2, 8.3333333e-3);
-    p = fma(p, x2, -1.6666667e-1);
-    p = fma(p, x2, 1.0);
-    return x * p;
+#if BH_MRI_EDDY_FAST && !defined(BH_SIN_CW_V2)
+#define BH_SIN_CW_V2
+// sin(x) for any float x up to |x| ~ 1e5: k = rint(x / 2 pi);
+// r = x - k 2pi_hi - k 2pi_lo (two fma, so r keeps the float input's
+// accuracy; a plain x / 2 pi - rint loses ~|x| 2^-24 turns and biased
+// grazing views in doc 29 v1); fold to [-pi/2, pi/2] with a two-part pi;
+// degree-11 odd Taylor polynomial (max abs error 2.0e-7, doc 29 E0 v2).
+static inline float bh_sin_cw_v2(float x) {
+    float k = rint(x * 0.15915494309189535);
+    float r = fma(-k, 6.28318548202514648, x);
+    r = fma(-k, -1.7484556025237907e-7, r);
+    // pi = 3.1415927410125732 + (-8.742278012618954e-8)
+    r = (r > 1.5707963267948966) ? (3.1415927410125732 - r) + (-8.742278012618954e-8)
+      : ((r < -1.5707963267948966) ? (-3.1415927410125732 - r) - (-8.742278012618954e-8) : r);
+    float r2 = r * r;
+    float q = -2.5052108e-8;
+    q = fma(q, r2, 2.7557319e-6);
+    q = fma(q, r2, -1.9841270e-4);
+    q = fma(q, r2, 8.3333333e-3);
+    q = fma(q, r2, -1.6666667e-1);
+    q = fma(q, r2, 1.0);
+    return r * q;
 }
 #endif
 
@@ -147,11 +154,8 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
 #if BH_MRI_EDDY_FAST
                 float damp = fast::exp(-0.5 * kEff2 / (kCut * kCut));
                 float amp = env * w;
-                // Phase in turns, reduced to [-0.5, 0.5], then the odd
-                // polynomial for sin(2 pi t).
-                float turns = hP + (kr * lnr + m * (phi - omega * age)) * 0.15915494309189535;
-                float t = turns - rint(turns);
-                delta += amp * damp * bh_sin_turns_v1(t);
+                float phase = twoPi * hP + kr * lnr + m * (phi - omega * age);
+                delta += amp * damp * bh_sin_cw_v2(phase);
 #else
                 float damp = exp(-0.5 * kEff2 / (kCut * kCut));
                 float amp = env * w;
