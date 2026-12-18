@@ -2040,6 +2040,11 @@ static inline float4 disk_mri_eddy_mode_table_header1_v1(constant Params& P) {
 #undef MRI_EDDY_FIELD_TABLE
 
 #if defined(BH_MRI_EDDY_MODE_TABLE_KERNEL) && (BH_MRI_EDDY_MODE_TABLE_KERNEL)
+#if BH_MRI_EDDY_FAST
+// Present only in a fast-math build (docs/realism/29): the host checks the
+// loaded library for it and logs which field math the renderer runs.
+kernel void mriEddyFastMathMarkerV1(device uint* out [[buffer(0)]]) { out[0] = 29u; }
+#endif
 // Fills the per-frame mode table (docs/realism/26), one thread per texel.
 kernel void mriEddyModeTableV1(constant Params& P [[buffer(0)]],
                                texture2d<float, access::write> outTex [[texture(0)]],

@@ -624,6 +624,9 @@ enum RenderSetup {
             "metal library policy=\(loadedLibrary.loadPolicy), " +
             "sha256=\(loadedLibrary.sha256), path=\(loadedLibrary.path)"
         )
+        // docs/realism/29: the fast-math field build carries a marker kernel.
+        let eddyFastMath = library.functionNames.contains("mriEddyFastMathMarkerV1")
+        print("[swift] mri-eddy field math: \(eddyFastMath ? "fast" : "exact")")
         let grmhdUnitsReadbackPipeline: MTLComputePipelineState?
         if config.grmhdUnitsReadbackPath.isEmpty {
             grmhdUnitsReadbackPipeline = nil

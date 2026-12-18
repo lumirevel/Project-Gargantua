@@ -5,6 +5,31 @@
 // constants from the per-frame mode table where it covers the
 // (band, layer, generation).  One body, so the field has one definition.
 
+// Mode sum math (docs/realism/29_mri_eddy_field_fast_math_v1.md):
+// BH_MRI_EDDY_FAST 1 (default) uses fast::exp for the damping and a
+// polynomial sin of the phase in turns; 0 compiles the exact expressions.
+#ifndef BH_MRI_EDDY_FAST
+#define BH_MRI_EDDY_FAST 1
+#endif
+#if BH_MRI_EDDY_FAST && !defined(BH_SIN_TURNS_V1)
+#define BH_SIN_TURNS_V1
+// sin(2 pi t) for t in [-0.5, 0.5]: fold to [-0.25, 0.25] (sin(pi - x) =
+// sin x), then the degree-11 odd Taylor polynomial in x = 2 pi t,
+// |x| <= pi/2 (float32 max abs error 2.1e-7, doc 29 E0).
+static inline float bh_sin_turns_v1(float t) {
+    float h = (t > 0.25) ? 0.5 - t : ((t < -0.25) ? -0.5 - t : t);
+    float x = 6.283185307179586 * h;
+    float x2 = x * x;
+    float p = -2.5052108e-8;
+    p = fma(p, x2, 2.7557319e-6);
+    p = fma(p, x2, -1.9841270e-4);
+    p = fma(p, x2, 8.3333333e-3);
+    p = fma(p, x2, -1.6666667e-1);
+    p = fma(p, x2, 1.0);
+    return x * p;
+}
+#endif
+
 // dn: field / sqrt(undamped variance); vn: damped / undamped variance, so
 // dn / sqrt(vn) ~ N(0, 1).  Returns false where the field is undefined
 // (inside r_in, or a degenerate basis); callers then use the unmodulated disk.
@@ -119,10 +144,20 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                 float kr = md.x, m = md.y, w = md.z, hP = md.w;
                 float krEff = kr + m * age * shearRate;
                 float kEff2 = krEff * krEff + m * m;
+#if BH_MRI_EDDY_FAST
+                float damp = fast::exp(-0.5 * kEff2 / (kCut * kCut));
+                float amp = env * w;
+                // Phase in turns, reduced to [-0.5, 0.5], then the odd
+                // polynomial for sin(2 pi t).
+                float turns = hP + (kr * lnr + m * (phi - omega * age)) * 0.15915494309189535;
+                float t = turns - rint(turns);
+                delta += amp * damp * bh_sin_turns_v1(t);
+#else
                 float damp = exp(-0.5 * kEff2 / (kCut * kCut));
                 float amp = env * w;
                 float phase = twoPi * hP + kr * lnr + m * (phi - omega * age);
                 delta += amp * damp * sin(phase);
+#endif
                 varDamped += 0.5 * amp * amp * damp * damp;
                 varRef += 0.5 * amp * amp;
             }
