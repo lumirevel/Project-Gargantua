@@ -524,7 +524,39 @@ enum ParamsBuilder {
     // depend on time: mri-eddy (profile 8) without porosity, whose gap test
     // runs in the tracer.  KS volume route: every frame is traced, batches
     // share a path cache (docs/realism/27).
-    let diskTimeSweepSpec = stringArg("--disk-time-sweep", default: "")
+    // --disk-time-sweep-seconds S [--disk-time-speed X]: S seconds at
+    // --video-fps, from --disk-time, with the disk turning at X times its
+    // real rate (default 1). One disk-time unit is sqrt(2) r_s / c seconds of
+    // coordinate time (as the shutter window), so the real rate follows from
+    // --bh-mass: c / (sqrt(2) r_s) units per second. This is how videos are
+    // timed; --disk-time-sweep T0:T1:DT sets the times by hand instead.
+    let diskTimeSweepSeconds = doubleArg("--disk-time-sweep-seconds", default: 0)
+    let diskTimeSpeed = doubleArg("--disk-time-speed", default: 1)
+    let diskTimeSweepSpec: String = {
+        let manual = stringArg("--disk-time-sweep", default: "")
+        let timed = cliArguments.contains("--disk-time-sweep-seconds")
+        if cliArguments.contains("--disk-time-speed") && !timed {
+            fail("--disk-time-speed needs --disk-time-sweep-seconds", code: 2)
+        }
+        guard timed else { return manual }
+        guard manual.isEmpty else {
+            fail("--disk-time-sweep-seconds and --disk-time-sweep are exclusive", code: 2)
+        }
+        let fps = doubleArg("--video-fps", default: 30)
+        guard diskTimeSweepSeconds > 0, diskTimeSweepSeconds.isFinite, fps > 0, fps.isFinite else {
+            fail("--disk-time-sweep-seconds and --video-fps must be > 0", code: 2)
+        }
+        guard diskTimeSpeed > 0, diskTimeSpeed.isFinite else { fail("--disk-time-speed must be > 0", code: 2) }
+        let rs = 2.0 * 6.67430e-11 * visibleBhMassArg / (299_792_458.0 * 299_792_458.0)
+        let realPerSecond = 299_792_458.0 / (2.0.squareRoot() * rs)
+        let dt = diskTimeSpeed * realPerSecond / fps
+        let n = max(1, Int((diskTimeSweepSeconds * fps).rounded()))
+        // T1 half a step past the last frame, so rounding never drops it.
+        let t1 = diskFlowTimeArg + (Double(n - 1) + 0.5) * dt
+        print(String(format: "disk-time-sweep: %d frames, %.6g s at %.6g fps, disk-time step %.9g (%.6g x real time, %.9g disk-time per second)",
+                     n, Double(n) / fps, fps, dt, diskTimeSpeed, realPerSecond))
+        return String(format: "%.17g:%.17g:%.17g", diskFlowTimeArg, t1, dt)
+    }()
     let diskTimeSweepDir = stringArg("--disk-time-sweep-dir", default: "")
     // --disk-time-sweep-start K resumes a sweep: frames K..n-1 of the same
     // T0:T1:DT list, at the same times and with the same global file names.
