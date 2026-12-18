@@ -150,3 +150,63 @@ Estimated run time on an idle machine: about 2 hours (V5 about 1 hour).
   time; at 1080p more bands are needed.
 - Dense 4096-ray chunks are near the GPU watchdog on this shared machine; a
   recovery is retried and logged, not hidden.
+
+## Result v1 (2026-12-19): FAIL (X2 on V3; V5 X2 / X3 not scorable)
+
+Product `1f519e7` (code) on contract commit `343716f`; parent `8408d53`.  Both
+built from clean trees (no uncommitted file under `Blackhole/`) into
+isolated derived data with the same toolchain (Xcode 27.3, macOS 27.3; the
+machine had rebooted, no GUI or other GPU client running).  Runner, logs and
+scores: ~/bh_toolchain/val30 (`run.py`, `rerun.py`, `score.py`,
+`runs.jsonl`, `score.json`).
+
+| gate | result |
+| --- | --- |
+| X0 | PASS: V1 S2 sweep (4 frames), V1 `--ssaa 2` still and V1 `--adaptive-ssaa 0.1` still byte-identical parent vs product |
+| X1 | PASS: every A, A0 frame (V1 - V4, two A runs each) and every V5 A frame byte-identical to its P render |
+| X2 | FAIL on V3 (see table); V1, V2, V4 pass; V5 not scorable |
+| X3 | V1 - V4 PASS (0.749, 0.870, 0.425, 0.826); V5 not scorable |
+
+X2 per pair (flicker / motion mean, fraction 8-bit > 2, max 8-bit), limits
+0.05, 1e-3, 12:
+
+| scene | 0 -> 1 | 1 -> 2 | 2 -> 3 |
+| --- | --- | --- | --- |
+| V1 | 0.020, 6.5e-5, 4 | 0.020, 5.6e-5, 4 | 0.019, 5.6e-5, 4 |
+| V2 | 0.034, 1.1e-4, 5 | 0.034, 1.2e-4, 5 | 0.034, 1.5e-4, 4 |
+| V3 | **0.091**, 4.3e-6, 3 | **0.094**, 1.3e-5, 3 | **0.095**, 4.3e-6, 4 |
+| V4 | 0.013, 8.7e-5, 5 | 0.013, 5.2e-5, 6 | 0.013, 6.1e-5, 5 |
+
+V3 (spin -0.5, camZ 1.5, fov 30, grazing): the absolute extra flicker
+(mean 4.1e-5 of p99) is inside the dev range (1.9e-5 .. 1.1e-4), but the
+frame-to-frame motion is small (mean 4.5e-4 of p99, V1 1.2e-3) and the still
+error is larger (|A - S2| mean 1.4e-4, V1 4.7e-5), so the relative mean
+gate fails.  The visible measures on V3 are the smallest of all scenes
+(at most 3 pixels of 230 400 above 2 codes, max 4 codes).  None of the dev
+cameras had motion this low; the characterization did not cover it.
+
+V5 (1920 x 1080, the video shape): the S2 sweep reference, which is the
+current video path without this change (SSAA 2 + path cache, no adaptive),
+did not complete cleanly in four runs: rc 3 (GPU hang), rc 0 with cancelled
+tiles and in-flight backoff, rc 3, rc 3 (walls 1191, 1436, 346, 1344 s).
+Its frames hold 178 - 180 zeroed 64 x 64 raw tiles each, so X2 and X3 on V5
+cannot be scored (the scorer's V5 numbers, 0.174 / 1.4e-3 / 99 and ratio
+0.309, compare against a damaged reference and are void).  `run.py` did not
+rerun the first rc 3 attempt; `rerun.py` applied the contract's rerun rule
+and kept the first log (`V5_S2_0.first_rc3.try0.log`).  The adaptive V5
+runs completed: A sweep 416 s on its third try (two tries had retried
+chunks), P renders 158 - 163 s each.
+
+Not changed after the result: thresholds, scenes, tau.  A follow-up needs a
+contract v2 written before its run.
+
+Findings to carry into v2 or a separate ticket:
+
+- The relative mean gate is ill-conditioned when frame-to-frame motion is
+  small; an absolute scale (fraction of p99) or the 8-bit measures alone
+  would have to be characterized on low-motion grazing views first.
+- The 1080p SSAA 2 path-cache sweep (current video path, unchanged here)
+  hangs the GPU on this machine; this is a pre-existing problem of the
+  reference path, not of the adaptive path, and blocks any 1080p comparison
+  against it.  Standalone SSAA 2 stills are byte-identical to sweep frames
+  (doc 27) and could serve as the V5 flicker reference.
