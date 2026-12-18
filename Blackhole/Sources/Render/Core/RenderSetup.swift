@@ -811,10 +811,12 @@ enum RenderSetup {
         if config.ksPrimaryCandidateEnabled {
             traceKernelBase = "renderBHKSCartesianPrimaryCandidate"
         } else {
-            traceKernelBase = config.volumePathCacheSweep
-                ? "renderBHClassicPathCache"
-                : (config.adaptiveSSAATau > 0
-                    ? "renderBHClassicAdaptive"
+            // Adaptive SSAA first: in a volume sweep it carries the path cache
+            // itself (docs/realism/30).
+            traceKernelBase = config.adaptiveSSAATau > 0
+                ? "renderBHClassicAdaptive"
+                : (config.volumePathCacheSweep
+                    ? "renderBHClassicPathCache"
                     : (config.rayBundleActive ? "renderBHBundle" : "renderBHClassic"))
         }
         // Global kernels write at full-frame indices into the frame collision

@@ -42,6 +42,9 @@ struct RenderAdaptiveSSAABindingV1 {
 enum RenderAdaptiveSSAA {
     static let chunkRays = Int(ProcessInfo.processInfo.environment["BH_ADAPTIVE_CHUNK"] ?? "") ?? 4096
     static let noRefine = UInt32.max
+    /// Path-cache pool planned per ray slot in a sweep: S1 asked ~6.7 chunks
+    /// (17 KB) per base ray and ~7 per refine ray.
+    static let plannedPoolBytesPerRay = 24 * 1024
 
     static func run(
         tau: Double,
@@ -84,30 +87,17 @@ enum RenderAdaptiveSSAA {
             fail("--adaptive-ssaa needs the tiled collision64 trace path", code: 2)
         }
 
-        // Blocks in tile order (orderTile x orderTile blocks), so a dense
-        // chunk covers a compact patch of the image: a chunk's GPU time
-        // follows its slowest rays, and a chunk spanning whole rows would
-        // nearly always contain the most expensive region.
-        var order: [UInt32] = []
-        order.reserveCapacity(blocks)
-        let orderTile = 64
-        for ty in stride(from: 0, to: bh, by: orderTile) {
-            for tx in stride(from: 0, to: bw, by: orderTile) {
-                for y in ty..<min(ty + orderTile, bh) {
-                    for x in tx..<min(tx + orderTile, bw) {
-                        order.append(UInt32(y * bw + x))
-                    }
-                }
-            }
-        }
+        let order = tileOrder(bw: bw, bh: bh)
         guard let orderBuf = makeBuffer(device, order, untrackedShared) else {
             fail("--adaptive-ssaa: cannot allocate the block order")
         }
 
         // Pass A: dense base rays, then assemble (every block = its centre ray).
         let startA = Date()
-        try dense(template: template, mode: 1, count: blocks, baseWidth: bw,
-                  base: base, list: orderBuf, refine: refineDummy)
+        let cacheOff = try VolumePathCacheV1.offBinding(device: device)
+        try dense(template: template, mode: 1, range: 0..<blocks, baseWidth: bw,
+                  base: base, list: orderBuf, refine: refineDummy,
+                  pathCache: cacheOff, subset: refineNone)
         var inputA = makeTraceInput(params)
         inputA.adaptive = RenderAdaptiveSSAABindingV1(
             baseWidth: bw, base: base, blockRefine: refineNone, refine: refineDummy
@@ -116,26 +106,8 @@ enum RenderAdaptiveSSAA {
         let secondsA = Date().timeIntervalSince(startA)
 
         // Flags from the base samples (top-left raw pixel of each block).
-        try linearOutHandle.synchronize()
-        let data = try Data(contentsOf: linearURL, options: .alwaysMapped)
-        let expected = width * height * linearStride
-        guard data.count >= expected else {
-            fail("--adaptive-ssaa: base pass wrote \(data.count) bytes, expected \(expected)")
-        }
-        var lum = [Double](repeating: 0, count: blocks)
-        var cls = [UInt8](repeating: 0, count: blocks)
-        data.withUnsafeBytes { raw in
-            let f = raw.bindMemory(to: Float.self)
-            for by in 0..<bh {
-                for bx in 0..<bw {
-                    let i = ((2 * by) * width + 2 * bx) * 4
-                    let r = Double(f[i]), g = Double(f[i + 1]), b = Double(f[i + 2])
-                    let w = f[i + 3]
-                    lum[by * bw + bx] = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                    cls[by * bw + bx] = w >= 0 ? 0 : (w <= -2.5 ? 2 : 1)
-                }
-            }
-        }
+        let (lum, cls) = try baseSamples(linearOutHandle: linearOutHandle, linearURL: linearURL,
+                                         width: width, height: height, linearStride: linearStride)
         let flags = flagBlocks(lum: lum, cls: cls, bw: bw, bh: bh, tau: tau)
         var flagged: [UInt32] = []
         flagged.reserveCapacity(blocks / 4)
@@ -152,8 +124,9 @@ enum RenderAdaptiveSSAA {
                                              options: untrackedPrivate) else {
             fail("--adaptive-ssaa: cannot allocate \(4 * flagged.count) refine records")
         }
-        try dense(template: template, mode: 2, count: 4 * flagged.count, baseWidth: bw,
-                  base: base, list: flaggedBuf, refine: refine)
+        try dense(template: template, mode: 2, range: 0..<(4 * flagged.count), baseWidth: bw,
+                  base: base, list: flaggedBuf, refine: refine,
+                  pathCache: cacheOff, subset: refineNone)
         var inputB = makeTraceInput(params)
         inputB.adaptive = RenderAdaptiveSSAABindingV1(
             baseWidth: bw, base: base, blockRefine: blockRefineBuf, refine: refine
@@ -169,6 +142,286 @@ enum RenderAdaptiveSSAA {
         return result
     }
 
+    /// One frame of a `--disk-time-sweep` batch (docs/realism/30).
+    struct SweepFrame {
+        let params: PackedParams
+        let linearURL: URL
+        let linearOutHandle: FileHandle?
+        let makeTraceInput: (PackedParams) -> RenderTracePhaseInput
+    }
+
+    /// Adaptive SSAA 2 over a batch of frames of a static-camera disk-time
+    /// sweep, with the KS volume path cache (docs/realism/30).  Every frame
+    /// gets exactly what `run` gives it on its own: the same base rays, its
+    /// own flags and its own refined blocks.  The rays are indexed by slot
+    /// (base: position in tile order; refine: 4 x union index + sub-pixel,
+    /// over the union of the batch's flagged blocks) and processed in bands
+    /// of `cache.bandRows` slots: the first frame of the batch traces every
+    /// slot of the band fresh and records it, the other frames replay their
+    /// own rays.  `cache == nil` (BH_PATH_CACHE=0) traces every ray fresh.
+    static func runSweepBatch(
+        tau: Double,
+        frames: [SweepFrame],
+        width: Int,
+        height: Int,
+        linearStride: Int,
+        device: MTLDevice,
+        cache: VolumePathCacheV1?,
+        refreshModeTable: (PackedParams) -> Void
+    ) throws -> [RenderTracePhaseResult] {
+        guard !frames.isEmpty else { return [] }
+        guard linearStride == MemoryLayout<SIMD4<Float>>.stride else {
+            fail("--adaptive-ssaa requires the float4 linear HDR layout (stride \(linearStride))", code: 2)
+        }
+        guard width % 2 == 0, height % 2 == 0 else {
+            fail("--adaptive-ssaa needs an even SSAA 2 raw grid (\(width) x \(height))", code: 2)
+        }
+        let bw = width / 2
+        let bh = height / 2
+        let blocks = bw * bh
+        let n = frames.count
+        let recordStride = MemoryLayout<CollisionInfo>.stride
+        let untrackedPrivate: MTLResourceOptions = [.storageModePrivate, .hazardTrackingModeUntracked]
+        let untrackedShared: MTLResourceOptions = [.storageModeShared, .hazardTrackingModeUntracked]
+        let templates = frames.map { $0.makeTraceInput($0.params) }
+        for t in templates {
+            guard !t.directLinearEnabled,
+                  !t.useInMemoryCollisions, t.params.rayBundleSSAA == 0 else {
+                fail("--adaptive-ssaa needs the tiled collision64 trace path", code: 2)
+            }
+        }
+        let cacheOff = try VolumePathCacheV1.offBinding(device: device)
+        let noneIndex = [UInt32](repeating: noRefine, count: blocks)
+        guard let refineNone = makeBuffer(device, noneIndex, untrackedShared),
+              let refineDummy = device.makeBuffer(length: recordStride, options: untrackedPrivate) else {
+            fail("--adaptive-ssaa: cannot allocate the refine index")
+        }
+        var bases: [MTLBuffer] = []
+        for _ in 0..<n {
+            guard let b = device.makeBuffer(length: blocks * recordStride, options: untrackedPrivate) else {
+                fail("--adaptive-ssaa: cannot allocate \(n) base record buffers of \(bw) x \(bh)")
+            }
+            bases.append(b)
+        }
+        let order = tileOrder(bw: bw, bh: bh)
+        guard let orderBuf = makeBuffer(device, order, untrackedShared) else {
+            fail("--adaptive-ssaa: cannot allocate the block order")
+        }
+
+        // Base rays: slot = position in tile order.
+        let startA = Date()
+        if let cache {
+            var bandStart = 0
+            while bandStart < blocks {
+                let bandEnd = min(bandStart + cache.bandRows, blocks)
+                cache.resetPool()
+                for j in 0..<n {
+                    refreshModeTable(frames[j].params)
+                    try dense(template: templates[j], mode: 1, range: bandStart..<bandEnd,
+                              baseWidth: bw, base: bases[j], list: orderBuf, refine: refineDummy,
+                              pathCache: cache.binding(mode: j == 0 ? .record : .replay,
+                                                       bandOriginY: bandStart,
+                                                       bandHeight: bandEnd - bandStart),
+                              subset: refineNone)
+                }
+                reportOverflow(cache, pass: "base", bandStart: bandStart)
+                bandStart = bandEnd
+            }
+        } else {
+            for j in 0..<n {
+                refreshModeTable(frames[j].params)
+                try dense(template: templates[j], mode: 1, range: 0..<blocks, baseWidth: bw,
+                          base: bases[j], list: orderBuf, refine: refineDummy,
+                          pathCache: cacheOff, subset: refineNone)
+            }
+        }
+        // Base assemble and flags, per frame.
+        var flags: [[Bool]] = []
+        for j in 0..<n {
+            guard let handle = frames[j].linearOutHandle else {
+                fail("--adaptive-ssaa needs the HDR intermediate (linear32) path", code: 2)
+            }
+            refreshModeTable(frames[j].params)
+            var input = frames[j].makeTraceInput(frames[j].params)
+            input.adaptive = RenderAdaptiveSSAABindingV1(
+                baseWidth: bw, base: bases[j], blockRefine: refineNone, refine: refineDummy
+            )
+            _ = try RenderTracePhase.execute(input)
+            let (lum, cls) = try baseSamples(linearOutHandle: handle, linearURL: frames[j].linearURL,
+                                             width: width, height: height, linearStride: linearStride)
+            flags.append(flagBlocks(lum: lum, cls: cls, bw: bw, bh: bh, tau: tau))
+        }
+        let secondsA = Date().timeIntervalSince(startA)
+
+        // Union of the batch's flagged blocks in tile order; per frame its
+        // own subset (union indices, ascending) and block -> 4k index.
+        var union: [UInt32] = []
+        var unionIndex = [Int](repeating: -1, count: blocks)
+        for b in order {
+            let bi = Int(b)
+            if flags.contains(where: { $0[bi] }) {
+                unionIndex[bi] = union.count
+                union.append(b)
+            }
+        }
+        var subsets: [[UInt32]] = []
+        var blockRefines: [[UInt32]] = []
+        for j in 0..<n {
+            var sub: [UInt32] = []
+            var refineIndex = noneIndex
+            for b in union where flags[j][Int(b)] {
+                let k = unionIndex[Int(b)]
+                sub.append(UInt32(k))
+                refineIndex[Int(b)] = UInt32(4 * k)
+            }
+            subsets.append(sub)
+            blockRefines.append(refineIndex)
+        }
+        let slots = 4 * union.count
+        guard let unionBuf = makeBuffer(device, union.isEmpty ? [0] : union, untrackedShared) else {
+            fail("--adaptive-ssaa: cannot allocate the union block list")
+        }
+        var subsetBufs: [MTLBuffer] = []
+        var refines: [MTLBuffer] = []
+        var blockRefineBufs: [MTLBuffer] = []
+        for j in 0..<n {
+            guard let sb = makeBuffer(device, subsets[j].isEmpty ? [0] : subsets[j], untrackedShared),
+                  let rb = makeBuffer(device, blockRefines[j], untrackedShared),
+                  let rr = device.makeBuffer(length: max(slots, 1) * recordStride,
+                                             options: untrackedPrivate) else {
+                fail("--adaptive-ssaa: cannot allocate \(slots) refine records for \(n) frames")
+            }
+            subsetBufs.append(sb)
+            blockRefineBufs.append(rb)
+            refines.append(rr)
+        }
+
+        // Refine rays: slot = 4 x union index + sub-pixel.
+        let startB = Date()
+        if let cache {
+            var bandStart = 0
+            while bandStart < slots {
+                let bandEnd = min(bandStart + cache.bandRows, slots)
+                cache.resetPool()
+                for j in 0..<n {
+                    refreshModeTable(frames[j].params)
+                    let binding = cache.binding(mode: j == 0 ? .record : .replay,
+                                                bandOriginY: bandStart, bandHeight: bandEnd - bandStart)
+                    if j == 0 {
+                        // Record every union ray of the band (frame 0 keeps its own).
+                        try dense(template: templates[j], mode: 2, range: bandStart..<bandEnd,
+                                  baseWidth: bw, base: bases[j], list: unionBuf, refine: refines[j],
+                                  pathCache: binding, subset: refineNone)
+                    } else {
+                        // Slots in [bandStart, bandEnd) <-> union index in
+                        // [bandStart / 4, bandEnd / 4) (band edges are multiples of 4).
+                        let lo = 4 * lowerBound(subsets[j], UInt32(bandStart / 4))
+                        let hi = 4 * lowerBound(subsets[j], UInt32((bandEnd + 3) / 4))
+                        try dense(template: templates[j], mode: 4, range: lo..<hi,
+                                  baseWidth: bw, base: bases[j], list: unionBuf, refine: refines[j],
+                                  pathCache: binding, subset: subsetBufs[j])
+                    }
+                }
+                reportOverflow(cache, pass: "refine", bandStart: bandStart)
+                bandStart = bandEnd
+            }
+        } else {
+            for j in 0..<n {
+                refreshModeTable(frames[j].params)
+                try dense(template: templates[j], mode: 4, range: 0..<(4 * subsets[j].count),
+                          baseWidth: bw, base: bases[j], list: unionBuf, refine: refines[j],
+                          pathCache: cacheOff, subset: subsetBufs[j])
+            }
+        }
+        var results: [RenderTracePhaseResult] = []
+        for j in 0..<n {
+            refreshModeTable(frames[j].params)
+            var input = frames[j].makeTraceInput(frames[j].params)
+            input.adaptive = RenderAdaptiveSSAABindingV1(
+                baseWidth: bw, base: bases[j], blockRefine: blockRefineBufs[j], refine: refines[j]
+            )
+            results.append(try RenderTracePhase.execute(input))
+        }
+        let secondsB = Date().timeIntervalSince(startB)
+        let refined = subsets.map { $0.count }
+        print(String(
+            format: "adaptive-ssaa sweep: tau=%g frames=%d union %d of %d pixels (%.2f%%), per frame %d-%d; cache %@; base %.1fs refine %.1fs",
+            tau, n, union.count, blocks, 100.0 * Double(union.count) / Double(blocks),
+            refined.min() ?? 0, refined.max() ?? 0, cache == nil ? "off" : "on", secondsA, secondsB
+        ))
+        for j in 0..<n {
+            print(String(format: "adaptive-ssaa sweep: frame %d refined %d of %d pixels", j, refined[j], blocks))
+        }
+        return results
+    }
+
+    private static func reportOverflow(_ cache: VolumePathCacheV1, pass: String, bandStart: Int) {
+        if cache.chunksRequested > cache.poolChunks {
+            print("adaptive-ssaa sweep: \(pass) band at slot \(bandStart) asked for \(cache.chunksRequested) chunks, pool holds \(cache.poolChunks); rays beyond it trace fresh")
+        }
+    }
+
+    /// First index of `a` (ascending) whose value is >= `v`.
+    private static func lowerBound(_ a: [UInt32], _ v: UInt32) -> Int {
+        var lo = 0
+        var hi = a.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if a[mid] < v { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    /// Blocks in tile order (64 x 64 blocks per tile), so a dense chunk
+    /// covers a compact patch of the image: a chunk's GPU time follows its
+    /// slowest rays, and a chunk spanning whole rows would nearly always
+    /// contain the most expensive region.
+    static func tileOrder(bw: Int, bh: Int) -> [UInt32] {
+        var order: [UInt32] = []
+        order.reserveCapacity(bw * bh)
+        let orderTile = 64
+        for ty in stride(from: 0, to: bh, by: orderTile) {
+            for tx in stride(from: 0, to: bw, by: orderTile) {
+                for y in ty..<min(ty + orderTile, bh) {
+                    for x in tx..<min(tx + orderTile, bw) {
+                        order.append(UInt32(y * bw + x))
+                    }
+                }
+            }
+        }
+        return order
+    }
+
+    /// Linear luminance and terminal class of every block's base sample (the
+    /// top-left raw pixel after the base assemble) from the HDR intermediate.
+    private static func baseSamples(
+        linearOutHandle: FileHandle, linearURL: URL, width: Int, height: Int, linearStride: Int
+    ) throws -> ([Double], [UInt8]) {
+        let bw = width / 2
+        let bh = height / 2
+        try linearOutHandle.synchronize()
+        let data = try Data(contentsOf: linearURL, options: .alwaysMapped)
+        let expected = width * height * linearStride
+        guard data.count >= expected else {
+            fail("--adaptive-ssaa: base pass wrote \(data.count) bytes, expected \(expected)")
+        }
+        var lum = [Double](repeating: 0, count: bw * bh)
+        var cls = [UInt8](repeating: 0, count: bw * bh)
+        data.withUnsafeBytes { raw in
+            let f = raw.bindMemory(to: Float.self)
+            for by in 0..<bh {
+                for bx in 0..<bw {
+                    let i = ((2 * by) * width + 2 * bx) * 4
+                    let r = Double(f[i]), g = Double(f[i + 1]), b = Double(f[i + 2])
+                    let w = f[i + 3]
+                    lum[by * bw + bx] = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    cls[by * bw + bx] = w >= 0 ? 0 : (w <= -2.5 ? 2 : 1)
+                }
+            }
+        }
+        return (lum, cls)
+    }
+
     private static func makeBuffer(_ device: MTLDevice, _ a: [UInt32],
                                    _ options: MTLResourceOptions) -> MTLBuffer? {
         a.withUnsafeBytes { raw in
@@ -181,10 +434,12 @@ enum RenderAdaptiveSSAA {
     /// up to three times (its rays write disjoint records, so a retry is
     /// idempotent); then the render fails.
     private static func dense(
-        template: RenderTracePhaseInput, mode: UInt32, count: Int, baseWidth: Int,
-        base: MTLBuffer, list: MTLBuffer, refine: MTLBuffer
+        template: RenderTracePhaseInput, mode: UInt32, range: Range<Int>, baseWidth: Int,
+        base: MTLBuffer, list: MTLBuffer, refine: MTLBuffer,
+        pathCache: RenderPathCacheBindingV1, subset: MTLBuffer
     ) throws {
-        guard count > 0 else { return }
+        guard !range.isEmpty else { return }
+        let count = range.upperBound
         var p = template.params
         p.width = UInt32(chunkRays)
         p.height = 1
@@ -221,6 +476,12 @@ enum RenderAdaptiveSSAA {
             enc.setBuffer(base, offset: 0, index: 17)
             enc.setBuffer(list, offset: 0, index: 18)
             enc.setBuffer(refine, offset: 0, index: 19)
+            enc.setBuffer(subset, offset: 0, index: 20)
+            var cacheArgs = pathCache.args
+            enc.setBytes(&cacheArgs, length: MemoryLayout<PathCacheArgsV1>.stride, index: 12)
+            enc.setBuffer(pathCache.rays, offset: 0, index: 13)
+            enc.setBuffer(pathCache.pool, offset: 0, index: 14)
+            enc.setBuffer(pathCache.top, offset: 0, index: 15)
             enc.setTexture(template.diskAtlasTex, index: 0)
             enc.setTexture(template.diskVol0Tex, index: 1)
             enc.setTexture(template.diskVol1Tex, index: 2)
@@ -249,7 +510,7 @@ enum RenderAdaptiveSSAA {
             }
             cmd.commit()
         }
-        var start = 0
+        var start = range.lowerBound
         while start < count {
             inFlight.wait()
             group.enter()

@@ -67,18 +67,49 @@ extension RenderExecution {
                     configs.append(frameConfig)
                     frameParams.append(params)
                 }
+                let adaptive = config.adaptiveSSAATau > 0
                 if cacheEnabled && cache == nil {
-                    let c = try VolumePathCacheV1(
-                        device: runtime.device, width: config.width, height: config.height,
-                        tile: contexts[0].plan.effectiveTile, budgetMiB: config.volumePathCacheMiB
-                    )
-                    print("volume-sweep path cache: band \(c.bandRows) rows, pool \(c.poolChunks) chunks (\(config.volumePathCacheMiB) MiB)")
+                    // Adaptive SSAA indexes rays by slot (a 1-D band of slots,
+                    // a multiple of the dense chunk); otherwise by pixel rows.
+                    let c = adaptive
+                        ? try VolumePathCacheV1(
+                            device: runtime.device, width: 1, height: config.width * config.height,
+                            tile: RenderAdaptiveSSAA.chunkRays, budgetMiB: config.volumePathCacheMiB,
+                            poolBytesPerRay: RenderAdaptiveSSAA.plannedPoolBytesPerRay
+                        )
+                        : try VolumePathCacheV1(
+                            device: runtime.device, width: config.width, height: config.height,
+                            tile: contexts[0].plan.effectiveTile, budgetMiB: config.volumePathCacheMiB
+                        )
+                    print("volume-sweep path cache: band \(c.bandRows) \(adaptive ? "ray slots" : "rows"), pool \(c.poolChunks) chunks (\(config.volumePathCacheMiB) MiB)")
                     cache = c
                 }
 
                 var results = Array(repeating: [RenderTracePhaseResult](), count: frames.count)
+                if adaptive {
+                    let sweepFrames = frames.indices.map { j in
+                        RenderAdaptiveSSAA.SweepFrame(
+                            params: frameParams[j],
+                            linearURL: contexts[j].frameResources.linearOutputURL,
+                            linearOutHandle: contexts[j].linearOutHandle,
+                            makeTraceInput: { p in
+                                traceInput(contexts[j], config: configs[j], runtime: runtime, traceParams: p)
+                            }
+                        )
+                    }
+                    let batchResults = try RenderAdaptiveSSAA.runSweepBatch(
+                        tau: config.adaptiveSSAATau, frames: sweepFrames,
+                        width: config.width, height: config.height,
+                        linearStride: contexts[0].policy.linearStride,
+                        device: runtime.device, cache: cache,
+                        refreshModeTable: { p in
+                            runtime.mriEddyModeTable?.refresh(params: p, queue: runtime.queue)
+                        }
+                    )
+                    for j in frames.indices { results[j] = [batchResults[j]] }
+                }
                 let bandRows = cache?.bandRows ?? config.height
-                var bandY = 0
+                var bandY = adaptive ? config.height : 0
                 while bandY < config.height {
                     let bandHeight = min(bandRows, config.height - bandY)
                     cache?.resetPool()
