@@ -1,0 +1,194 @@
+# MRI eddy field fast math v1 (physics: performance, approximation)
+
+Status: contract v1 fixed 2026-12-18 (gates and scope approved by the
+user), before any formal run.  The characterization in section 5 used
+other scenes and is not scored.
+
+Parent: `e8970f4` (wip).  Agreed order (memory "Kerr perf order 2026-12"):
+after the blackbody table (parked: 3 % faster, not worth a contract) the
+next volume cost is the eddy field.
+
+## 1. Why
+
+The Kerr volume video spends most of its trace time in the KS volume march.
+A profiling build that replaces the eddy field with a constant
+(`BH_PROF_NO_FIELD`, not part of this change) runs the W1 sweep (8 frames,
+640 x 360, path cache, batch 8) at 0.56 of the parent: the field is ~44 %
+of the frame.  Doc 26 already moved the per-mode constants into a table;
+what remains per sample is, for each of the 96 modes (2 bands x 2 layers
+x 24), one `exp` (Gaussian damping) and one `sin` (mode phase).
+
+## 2. Change
+
+In `Blackhole/Metal/mri_eddy_field_body.metalh`, inside the mode loop:
+
+- `exp(-0.5 kEff^2 / kCut^2)` becomes `fast::exp(...)`.
+- `sin(phase)` with `phase = 2 pi hP + kr ln r + m (phi - Omega age)` (radians)
+  becomes `bh_sin_turns_v1(t)`: the phase is formed in turns,
+  `turns = hP + (kr ln r + m (phi - Omega age)) / (2 pi)`, reduced with
+  `t = turns - rint(turns)` to [-0.5, 0.5], folded to [-0.25, 0.25]
+  (sin(pi - x) = sin x), and evaluated with the degree-11 odd Taylor
+  polynomial of sin(2 pi t) in Horner form with `fma`.
+- Everything else in the field is unchanged: the mode constants (and the
+  doc 26 table), the variance sums `varDamped` / `varRef`, the envelope,
+  the normalisation (dn, vn), and every caller.
+
+The body is shared, so the change applies to every caller of the field,
+keeping one definition (the doc 26 design rule): the KS volume march
+(`disk_mri_eddy_field_table_v1`), the KS thin disk event, the KS medium
+sample, and the compose-time flux factor (`comp_mri_eddy_flux_factor_v1`,
+thin mri-eddy profile on non-KS routes).  Routes that do not evaluate the
+field compile the same code as before.
+
+Switch: compile-time macro `BH_MRI_EDDY_FAST`, default 1; a build with
+`BH_MRI_EDDY_FAST=0` (Metal preprocessor definition) compiles the parent
+expressions.  The fast build also compiles a marker kernel
+(`mriEddyFastMathMarkerV1`); the render log prints
+`mri-eddy field math: fast` or `exact` from the loaded library, so a log
+names the build it came from.  The
+profiling macros of the prototype (`BH_PROF_NO_FIELD`, `BH_EDDY_FAST` = 1
+with `fast::sin`) are not committed.
+
+No change to Params, PackedParams, buffer layouts, textures, steps,
+emission, transfer, redshift or any interpreter code.
+
+## 3. What is approximated and by how much (analytic)
+
+- sin: over a dense float32 grid of t in [-0.5, 0.5] (4 M points, numpy
+  float32 emulation) the polynomial's max abs error vs double sin(2 pi t)
+  is 2.1e-7.  For comparison, rounding the radian phase to float32 before
+  an exact sin already gives 2.1e-7 on the same grid: the polynomial is as
+  accurate as the parent's own input rounding.
+- Phase formation: forming the phase in turns instead of radians changes
+  which float32 roundings happen.  For large arguments (late disk times,
+  high m) both forms lose the same absolute precision (float32 ulp of the
+  argument); neither is the exact field.
+- exp: Metal `fast::exp` has a larger ulp bound than `exp`.  It multiplies
+  each mode's amplitude; the damping term is < 1 and far-damped modes carry
+  negligible weight.
+
+So the change is a different float32 evaluation of the same field, with an
+error of the same order as the parent's float32 error, not a different
+physical model.  The image-level effect is measured, not derived, because
+the density/opacity response of the volume can amplify a field change near
+tau ~ 1 surfaces.
+
+## 4. Expected result
+
+Volume renders differ from the parent by float-rounding-level amounts in
+radiance: no visible change, flux unchanged to ~1e-6, 8-bit output within
+one code value.  Routes without the field are byte-identical.  The W1
+sweep runs ~15 % faster.
+
+## 5. Characterization (unscored, 2026-12-18)
+
+Prototype builds `dd_bbbase` (parent tree) and `dd_eddyfast2` (fast path,
+macro set at build), one run each unless noted, `--look linear`, metrics on
+the HDR raws over pixels with luminance > 1e-6 of the frame max:
+rel = max-channel |product - parent| / parent luminance.
+
+| scene | max rel | p99.9 rel | flux rel | 8-bit max diff |
+|---|---|---|---|---|
+| U1 (volume, v1) | 6.5e-4 | 5.4e-5 | 6e-9 | - |
+| U2 (volume, v1) | 1.4e-3 | 6.6e-5 | 1.0e-7 | 1 |
+| U3 (volume, v1, retrograde) | 3.0e-3 | 2.4e-4 | 4.5e-7 | 1 |
+| U4 (volume, v2, t 250) | **1.65e-2** | **1.17e-3** | 2.9e-7 | 1 |
+| U5 (volume, v2, t 1000) | 3.2e-3 | 1.9e-4 | 9.9e-8 | 1 |
+| U6 (volume, SSAA 2) | 4.2e-3 | 7.2e-5 | 1.1e-7 | 1 |
+| W1 sweep, 8 frames (worst frame) | 3.9e-3 | 9.5e-5 | 1.5e-7 | 1 |
+| N1 KS thin mri-eddy | 5.0e-5 | 3.4e-5 | 1.5e-7 | 1 |
+| N4 Schwarzschild thin mri-eddy (compose flux factor) | 2.9e-5 | 1.4e-5 | 6e-9 | - |
+| N2 KS thin, physical profile (no field) | identical | | | 0 |
+| N3 Schwarzschild, default source (no field) | identical | | | 0 |
+
+Parent determinism: U1 parent run twice, HDR raws byte-identical.
+
+Speed (wall, warm shader cache; the first run of a new build pays ~30 s of
+shader compilation and is excluded): W1 sweep 0.834 / 0.841 (two
+interleaved pairs, 216 s -> 181 s); U1 0.85; single runs U2 0.89, U3 0.94,
+U4 0.89, U5 0.85, U6 0.89.  The trace GPU-time counter used by doc 26
+printed 0 on these routes, so the gates use wall time.
+
+The largest single-pixel difference (U4, 1.65 %) is a v2-physics scene at
+disk time 250; its p99.9 is 1.2e-3, its flux 3e-7.  It is the reason the
+max-rel gate below has headroom and the p99.9 / flux gates carry the
+weight.
+
+## 6. Gates (fixed 2026-12-18, before any formal run)
+
+Products: parent `e8970f4` built from its tree; product = the commit that
+adds the code, built from the identical tree, Release, isolated derived
+data.  Both built fresh; the first render of each build is a discarded
+warm-up.  Formal scenes were never rendered before this contract.
+
+### Scenes
+
+KS volume `mri-eddy-volume-v1` (doc 26 `PB` flags), 640 x 360,
+`--tile-size 32`, `--look linear`, HDR raw out; camX, camZ in r_s:
+
+| id | spin | camX | camZ | fov | roll | rcp | disk time | physics |
+|---|---|---|---|---|---|---|---|---|
+| V1 | 0.8 | 24 | 3 | 46 | 3 | 150 | 60 | v1 |
+| V2 | 0.5 | 35 | 5 | 36 | -10 | 150 | 400 | v2 |
+| V3 | -0.7 | 28 | 2 | 40 | 6 | 150 | 20 | v1 |
+| V4 | 0.95 | 20 | 8 | 55 | 0 | 150 | 2000 | v2 |
+| V5 | 0.2 | 45 | 1.2 | 30 | -3 | 150 | 7.5 | v1 |
+| V6 | 0.9 | 26 | 2.5 | 44 | -6 | 150 | 90 | v1, 320 x 180, `--ssaa 2` |
+
+- S1: the W1 sweep camera (spin 0.7, camX 26, camZ 2, fov 44, roll -6),
+  `--disk-time-sweep 100:135:5` (8 frames), batch 8, per-frame HDR raws.
+- R1: KS thin mri-eddy (N1 flags), spin 0.6, camX 40, camZ -4, fov 34,
+  roll 4, disk time 33.
+- R2: Schwarzschild thin mri-eddy (N4 flags), camX 32, camZ 2, fov 38,
+  disk time 70.
+- R3: KS thin physical profile (N2 flags), new camera (spin 0.7, camX 40,
+  camZ 3, fov 32).
+- R4: Schwarzschild default source (N3 flags), camX 34, camZ 4, fov 36.
+- R5: W13 hero still (`scenes/w13_hero_1080p.json`), 960 x 540, the
+  atlas thin route the hero video uses.
+
+### Gates
+
+- **E0 Math.** `bh_sin_turns_v1` in float32 emulation vs double
+  sin(2 pi t) on 4 M uniform points of [-0.5, 0.5]: max abs error
+  <= 5e-7.
+- **E1 Untouched routes.** R3, R4, R5: product output byte-identical to
+  the parent (HDR raw where written, else PNG; `cmp`).
+- **E2 Thin field routes.** R1, R2: max rel <= 1e-3, flux rel <= 1e-6,
+  8-bit max diff <= 1.
+- **E3 Volume stills.** V1 - V6, each scene: p99.9 rel <= 3e-3, max rel
+  <= 5e-2, flux rel <= 2e-6, 8-bit max diff <= 2.
+- **E4 Sweep.** S1, every frame vs the parent's S1 frame: same thresholds
+  as E3.
+- **E5 Determinism.** V1 product rendered twice: HDR raws byte-identical.
+- **E6 Switch.** A product build with `BH_MRI_EDDY_FAST=0`: V1 and R1
+  byte-identical to the parent.
+- **E7 Speed.** Three interleaved pairs (parent, product), wall time,
+  median: S1 product / parent <= 0.90; V1 - V5 each <= 0.97 and their
+  geometric mean <= 0.92.  A run with a cancelled tile, a GPU watchdog
+  exit or a `trace in-flight N -> 1` backoff is rerun, its log kept.
+  V6 is reported, not gated.
+
+Threshold reasoning (from section 5): E3 p99.9 3e-3 is 2.6x the worst seen
+(1.17e-3), max rel 5e-2 is 3x the worst seen (1.65e-2), flux 2e-6 is 4x
+(4.5e-7).  E2 1e-3 is 20x the thin routes' worst (5e-5).  E7 0.90 vs
+0.84 seen, 0.97 vs 0.94 seen (U3), geomean 0.92 vs 0.88 seen.
+
+A failure is reported as a failure.  Thresholds are not changed after a
+result; a follow-up needs a new contract version written before its run.
+
+## 7. Risks
+
+- Not identity-preserving: every frame that evaluates the field changes in
+  the last digits.  Goldens that hash volume or thin mri-eddy outputs need
+  rebasing (listed with the result); `hero-golden` (atlas route, no field)
+  must not change (E1, R5).
+- Error amplification: the volume's density response can amplify a field
+  difference near tau ~ 1 surfaces (U4's 1.65 % pixel).  E3 bounds the
+  tail on six new scenes; a scene outside this envelope (much later disk
+  times, other physics versions) is not covered.
+- fast::exp's accuracy is implementation-defined; another GPU family or
+  compiler could round differently.  E3/E4 measure only this machine.
+- Speed gain (~15 %) is smaller than doc 26's (~35 %); the remaining field
+  cost (~28 % of W1) is in the 96-mode sum itself, which this change does
+  not reduce.
