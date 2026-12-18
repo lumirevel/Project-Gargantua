@@ -2,7 +2,8 @@
 
 Status: contract v1 fixed 2026-12-18 (gates and scope approved by the
 user), before any formal run.  Result v1 (2026-12-18, section 8): **FAIL**
-(E3, scene V5 flux); every other gate passes.  Not merged.  The characterization in section 5 used
+(E3, scene V5 flux); every other gate passes.  Not merged.  Contract v2
+(section 9) fixed 2026-12-18 before its run.  The characterization in section 5 used
 other scenes and is not scored.
 
 Parent: `e8970f4` (wip).  Agreed order (memory "Kerr perf order 2026-12"):
@@ -246,3 +247,109 @@ Per section 6 the result stands; thresholds are not changed.  A follow-up
 needs a new contract version written before its run (e.g. isolate and
 remove the bias, then re-run on new scenes including grazing views).
 
+
+## 9. Contract v2 (fixed 2026-12-18, approved by the user, before any formal run)
+
+Nothing in 9.3 has been run.  v1 (sections 1 - 8) stays as
+written; its result stands.
+
+### 9.1 Cause of the v1 failure (diagnosis, unscored)
+
+Split builds on the v1 tree (patch kept outside the repository), V5 and a
+new grazing view G1 (spin 0.6, camX 38, camZ 0.8, fov 32, roll 2, disk
+time 300, v1), against the parent:
+
+| build | exp | sin argument | V5 net flux | G1 net flux | G1 wall ratio |
+|---|---|---|---|---|---|
+| v1 product | fast | turns, `rint` | -1.2e-5 | +1.9e-5 | 0.866 |
+| A | fast | parent `sin(phase)` | +4e-8 | +7e-8 | 0.928 |
+| B | exact | turns, `rint`, polynomial | -1.2e-5 | +1.9e-5 | - |
+| C | exact | turns, `rint`, exact `sin(2 pi t)` | -1.2e-5 | +1.9e-5 | - |
+| E | exact | radians, `phase / 2 pi - rint`, polynomial | -6.5e-6 | +1.4e-5 | - |
+| H | fast | radians, Cody-Waite, polynomial | **-4e-8** | **+1.4e-7** | **0.869** |
+
+`fast::exp` is not the cause.  Every variant that reduces the argument by
+multiplying with 1/(2 pi) is biased, whichever sin follows.  Section 3's
+statement that both forms "lose the same absolute precision" was wrong:
+the parent's `sin` reduces the float phase exactly, while
+`phase * (1 / 2 pi) - rint(...)` loses ~|phase| x 2^-24 turns.  In float32
+emulation (4 M uniform phases) the v1 reduction's max abs error is 8.8e-5
+for |phase| <= 1e3 and 7.9e-4 for <= 1e4, and its error correlates with
+sin (mean err x sin = +7e-8); long grazing paths through the medium sum
+that correlation into a frame-wide shift.
+
+Cody-Waite reduction (k = rint(phase / 2 pi), r = phase - k 2pi_hi -
+k 2pi_lo with two `fma`, fold to [-pi/2, pi/2] with a two-part pi) keeps
+the max abs error at 2.0e-7 up to |phase| <= 1e5 (the polynomial's own
+limit), mean error <= 2.1e-11, mean err x sin = -8.6e-9.  H also has the
+lowest image-level spread: p99.9 rel 1.1e-5 (V5) and 2.4e-5 (G1), 10x
+below the v1 product.
+
+### 9.2 Change v2
+
+Product v2 replaces the v1 mode-loop body with H: `fast::exp` for the
+damping (unchanged from v1); the parent's radian phase expression; then
+Cody-Waite reduction, two-part-pi fold and the same degree-11 polynomial
+in radians.  `bh_sin_turns_v1` is removed.  Everything else in section 2
+holds (shared body, every caller, `BH_MRI_EDDY_FAST` switch, marker
+kernel, log line).
+
+### 9.3 Gates v2
+
+Thresholds are those of v1 (section 6), unchanged.  Products: parent
+`e8970f4` (dd_e29_par, already built and unchanged) and the v2 commit,
+built fresh into new isolated derived data, plus its
+`BH_MRI_EDDY_FAST=0` build.  Every scene below is new: none of V1 - V6,
+S1, R1 - R4, G1 or the section 5 scenes is reused.
+
+Volume (`mri-eddy-volume-v1`, 640 x 360, `--tile-size 32`, `--look
+linear`); X1 - X3 are grazing views (camZ <= 1.5 r_s):
+
+| id | spin | camX | camZ | fov | roll | rcp | disk time | physics |
+|---|---|---|---|---|---|---|---|---|
+| X1 | 0.7 | 30 | 1.0 | 34 | 0 | 150 | 150 | v1 |
+| X2 | -0.4 | 42 | 0.6 | 28 | 5 | 150 | 900 | v2 |
+| X3 | 0.9 | 22 | 1.5 | 48 | -4 | 150 | 3000 | v1 |
+| X4 | 0.4 | 32 | 6 | 40 | 8 | 150 | 45 | v2 |
+| X5 | 0.75 | 18 | 4 | 62 | -12 | 150 | 12 | v1 |
+| X6 | 0.6 | 27 | 2.2 | 42 | 3 | 150 | 600 | v1, 320 x 180, `--downsample 2` |
+
+- S2: W1 sweep camera, `--disk-time-sweep 500:535:5` (8 frames), batch 8.
+- Q1: KS thin mri-eddy (N1 flags), spin 0.3, camX 36, camZ -2, fov 36,
+  roll -5, disk time 120.
+- Q2: Schwarzschild thin mri-eddy (N4 flags), camX 40, camZ 1, fov 30,
+  disk time 400 (grazing).
+- Q3: KS thin physical profile (N2 flags), spin 0.5, camX 30, camZ 5,
+  fov 38.
+- Q4: Schwarzschild default source (N3 flags), camX 28, camZ 2, fov 42.
+- Q5: W13 hero still, 960 x 540 (as R5).
+
+- **E0 v2 Math.** Float32 emulation (products exact in float64, one
+  rounding per `fma`), 4 M float32 phases uniform in [-1e5, 1e5]
+  (seed 2912), against double sin of the same float32 phase: max abs
+  error <= 5e-7, |mean error| <= 1e-9, |mean(error x sin)| <= 5e-8.
+  (v1's reduction gives 7.0e-8 on the last measure and would fail.)
+- **E1** Q3, Q4, Q5 byte-identical to the parent.
+- **E2** Q1, Q2: max rel <= 1e-3, flux rel <= 1e-6, 8-bit <= 1.
+- **E3** X1 - X6: p99.9 rel <= 3e-3, max rel <= 5e-2, flux rel <= 2e-6,
+  8-bit <= 2.
+- **E4** S2, every frame: E3 thresholds.
+- **E5** X1 product rendered three times: byte-identical.
+- **E6** `BH_MRI_EDDY_FAST=0` build: X1 and Q1 byte-identical to the
+  parent; log "exact"; product log "fast".
+- **E7** Three interleaved pairs, median wall ratio: S2 <= 0.90; X1 - X5
+  each <= 0.97 and geometric mean <= 0.92; flagged runs are rerun with
+  logs kept; X6 reported.
+
+A failure is reported as a failure; thresholds are not changed after a
+result.
+
+### 9.4 Risks v2
+
+- The fold and reduction add four float ops per mode; measured speed on
+  G1 equals v1's (0.869 vs 0.866), but the formal ratio may differ.
+- The polynomial is a truncated Taylor series, not minimax; its residual
+  correlation with sin (-8.6e-9) is small but not zero.
+- Phases beyond |phase| ~ 1e5 rad (k beyond ~1.6e4) lose Cody-Waite
+  accuracy (k x ulp(2pi_lo)); the largest phase that occurs in practice is
+  not logged.
