@@ -1,7 +1,8 @@
 # MRI eddy field fast math v1 (physics: performance, approximation)
 
 Status: contract v1 fixed 2026-12-18 (gates and scope approved by the
-user), before any formal run.  The characterization in section 5 used
+user), before any formal run.  Result v1 (2026-12-18, section 8): **FAIL**
+(E3, scene V5 flux); every other gate passes.  Not merged.  The characterization in section 5 used
 other scenes and is not scored.
 
 Parent: `e8970f4` (wip).  Agreed order (memory "Kerr perf order 2026-12"):
@@ -192,3 +193,56 @@ result; a follow-up needs a new contract version written before its run.
 - Speed gain (~15 %) is smaller than doc 26's (~35 %); the remaining field
   cost (~28 % of W1) is in the 96-mode sum itself, which this change does
   not reduce.
+
+## 8. Result v1 (2026-12-18)
+
+Product `5479f2d` (code) on parent `e8970f4`; fresh isolated builds
+dd_e29_par (parent tree, detached worktree), dd_e29_prod, dd_e29_off
+(product tree, `BH_MRI_EDDY_FAST=0`).  Runner `gates.py`, scorer
+`score.py`, logs and raws: ~/bh_toolchain/e29.  Every first render of a
+build was a discarded 160 x 90 warm-up.  No run was flagged (cancelled
+tile, watchdog, in-flight backoff); every run exited 0.
+
+- **E0 PASS.** Max abs error 2.15e-7 (<= 5e-7).
+- **E1 PASS.** R3 (PNG), R4 (HDR and PNG), R5 W13 hero (linear32 and
+  PNG): byte-identical to the parent.
+- **E2 PASS.** R1 max rel 5.9e-5, flux 2.1e-8, 8-bit 1; R2 max rel
+  3.8e-5, flux 3.4e-8, 8-bit 1.
+- **E3 FAIL.** V5 flux rel 1.19e-5 > 2e-6.  Every other number passes:
+
+| scene | max rel | p99.9 rel | flux rel | 8-bit | |
+|---|---|---|---|---|---|
+| V1 | 3.3e-3 | 5.2e-5 | 1.3e-7 | 1 | pass |
+| V2 | 5.5e-3 | 4.7e-4 | 2.3e-7 | 1 | pass |
+| V3 | 1.7e-3 | 8.9e-5 | 8.1e-8 | 1 | pass |
+| V4 | 2.0e-3 | 1.8e-4 | 4.5e-8 | 1 | pass |
+| V5 | 1.1e-2 | 7.3e-5 | **1.19e-5** | 1 | **fail** |
+| V6 | 2.0e-3 | 7.0e-5 | 1.8e-8 | 1 | pass |
+
+- **E4 PASS.** S1, 8 frames: worst p99.9 7.6e-5, worst max rel 4.8e-3,
+  worst flux 1.3e-7, 8-bit <= 1.
+- **E5 PASS.** V1 product reps 0, 1, 2: HDR raws byte-identical.
+- **E6 PASS.** dd_e29_off V1 and R1 byte-identical to the parent; its
+  metallib has the same SHA-256 as the parent's.  Logs: product
+  "mri-eddy field math: fast", off build "exact".
+- **E7 PASS.** Median wall ratio (three interleaved pairs): S1 0.838
+  (207 s -> 173 s), V1 0.882, V2 0.858, V3 0.872, V4 0.917, V5 0.884;
+  geometric mean V1 - V5 0.883.  Reported: V6 0.876 (one pair).
+
+### V5 diagnosis (after the result; changes no gate)
+
+V5 (spin 0.2, camX 45, camZ 1.2: an almost edge-on view through the
+volume) is not an outlier failure: 85 % of its pixels are darker in the
+product, the per-row net change is -1.5e-5 to -2e-5 across the frame, and
+the top 1000 changed pixels carry 4 % of the net difference.  The other
+volume scenes have no bias (net |flux| <= 2.3e-7, about half the pixels
+darker).  Exposure is identical (auto, same resolved value).  So the fast
+math has a small systematic bias in the field that accumulates on long
+grazing paths through the medium; section 5 had no such geometry.  Which
+of the two substitutions (`fast::exp` or the polynomial sin) carries the
+bias is not yet known.
+
+Per section 6 the result stands; thresholds are not changed.  A follow-up
+needs a new contract version written before its run (e.g. isolate and
+remove the bias, then re-run on new scenes including grazing views).
+
