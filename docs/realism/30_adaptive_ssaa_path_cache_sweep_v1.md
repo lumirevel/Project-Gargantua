@@ -1,6 +1,7 @@
 # Adaptive SSAA in the volume path-cache sweep v1 (observation pipeline: sampling, performance)
 
-Status: contract v1 fixed 2026-12-19 (Lumi), before any validation run.
+Status: contract v1 fixed 2026-12-19 (Lumi); result v1 FAIL.  Contract v2
+fixed 2026-12-19 (Lumi), before its run.
 
 Parent: `8408d53` (`wip/2026-07-snapshot`, doc 29 merged).  Branch
 `perf/adaptive-ssaa-sweep`.  Lumi asked to speed up the KS volume video
@@ -210,3 +211,95 @@ Findings to carry into v2 or a separate ticket:
   reference path, not of the adaptive path, and blocks any 1080p comparison
   against it.  Standalone SSAA 2 stills are byte-identical to sweep frames
   (doc 27) and could serve as the V5 flicker reference.
+
+## Contract v2 (fixed 2026-12-19, before any v2 run)
+
+Same product as v1 (`1f519e7`, binaries ~/bh_toolchain/val30/dd_prod and
+dd_parent unchanged); no code change.  `--adaptive-ssaa 0.03`, sweeps and
+flags as in v1.  Runner and logs: ~/bh_toolchain/val30v2.
+
+### v1 failure diagnosis and v2 characterization (unscored)
+
+Dev cameras only (none of V1 - V5 or of the v2 scenes), dev build of the
+product, tau 0.03, 640 x 360, 4 frames at dt 0.0476 (~/bh_toolchain/asc).
+G1 - G3 were discarded: the camera sat inside the volume slab (uniform
+frame, nothing refined).  H1, H2 skim the slab surface like V3; H3 is far
+and wide (slow outer disk).  All per-pair maxima:
+
+| cam | motion / p99 | flicker / motion | flicker / p99 | p99.9 / p99 | frac 8-bit > 2 | max 8-bit |
+| --- | --- | --- | --- | --- | --- | --- |
+| S1 | 1.1e-3 | 0.017 | 1.9e-5 | 2.0e-3 | 2.2e-5 | 4 |
+| W1 | 1.5e-3 | 0.017 | 2.5e-5 | 3.6e-3 | 3.9e-5 | 4 |
+| W2 | 1.1e-3 | 0.028 | 3.0e-5 | 4.6e-3 | 5.2e-5 | 4 |
+| N1 | 1.1e-3 | 0.031 | 3.5e-5 | 6.0e-3 | 1.4e-4 | 6 |
+| F1 | 7.4e-3 | 0.015 | 1.1e-4 | 1.2e-2 | 3.6e-4 | 7 |
+| H1 | 1.2e-3 | 0.041 | 5.0e-5 | 7.9e-3 | 1.7e-4 | 8 |
+| H2 | 8.4e-4 | **0.059** | 4.9e-5 | 2.3e-3 | 1.0e-4 | 6 |
+| H3 | 2.0e-4 | 0.041 | 8.2e-6 | 7.3e-4 | 0 | 2 |
+
+The relative gate (flicker / motion) exceeds 0.05 on a clean dev camera
+(H2) whose visible measures are ordinary: it tracks how little the scene
+moves, not how visible the extra flicker is.  v2 scales flicker by the
+frame's p99 instead and keeps the two 8-bit measures.
+
+Reference: the SSAA 2 path-cache sweep (current video path, no change here)
+hung or lost tiles on V5 (1080p) four times and once on H2 (640 x 360,
+GPU recovery, rc 3; the rerun was clean) on an idle machine after the
+macOS / Xcode 27.3 update.  A 1080p standalone `--ssaa 2` still (S1, t 0)
+completed in 469 s without cancelled tiles.  v2 therefore takes the flicker
+reference from standalone `--ssaa 2` stills, and checks that they equal the
+sweep frames where the sweep completes.
+
+### Scenes v2 (none rendered before this contract)
+
+| id | spin | camX | camZ | fov | roll | disk time start | output | kind |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| R1 | 0.8 | 35 | 3 | 40 | 7 | 1000 | 640 x 360 | video camera S1 |
+| R2 | 0.4 | 36 | 2.0 | 32 | -4 | 1200 | 640 x 360 | slab-skimming, low motion |
+| R3 | 0.6 | 75 | 6 | 45 | 2 | 260 | 640 x 360 | far, slow outer disk |
+| R4 | 0.9 | 12 | 30 | 42 | -6 | 420 | 640 x 360 | near face-on |
+| R5 | 0.8 | 35 | 3 | 40 | 7 | 1500 | 1920 x 1080 | video shape |
+
+Per scene: adaptive sweep with cache (A), SSAA 2 sweep with cache (S2),
+standalone adaptive at each disk time (P), standalone `--ssaa 2` at each
+disk time (Q); R1 - R4 also A with `BH_PATH_CACHE=0` (A0).
+
+### Gates v2
+
+- **X0** carried over from v1 (same product and parent binaries; PASS).
+- **X1 Identity.** Every A and A0 frame byte-identical to its P render, on
+  every scene.
+- **X1b Reference.** On R1 - R4, every frame of the first S2 sweep
+  byte-identical to its Q render.  On R5 this is checked only if an S2 sweep
+  completes cleanly within the rerun rule.
+- **X2 Flicker**, per consecutive frame pair, per scene, output-pixel
+  luminance (2 x 2 raw mean), p99 of the Q frames' lit luminance as the
+  scale, extra flicker = (A_t - A_t-1) - (Q_t - Q_t-1):
+  - mean |extra flicker| <= 3e-4 x p99 (dev max 1.1e-4);
+  - fraction of output pixels whose 8-bit sRGB extra flicker exceeds 2
+    codes <= 1e-3 (dev max 3.6e-4, unchanged from v1);
+  - max 8-bit extra flicker <= 12 codes (dev max 8, unchanged from v1).
+  Flicker / motion is reported, not gated.
+- **X3 Speed.** Process wall time, A vs S2 sweep.  R1 - R4: two interleaved
+  pairs (mean); A / S2 <= 0.92 on every scene and geometric mean <= 0.85
+  over R1 - R4.  R5: one pair, reported against the same limit if the S2
+  sweep completes cleanly within the rerun rule, otherwise reported as not
+  scorable (A wall and the four Q walls are still reported).
+- Rerun rule as v1, applied to every run including rc != 0: a run with a
+  cancelled tile, an in-flight backoff or a retried adaptive chunk is rerun
+  (at most three tries), all logs kept.
+
+Thresholds, scenes and tau are fixed with this section; a failure is
+reported as a failure.  Estimated time on an idle machine: about 3 hours
+(R5 about 1.5 hours).
+
+### Risks v2
+
+- The p99 scale is the brightest part of the frame; a dim region with
+  visible flicker relative to its own level is judged only by the 8-bit
+  measures.
+- Dev range comes from eight cameras; the margin on the mean (2.7x) is the
+  smallest.
+- If the S2 sweep keeps hanging at 1080p, the 1080p speed gain stays
+  unmeasured against the current video path; that hang is a separate,
+  pre-existing problem.
