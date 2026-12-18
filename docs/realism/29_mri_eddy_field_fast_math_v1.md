@@ -1,7 +1,8 @@
 # MRI eddy field fast math v1 (physics: performance, approximation)
 
-Status: contract v1 fixed 2026-12-18 (gates and scope approved by the
-user), before any formal run.  Result v1 (2026-12-18, section 8): **FAIL**
+Status: **validated by contract v2** (formal run 2026-12-18, section 10:
+all gates pass).  Contract v1 fixed 2026-12-18 (gates and scope approved
+by the user), before any formal run.  Result v1 (2026-12-18, section 8): **FAIL**
 (E3, scene V5 flux); every other gate passes.  Not merged.  Contract v2
 (section 9) fixed 2026-12-18 before its run.  The characterization in section 5 used
 other scenes and is not scored.
@@ -353,3 +354,45 @@ result.
 - Phases beyond |phase| ~ 1e5 rad (k beyond ~1.6e4) lose Cody-Waite
   accuracy (k x ulp(2pi_lo)); the largest phase that occurs in practice is
   not logged.
+
+## 10. Result v2 (2026-12-18)
+
+Product `023bca7` (code; contract v2 `fbb392d`) on parent `e8970f4`.
+Builds: dd_e29_par (unchanged from v1), dd_e29_prod2, dd_e29_off2
+(`BH_MRI_EDDY_FAST=0`; its metallib SHA-256 equals the parent's).  Runner
+`gates_v2.py`, scorer `score_v2.py`, raws and logs:
+~/bh_toolchain/e29/out_v2.  All 60 runs exited 0; none was flagged; the
+first render of each build was a discarded 160 x 90 warm-up.
+
+**All gates pass.**
+
+- **E0 PASS.** Max abs error 2.0e-7 (<= 5e-7), mean -2.2e-11
+  (<= 1e-9), mean(err x sin) -8.6e-9 (<= 5e-8).
+- **E1 PASS.** Q3 (PNG), Q4 (HDR, PNG), Q5 W13 hero (linear32, PNG):
+  byte-identical to the parent.  So `hero-golden` is unaffected.
+- **E2 PASS.** Q1 max rel 3.1e-6, flux 2.5e-10; Q2 max rel 2.0e-6,
+  flux 2.3e-8; 8-bit <= 1.
+- **E3 PASS.**
+
+| scene | max rel | p99.9 rel | flux rel | 8-bit |
+|---|---|---|---|---|
+| X1 (grazing) | 1.7e-4 | 2.1e-6 | 6e-8 | 0 |
+| X2 (grazing, retrograde, v2) | 1.1e-3 | 2.4e-5 | 7e-9 | 1 |
+| X3 (grazing, disk time 3000) | 3.8e-4 | 3.0e-6 | 7e-9 | 1 |
+| X4 (v2) | 1.1e-4 | 1.4e-5 | 2e-9 | 1 |
+| X5 | 6.2e-5 | 5.0e-6 | 1.7e-8 | 1 |
+| X6 (SSAA 2) | 3.6e-4 | 3.8e-6 | 2e-8 | 0 |
+
+- **E4 PASS.** S2, 8 frames: worst p99.9 4.7e-6, worst max rel 3.3e-4,
+  worst flux 4.4e-8, 8-bit <= 1.
+- **E5 PASS.** X1 product reps 0, 1, 2 byte-identical.
+- **E6 PASS.** Off build X1 and Q1 byte-identical to the parent; logs
+  "exact" (off) and "fast" (product).
+- **E7 PASS.** Median wall ratio, three interleaved pairs: S2 0.845
+  (224 s -> 189 s), X1 0.886, X2 0.828, X3 0.859, X4 0.864, X5 0.903;
+  geometric mean X1 - X5 0.868.  Reported: X6 0.865 (one pair).
+
+Compared with v1 the differences to the parent are 10 - 100x smaller
+(E3 p99.9 <= 2.4e-5 vs <= 4.7e-4; flux <= 6e-8 vs up to 1.2e-5), at the
+same speed.
+
