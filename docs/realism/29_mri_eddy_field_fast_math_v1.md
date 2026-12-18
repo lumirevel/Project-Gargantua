@@ -396,3 +396,17 @@ Compared with v1 the differences to the parent are 10 - 100x smaller
 (E3 p99.9 <= 2.4e-5 vs <= 4.7e-4; flux <= 6e-8 vs up to 1.2e-5), at the
 same speed.
 
+
+## 11. Merge note (2026-12-18)
+
+The validated commits were rebased onto `gui/scene-output` (`3f339e8`)
+so that wip advances by fast-forward.  The rebase changed no file of this
+branch (`git diff` of the Metal sources, `RenderSetup.swift` and this
+document between the validated tip and the rebased tip is empty).  Ids in
+sections 1 - 10 are the commits that were built and measured; the merged
+commits are: `a265249` -> `c00380e`, `5479f2d` -> `028d512`, `03f1169` ->
+`35c7403`, `fbb392d` -> `c6f07cf`, `023bca7` -> `5d53d3c`, `b7b9532` ->
+`4276a03`.  The merged tree (rebased tip) was rebuilt fresh: X1's HDR
+raw is byte-identical to the validated product's (log "fast"), and
+`run_gates.py` static + build tiers, `hero-golden-quick` and
+`exposure-invariance` pass on it.
