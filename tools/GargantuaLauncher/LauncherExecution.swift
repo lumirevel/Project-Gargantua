@@ -2776,7 +2776,8 @@ enum Composer {
         "--look", "--presentation-mode", "--camera-model", "--eye-photometric",
         "--exposure-mode", "--exposure", "--camera-bloom-radius", "--camera-diffraction",
         "--width", "--height", "--downsample", "--tile-size", "--linear32-intermediate",
-        "--disk-time-sweep", "--disk-time-sweep-dir", "--video-out", "--video-fps",
+        "--disk-time-sweep", "--disk-time-sweep-seconds", "--disk-time-speed",
+        "--disk-time-sweep-dir", "--video-out", "--video-fps",
         "--image-out", "--output", "--image-bit-depth", "--hdr-output", "--trace-hdr-direct",
     ]
 
@@ -2863,13 +2864,12 @@ enum Composer {
         case .png16: a += ["--image-bit-depth", "16"]
         case .png16HDR: a += ["--image-bit-depth", "16", "--hdr-output", "pq"]
         case .videoSDR, .videoHDR:
-            let n = videoFrameCount(s)
-            let dt = s.speed * RenderCommandPlanner.w13RealTimeDiskTimePerSecond / s.videoFPS
-            // T1 half a step past the last frame, so rounding never drops it.
-            let t1 = s.diskTime + (Double(n - 1) + 0.5) * dt
+            // The renderer times the sweep from the black-hole mass: the disk
+            // turns at its real rate times `speed`, from --disk-time.
             a += [
                 "--trace-hdr-direct", "off",
-                "--disk-time-sweep", String(format: "%.9g:%.9g:%.9g", s.diskTime, t1, dt),
+                "--disk-time-sweep-seconds", fmt(Double(videoFrameCount(s)) / s.videoFPS),
+                "--disk-time-speed", fmt(s.speed),
                 "--disk-time-sweep-dir", base + "_frames",
                 "--video-out", base + ".mp4",
                 "--video-fps", fmt(s.videoFPS),

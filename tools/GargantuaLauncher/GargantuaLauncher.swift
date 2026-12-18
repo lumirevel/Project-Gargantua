@@ -1145,7 +1145,7 @@ private struct ComposerOutputPanel: View {
                     }
                     .labelsHidden()
                     .fixedSize()
-                    .help("Disk rotation speed relative to W13 real time (0.0475758 disk time per 30 fps frame)")
+                    .help("Disk rotation speed relative to its real rate, which the renderer computes from the black-hole mass")
                 }
             }
             FormRow("File") {

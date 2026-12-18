@@ -602,8 +602,6 @@ enum SceneOutputFormat: String, CaseIterable, Identifiable {
 }
 
 extension RenderCommandPlanner {
-    /// W13 hero real time: one 30 fps frame is 0.0475758 disk-time units.
-    static let w13RealTimeDiskTimePerSecond = 0.0475758 * 30.0
 
     static var sceneScriptPath: String {
         ProjectPaths.repositoryRoot
