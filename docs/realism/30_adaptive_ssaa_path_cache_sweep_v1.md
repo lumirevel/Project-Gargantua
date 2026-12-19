@@ -303,3 +303,49 @@ reported as a failure.  Estimated time on an idle machine: about 3 hours
 - If the S2 sweep keeps hanging at 1080p, the 1080p speed gain stays
   unmeasured against the current video path; that hang is a separate,
   pre-existing problem.
+
+## Result v2 (2026-12-19): FAIL (X2 max 8-bit on R5, 13 > 12 in one pair)
+
+Same binaries as v1 (product `1f519e7`); contract v2 `3c97f00`.  Runner,
+logs and scores: ~/bh_toolchain/val30v2 (`run.py`, `resume.py`,
+`score.py`, `runs.jsonl`, `score.json`).  The first runner process was
+killed at 07:37 together with the Claude Code session that had started it
+(mid R5_Q_0 try 1, no record; log kept as
+`R5_Q_0.first.try1_interrupted.log`); `resume.py` ran the remaining R5
+renders (R5_Q_0 afresh, R5_P_1 - 3, R5_Q_1 - 3).  Other apps used the GPU
+during the run (GPU event reports from WebKit, a Codex client, KakaoTalk).
+
+| gate | result |
+| --- | --- |
+| X0 | carried over from v1: PASS |
+| X1 | PASS: all A and A0 frames (R1 - R4, two A runs each) and the R5 A frames byte-identical to their P renders |
+| X1b | PASS: every frame of the first clean S2 sweep byte-identical to its Q still, R1 - R5 (R5 S2 sweep clean on its second try) |
+| X2 | FAIL on R5 (max 8-bit 13 in pair 2 -> 3); R1 - R4 pass |
+| X3 | PASS: R1 - R4 0.801, 0.820, 0.895, 0.822, geometric mean 0.834; R5 0.329 (A 455 s, S2 sweep 1385 s) |
+
+X2 per pair (mean / p99, fraction 8-bit > 2, max 8-bit; flicker / motion
+for information), limits 3e-4, 1e-3, 12:
+
+| scene | 0 -> 1 | 1 -> 2 | 2 -> 3 |
+| --- | --- | --- | --- |
+| R1 | 1.8e-5, 8.7e-6, 3 (0.017) | 1.9e-5, 4.3e-6, 3 (0.017) | 1.9e-5, 0, 2 (0.017) |
+| R2 | 3.9e-5, 1.2e-4, 5 (0.034) | 3.9e-5, 8.7e-5, 6 (0.034) | 3.8e-5, 7.4e-5, 3 (0.033) |
+| R3 | 1.2e-5, 0, 2 (0.040) | 1.2e-5, 0, 2 (0.041) | 1.2e-5, 0, 2 (0.039) |
+| R4 | 8.9e-5, 1.1e-4, 5 (0.014) | 8.9e-5, 1.0e-4, 5 (0.014) | 8.8e-5, 1.0e-4, 4 (0.014) |
+| R5 | 8.2e-5, 4.6e-4, 12 (0.065) | 8.2e-5, 4.6e-4, 11 (0.064) | 8.2e-5, 4.3e-4, **13** (0.062) |
+
+R5 (1920 x 1080): one output pixel of 2 073 600 exceeds 12 codes (13) in
+pair 2 -> 3; 3 - 8 pixels per pair reach 10 codes, 15 - 25 reach 8, about
+900 - 960 exceed 2 (fraction 4.3e-4 - 4.6e-4, inside the 1e-3 limit).  The
+largest values sit in the inner disk near rows 650 - 775, columns
+1010 - 1170.  The characterization was at 640 x 360 only (dev max 8 codes,
+fraction 3.6e-4); the video shape was never characterized, which is where
+the max-code margin ran out.
+
+Run hygiene: R5_Q_0 kept a cancelled tile and an in-flight backoff in all
+four completed tries (the in-run tile retry recovered them: its HDR is
+byte-identical to the clean S2 sweep frame 0); P and R5 A reruns for
+retried adaptive chunks as listed in `score.json`.
+
+Not changed after the result: thresholds, scenes, tau.  A follow-up needs a
+contract v3 written before its run, with a 1080p characterization first.
