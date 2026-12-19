@@ -1,7 +1,8 @@
 # Adaptive SSAA in the volume path-cache sweep v1 (observation pipeline: sampling, performance)
 
 Status: contract v1 fixed 2026-12-19 (Lumi); result v1 FAIL.  Contract v2
-fixed 2026-12-19 (Lumi), before its run.
+fixed 2026-12-19 (Lumi); result v2 FAIL.  Contract v3 fixed 2026-12-19
+(Lumi), before its run.
 
 Parent: `8408d53` (`wip/2026-07-snapshot`, doc 29 merged).  Branch
 `perf/adaptive-ssaa-sweep`.  Lumi asked to speed up the KS volume video
@@ -349,3 +350,85 @@ retried adaptive chunks as listed in `score.json`.
 
 Not changed after the result: thresholds, scenes, tau.  A follow-up needs a
 contract v3 written before its run, with a 1080p characterization first.
+
+## Contract v3 (fixed 2026-12-19, before any v3 run)
+
+Same product and binaries as v1 / v2 (`1f519e7`); no code change.
+`--adaptive-ssaa 0.03`, dt 0.0476, 4-frame sweeps, batch 4.  Every v3 scene
+is rendered at the video shape, output 1920 x 1080 (raw 3840 x 2160).
+Runner and logs: ~/bh_toolchain/val30v3, started detached (`nohup`) so
+that it does not end with the session that launches it.
+
+### 1080p characterization (unscored; ~/bh_toolchain/asc, `k_*`)
+
+Dev cameras only (none of V1 - V5, R1 - R5, or the v3 scenes), product
+binary, A = adaptive sweep, Q = standalone `--ssaa 2` stills at the four
+sweep times (one F1 still hung, rc 3, and was rerun clean).  Per-pair
+maxima over the three pairs:
+
+| cam | spin | camX | camZ | fov | t | mean / p99 | frac 8-bit > 2 | px >= 10 codes | max | p99.999 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| S1 | 0.8 | 35 | 3 | 40 | 50 | 7.6e-5 | 3.9e-4 | 0 | 8 | 6 |
+| H1 | 0.5 | 32 | 1.8 | 34 | 720 | 1.4e-4 | 6.6e-4 | 1 | 11 | 7 |
+| F1 | 0.8 | 10 | 35 | 40 | 80 | 2.5e-4 | 7.8e-4 | 0 | 9 | 6 |
+
+At 1080p the mean and the fraction sit at 0.8x and 0.8x of the v2 limits on
+clean dev frames: the v2 limits were derived at 640 x 360, where an output
+pixel averages over four times the area.  The maximum is a single-pixel
+extreme of a heavy tail; with 9x more pixels it reaches 11 on dev frames and
+13 on R5, while the 99.999th percentile stays at 6 - 7 codes.  v3 therefore
+replaces the max gate by a tail-count gate plus a loose catastrophe cap, and
+sets the mean and fraction limits from the 1080p dev range.
+
+### Scenes v3 (none rendered before this contract), all 1920 x 1080
+
+| id | spin | camX | camZ | fov | roll | disk time start | kind |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| T1 | 0.8 | 35 | 3 | 40 | 7 | 2000 | video camera S1 |
+| T2 | 0.55 | 34 | 2.0 | 33 | -2 | 1600 | slab-skimming |
+| T3 | 0.85 | 11 | 32 | 42 | 4 | 640 | near face-on |
+| T4 | 0.7 | 70 | 7 | 44 | -3 | 330 | far, slow outer disk |
+
+Per scene: A, P (standalone adaptive at each time), Q (standalone
+`--ssaa 2` at each time); T1 and T2 also one S2 sweep (current video path)
+for X3, run after A.
+
+### Gates v3
+
+- **X0** carried over from v1 (same binaries; PASS).
+- **X1 Identity.** Every A frame byte-identical to its P render, T1 - T4.
+- **X2 Flicker**, per consecutive pair, per scene, definitions as v2 (Q as
+  the reference, p99 of the Q frames' lit luminance as the scale):
+  - mean |extra flicker| <= 5e-4 x p99 (1080p dev max 2.5e-4);
+  - fraction of output pixels with 8-bit extra flicker > 2 codes
+    <= 1.5e-3 (dev max 7.8e-4);
+  - fraction of output pixels with 8-bit extra flicker >= 10 codes
+    <= 1e-5, about 21 pixels of 2 073 600 (dev max 1 pixel);
+  - max 8-bit extra flicker <= 24 codes (catastrophe cap; dev max 11).
+- **X3 Speed.** T1 and T2, one pair, A sweep vs S2 sweep: A / S2 <= 0.92
+  on each.  A scene whose S2 sweep does not complete cleanly within the
+  rerun rule is reported as not scorable; X3 then rests on the other scene,
+  and fails if neither is scorable.
+- Rerun rule as v2 (every run, including rc != 0; at most three tries; all
+  logs kept).  A Q or P still whose final try is still flagged is used for
+  X1 / X2 only if its HDR equals another clean render of the same frame;
+  otherwise the scene is reported as not scorable for that gate.
+
+The v3 limits are looser than v2's (mean 3e-4 -> 5e-4, fraction 1e-3 ->
+1.5e-3, max 12 -> tail count plus cap 24).  The reason is the 1080p
+characterization above, not the v2 result; R5 (seen) would pass v3, and
+is not a v3 scene.  Thresholds, scenes and tau are fixed with this
+section; a failure is reported as a failure.
+
+Estimated time on an idle machine: about 4.5 hours (per scene about 55 min
+of A, P and Q, plus about 25 min for each S2 sweep).
+
+### Risks v3
+
+- The limits say how much more the adaptive frames flicker than SSAA 2, not
+  whether that is visible on a display; the final look of the video is
+  Lumi's call.
+- Three 1080p dev cameras; the mean limit has a 2x margin, the fraction
+  limit 1.9x.
+- The S2 sweep and 1080p S2 stills hang the GPU intermittently on this
+  machine since the 27.3 update (separate, pre-existing problem).
