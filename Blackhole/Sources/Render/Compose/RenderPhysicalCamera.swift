@@ -30,7 +30,11 @@ enum RenderPhysicalCamera {
               let encoder = command.makeComputeCommandEncoder() else {
             fail("failed to set up the physical camera input pass")
         }
+        // Film look with auto exposure: read plain radiance, so that metering
+        // does not depend on the exposure another solver found first.
+        let metered = config.physicalCameraFilm && config.autoExposureEnabled
         var p = params
+        if metered { p.exposure = 1 }
         encoder.setComputePipelineState(pipeline)
         encoder.setBytes(&p, length: MemoryLayout<ComposeParams>.stride, index: 0)
         encoder.setBuffer(linear, offset: 0, index: 1)
@@ -54,14 +58,15 @@ enum RenderPhysicalCamera {
             // Cinema film look (doc 32): the camera meters the frame itself, so
             // the exposure does not depend on the histogram range of the route.
             // --exposure and the fixed modes keep their value.
-            if config.autoExposureEnabled, let p95 = PhysicalCameraLens.litLuminance(pixels, count: width * height) {
-                let gain = Float(3 * pow(2, config.exposureEVArg)) / p95
-                for i in 0..<(width * height) {
-                    let w = pixels[i].w
-                    pixels[i] *= gain
-                    pixels[i].w = w
-                }
-                exposure *= gain
+            if metered {
+                let p95 = PhysicalCameraLens.litLuminance(pixels, count: width * height) ?? 1
+                exposure = Float(3 * pow(2, config.exposureEVArg)) / p95
+            }
+            let gain = metered ? exposure : 1, bound = SIMD4<Float>(repeating: 1e6)
+            for i in 0..<(width * height) {
+                let w = pixels[i].w
+                pixels[i] = pointwiseMin(pixels[i] * gain, bound)
+                pixels[i].w = w
             }
         }
         spec.mist = config.physicalCameraMist

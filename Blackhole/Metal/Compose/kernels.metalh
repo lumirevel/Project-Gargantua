@@ -1992,7 +1992,9 @@ kernel void composeCameraExpose(constant ComposeParams& C [[buffer(0)]],
     }
     float3 e = acc * (C.exposure / float(ds * ds));
     // One non-finite sample would spread over the frame in the transform.
-    e = select(float3(0.0), clamp(e, 0.0, 1e6), isfinite(e));
+    // The film look (9) meters plain radiance here; the host then exposes it
+    // and applies the same 1e6 bound.
+    e = select(float3(0.0), clamp(e, 0.0, C.look == 9u ? 1e30 : 1e6), isfinite(e));
     outExposed[gid.y * w + gid.x] = float4(e, -2.0);
 }
 
