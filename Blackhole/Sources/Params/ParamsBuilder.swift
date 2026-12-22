@@ -1901,7 +1901,9 @@ enum ParamsBuilder {
             if downsampleArg != 2 { fail("--adaptive-ssaa needs --ssaa 2 (--downsample 2)", code: 2) }
             if taaSamplesArg != 1 { fail("--adaptive-ssaa cannot be combined with --taa-samples", code: 2) }
             if rayBundleActive { fail("--adaptive-ssaa cannot be combined with --ray-bundle", code: 2) }
-            if !diskTimeSweepTimes.isEmpty { fail("--adaptive-ssaa cannot be combined with --disk-time-sweep yet", code: 2) }
+            if !diskTimeSweepTimes.isEmpty && !config.volumePathCacheSweep {
+                fail("--adaptive-ssaa with --disk-time-sweep needs the KS volume route (path-cache sweep)", code: 2)
+            }
             if !(composeGPU && !gpuFullCompose) { fail("--adaptive-ssaa needs the GPU HDR-intermediate compose path", code: 2) }
             if config.ksPrimaryCandidateEnabled { fail("--adaptive-ssaa cannot be combined with the KS primary candidate kernel", code: 2) }
             if config.observerWorldlineEnabled { fail("--adaptive-ssaa cannot be combined with --observer-worldline", code: 2) }

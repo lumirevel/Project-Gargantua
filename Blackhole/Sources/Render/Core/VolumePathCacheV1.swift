@@ -59,9 +59,10 @@ final class VolumePathCacheV1 {
     let pool: MTLBuffer
     let top: MTLBuffer
 
-    init(device: MTLDevice, width: Int, height: Int, tile: Int, budgetMiB: Int) throws {
+    init(device: MTLDevice, width: Int, height: Int, tile: Int, budgetMiB: Int,
+         poolBytesPerRay: Int = VolumePathCacheV1.plannedPoolBytesPerRay) throws {
         let budget = max(budgetMiB, 64) << 20
-        let perRow = width * (Self.rayBytes + Self.plannedPoolBytesPerRay)
+        let perRow = width * (Self.rayBytes + poolBytesPerRay)
         let tileRows = max(tile, 1)
         var rows = max(budget / max(perRow, 1), 1)
         rows = max((rows / tileRows) * tileRows, tileRows)
