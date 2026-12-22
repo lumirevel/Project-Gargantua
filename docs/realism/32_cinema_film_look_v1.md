@@ -134,7 +134,7 @@ applies after exposure.
 **D6 note.** `--camera-photon-noise` was refused by an older check (it needs
 photographic exposure) before the look's own check ran.
 
-## 7. Contract v2 (draft, to be confirmed before its run)
+## 7. Contract v2 (fixed 2026-12-23, Lumi, before its run)
 
 All gates and thresholds of section 5 unchanged, all renders repeated with the
 binary of the branch after `wip/2026-07-snapshot` (doc 30) was merged into it
