@@ -2,7 +2,7 @@
 
 Status: contract v1 fixed 2026-12-19 (Lumi); result v1 FAIL.  Contract v2
 fixed 2026-12-19 (Lumi); result v2 FAIL.  Contract v3 fixed 2026-12-19
-(Lumi), before its run.
+(Lumi), before its run; result v3 (2026-12-22) PASS.
 
 Parent: `8408d53` (`wip/2026-07-snapshot`, doc 29 merged).  Branch
 `perf/adaptive-ssaa-sweep`.  Lumi asked to speed up the KS volume video
@@ -432,3 +432,64 @@ of A, P and Q, plus about 25 min for each S2 sweep).
   limit 1.9x.
 - The S2 sweep and 1080p S2 stills hang the GPU intermittently on this
   machine since the 27.3 update (separate, pre-existing problem).
+
+## Result v3 (2026-12-22): PASS
+
+Same product binary as v1 / v2 (`1f519e7`); contract v3 `4e11101`,
+thresholds, scenes and tau unchanged.  Runner, logs and scores:
+~/bh_toolchain/val30v3 (`run.py`, `score.py`, `runs.jsonl`, `score.json`,
+`run.out`, `pause.log`).  Run 2026-12-22 17:26 - 23:14.
+
+| gate | result |
+| --- | --- |
+| X0 | carried over from v1: PASS |
+| X1 | PASS: all 16 A frames (T1 - T4, four each) byte-identical to their P renders |
+| X2 | PASS: all 12 pairs inside all four limits |
+| X3 | PASS: T1 0.298 (A 415.8 s, S2 sweep 1396.9 s); T2 0.326 (466.1 s, 1431.3 s); limit 0.92 |
+
+X2 per pair (mean / p99, fraction 8-bit > 2, pixels >= 10 codes, max 8-bit;
+flicker / motion for information), limits 5e-4, 1.5e-3, 1e-5 (20 pixels), 24:
+
+| scene | 0 -> 1 | 1 -> 2 | 2 -> 3 |
+| --- | --- | --- | --- |
+| T1 | 7.9e-5, 2.6e-4, 0, 9 (0.052) | 7.9e-5, 2.5e-4, 1, 10 (0.053) | 8.0e-5, 2.6e-4, 1, 10 (0.055) |
+| T2 | 1.7e-4, 9.3e-4, 1, 10 (0.123) | 1.8e-4, 1.04e-3, 6, 14 (0.126) | 1.8e-4, 1.03e-3, 7, 12 (0.127) |
+| T3 | 2.2e-4, 8.5e-4, 4, 10 (0.031) | 2.2e-4, 8.4e-4, 2, 11 (0.031) | 2.2e-4, 8.6e-4, 0, 9 (0.031) |
+| T4 | 3.0e-5, 3.3e-5, 0, 9 (0.069) | 3.0e-5, 3.4e-5, 0, 6 (0.071) | 3.0e-5, 3.5e-5, 0, 7 (0.071) |
+
+The slab-skimming T2 is the worst scene.  It would have failed the v2 limits
+(fraction 1.04e-3 > 1e-3, max 14 > 12); v3 passes there because its limits
+were loosened from the 1080p characterization before the run.  For
+information, every S2 sweep frame of T1 and T2 is byte-identical to its Q
+still.
+
+Run hygiene:
+
+- Launch: the session of 2026-12-19 ended after `run.py` was written and
+  before any v3 render.  The run was started on 2026-12-22.  `score.py` was
+  written at 17:28 that day, during the unscored warm-up and before any
+  scored render.
+- Reruns under the rerun rule (all logs kept): T1_Q_0 (2 tries), T1_S2_0 (3;
+  two rc 3), T2_Q_2 (3; one rc 3), T3_A_0 (2), T3_Q_2 (2), T4_Q_2 (3; one
+  rc 3).  Every scored render is clean on its final try.  The unscored
+  warm-up stayed flagged on all three tries.
+- The run was paused (SIGSTOP) five times for other GPU work: 712 s at 20:42,
+  17 s at 21:38, 442 s at 21:41, 71 s at 21:51, 46 s at 21:54.  The pauses
+  fall in T3_A_0 try 0, T3_P_2 and T3_Q_2 try 0; T3 wall times are not
+  scored, and T3_A_0 and T3_Q_2 were rerun clean.  No timing-scored render
+  was paused.
+- The machine was not idle: CPU work of the same session (camera prototypes)
+  ran at times, including about 19:08 - 19:12 inside the scored T1 S2 sweep.
+  That can lengthen S2 and so flatter T1; T1 would still pass with an S2
+  sweep of 452 s, a third of the measured one.  X3 is one pair per scene.
+
+Remaining risks:
+
+- The A / S2 ratio near 0.3 holds at 1920 x 1080 on this machine.  At
+  640 x 360 v2 measured 0.80 - 0.90; do not quote 0.3 for small frames.
+- X2 bounds the added flicker against SSAA 2; it does not say whether the
+  flicker is visible.  Only 4-frame sweeps were scored, not a full clip.
+- The scenes are thin-disk KS volumes without sky.  The thick
+  disk (relief 1.0, porosity 0) and the camera looks were not scored here.
+- The intermittent GPU hangs remain and hit the adaptive path too (one
+  retried chunk in T3_A_0).
