@@ -137,7 +137,9 @@ photographic exposure) before the look's own check ran.
 ## 7. Contract v2 (draft, to be confirmed before its run)
 
 All gates and thresholds of section 5 unchanged, all renders repeated with the
-new binary, with these changes:
+binary of the branch after `wip/2026-07-snapshot` (doc 30) was merged into it
+(`d2e0999`), the state that would land. The parent binary of D1 stays
+`8408d53`. Changes:
 
 - New volume frame V3, not rendered so far: camera 55, 8; fov 38; roll -4;
   t 1100; spin 0.7; 4e10 solar masses, 0.1 Eddington; 2560x1440 at SSAA 2. It
