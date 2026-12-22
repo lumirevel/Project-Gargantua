@@ -1003,28 +1003,32 @@ private struct ComposerInterpreterPanel: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                FormRow("Bloom") {
-                    HStack(spacing: 6) {
-                        Toggle("", isOn: Binding(
-                            get: { model.composer.bloomRadius != nil },
-                            set: { model.composer.bloomRadius = $0 ? (model.composer.bloomRadius ?? 32) : nil }))
-                            .labelsHidden()
-                            .help("Set the bloom radius; off uses the look's default")
-                        if let r = model.composer.bloomRadius {
-                            Slider(value: Binding(get: { r }, set: { model.composer.bloomRadius = $0.rounded() }),
-                                   in: 1...256)
-                                .controlSize(.small)
-                            Text(String(format: "%.0f px", r))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .frame(width: 48, alignment: .trailing)
-                        } else {
-                            Text("Look default").foregroundStyle(.secondary)
+                if model.composer.look == .hdrRichMist {
+                    Note("Lens glow, vignette and sensor noise come from the physical camera.")
+                } else {
+                    FormRow("Bloom") {
+                        HStack(spacing: 6) {
+                            Toggle("", isOn: Binding(
+                                get: { model.composer.bloomRadius != nil },
+                                set: { model.composer.bloomRadius = $0 ? (model.composer.bloomRadius ?? 32) : nil }))
+                                .labelsHidden()
+                                .help("Set the bloom radius; off uses the look's default")
+                            if let r = model.composer.bloomRadius {
+                                Slider(value: Binding(get: { r }, set: { model.composer.bloomRadius = $0.rounded() }),
+                                       in: 1...256)
+                                    .controlSize(.small)
+                                Text(String(format: "%.0f px", r))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 48, alignment: .trailing)
+                            } else {
+                                Text("Look default").foregroundStyle(.secondary)
+                            }
                         }
                     }
-                }
-                FormRow("Diffraction") {
-                    Toggle("Off", isOn: $model.composer.diffractionOff)
+                    FormRow("Diffraction") {
+                        Toggle("Off", isOn: $model.composer.diffractionOff)
+                    }
                 }
             case .eye:
                 Note("Human-eye output: photopic/mesopic adaptation and safe viewing, realistic look.")

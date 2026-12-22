@@ -2594,6 +2594,7 @@ enum ComposerPresentation: String, CaseIterable, Identifiable {
 
 enum ComposerLook: String, CaseIterable, Identifiable {
     case hdrRichBloom = "hdr-rich-bloom"
+    case hdrRichMist = "hdr-rich-mist"
     case sensorFilmic = "sensor-filmic"
     case agx = "agx"
     case interstellar = "interstellar"
@@ -2604,6 +2605,7 @@ enum ComposerLook: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .hdrRichBloom: return "HDR rich bloom"
+        case .hdrRichMist: return "Cinema lens + mist filter"
         case .sensorFilmic: return "Sensor filmic"
         case .agx: return "AgX"
         case .interstellar: return "Interstellar"
@@ -2615,6 +2617,7 @@ enum ComposerLook: String, CaseIterable, Identifiable {
     static func from(_ value: String) -> ComposerLook? {
         switch value.lowercased() {
         case "hdr", "hdr-rich", "hdrrich", "hdr-rich-bloom": return .hdrRichBloom
+        case "hdr-rich-mist": return .hdrRichMist
         case "sensor", "sensor-filmic", "camera-filmic", "display-filmic": return .sensorFilmic
         case "agx", "filmic": return .agx
         case "interstellar": return .interstellar
@@ -2827,7 +2830,7 @@ enum Composer {
                   "--eye-photometric", "auto"]
         case .cinema:
             a += ["--presentation-mode", "cinema", "--look", s.look.rawValue]
-            if let r = s.bloomRadius { a += ["--camera-bloom-radius", fmt(r)] }
+            if s.look != .hdrRichMist, let r = s.bloomRadius { a += ["--camera-bloom-radius", fmt(r)] }
             if s.diffractionOff { a += ["--camera-diffraction", "0"] }
         case .scientific:
             a += ["--presentation-mode", "scientific", "--look", "linear"]
