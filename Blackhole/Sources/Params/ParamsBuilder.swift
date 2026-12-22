@@ -1729,9 +1729,10 @@ enum ParamsBuilder {
         config.cameraBloomStrengthArg = Float(max(0.0, min(1.0, doubleArg("--camera-bloom", default: cinemaBloomLookSelected() ? 0.22 : 0.0))))
         config.cameraBloomRadiusArg = Float(max(1.0, min(512.0, doubleArg("--camera-bloom-radius", default: cinemaBloomLookSelected() ? 32.0 : 24.0))))
         config.physicalCameraEnabled = physicalCameraLookSelected()
+        config.physicalCameraFilm = cinemaFilmLookSelected()
         if config.physicalCameraEnabled {
             guard config.presentationModeID != 1, config.presentationModeID != 4, config.cameraModelID != 3 else {
-                fail("--look hdr-rich-mist is a cinema camera; it does not combine with scientific, camera-raw or eye presentation")
+                fail("--look \(config.composeLook) is a cinema camera; it does not combine with scientific, camera-raw or eye presentation")
             }
             // Effects the physical camera replaces: refuse them rather than
             // ignore them silently. A zero value is accepted.
@@ -1739,7 +1740,7 @@ enum ParamsBuilder {
                             "--camera-shot-noise", "--camera-diffraction", "--camera-dof-strength"]
                 .filter { cliArguments.contains($0) && doubleArg($0, default: 0) != 0 }
             if !replaced.isEmpty || cameraPhotonNoiseEnabled {
-                fail("--look hdr-rich-mist replaces these camera effects; remove \((replaced + (cameraPhotonNoiseEnabled ? ["--camera-photon-noise"] : [])).joined(separator: ", "))")
+                fail("--look \(config.composeLook) replaces these camera effects; remove \((replaced + (cameraPhotonNoiseEnabled ? ["--camera-photon-noise"] : [])).joined(separator: ", "))")
             }
             let mist = doubleArg("--lens-mist", default: 0.10), noise = stringArg("--lens-noise", default: "on").lowercased()
             guard mist >= 0, mist <= 0.5 else { fail("--lens-mist must be within 0...0.5 (got \(mist))") }
@@ -1747,7 +1748,7 @@ enum ParamsBuilder {
             config.physicalCameraMist = mist
             config.physicalCameraNoise = noise == "on"
         } else if cliArguments.contains("--lens-mist") || cliArguments.contains("--lens-noise") {
-            fail("--lens-mist and --lens-noise need --look hdr-rich-mist")
+            fail("--lens-mist and --lens-noise need --look cinema-film or hdr-rich-mist")
         }
         config.cameraFNumberArg = cameraFNumberArg
         config.cameraISOArg = cameraISOArg

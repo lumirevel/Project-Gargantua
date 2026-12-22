@@ -67,7 +67,7 @@ enum RenderComposePhase {
         }
 
         if config.physicalCameraEnabled && !(composeGPU && (gpuFullCompose || useLinear32Intermediate)) {
-            fail("--look hdr-rich-mist is wired into the GPU full-frame and hdr32 file-intermediate composes only (composeGPU=\(composeGPU), gpuFullCompose=\(gpuFullCompose), hdr32=\(useLinear32Intermediate))")
+            fail("--look \(config.composeLook) is wired into the GPU full-frame and hdr32 file-intermediate composes only (composeGPU=\(composeGPU), gpuFullCompose=\(gpuFullCompose), hdr32=\(useLinear32Intermediate))")
         }
 
         if composeGPU {

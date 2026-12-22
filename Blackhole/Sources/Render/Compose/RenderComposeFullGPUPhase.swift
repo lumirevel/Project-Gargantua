@@ -678,12 +678,13 @@ enum RenderComposeFullGPUPhase {
         var presentedLinearBuf = composeLinearFullBuf
         if config.physicalCameraEnabled {
             guard let composeLinearFullBuf, fullComposeOutBuf != nil else {
-                fail("--look hdr-rich-mist needs the full-frame linear compose route; this render composes tile by tile")
+                fail("--look \(config.composeLook) needs the full-frame linear compose route; this render composes tile by tile")
             }
             let sensor = try RenderPhysicalCamera.expose(
                 runtime: runtime, config: config, params: composeParamsTemplate, linear: composeLinearFullBuf
             )
             presentedLinearBuf = sensor.linear
+            composeExposure = sensor.exposure
             var sensorParams = sensor.params
             updateBuffer(composeParamBuf, with: &sensorParams)
         }

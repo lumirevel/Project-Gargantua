@@ -157,9 +157,16 @@ func cinemaBloomLookSelected() -> Bool {
 /// single-coated lens, 10 % diffusion filter, sensor noise in linear light).
 /// Same exposure default as hdr-rich-bloom; the older bloom, flare, PSF,
 /// diffraction, display-side vignette and noise are replaced, not added.
+/// `--look cinema-film` (docs/realism/32_cinema_film_look_v1.md) uses the same
+/// lens with a wide-latitude sensor, its own light meter and a film curve.
 func physicalCameraLookSelected() -> Bool {
     guard let idx = cliArguments.firstIndex(of: "--look"), idx + 1 < cliArguments.count else { return false }
-    return cliArguments[idx + 1].lowercased() == "hdr-rich-mist"
+    return ["hdr-rich-mist", "cinema-film"].contains(cliArguments[idx + 1].lowercased())
+}
+
+func cinemaFilmLookSelected() -> Bool {
+    guard let idx = cliArguments.firstIndex(of: "--look"), idx + 1 < cliArguments.count else { return false }
+    return cliArguments[idx + 1].lowercased() == "cinema-film"
 }
 
 func stringArg(_ name: String, default defaultValue: String) -> String {

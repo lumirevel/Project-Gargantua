@@ -317,6 +317,7 @@ enum RenderComposeHDRIntermediatePhase {
                 runtime: runtime, config: config, params: composeParamsTemplate, linear: linearFullBuf
             )
             bandInput = sensor.linear
+            resolvedComposeExposure = sensor.exposure
             composeParamsTemplate = sensor.params
             bandWidth = outWidth; bandHeight = outHeight
             bandRows = max(1, composeRows / downsampleArg); bandDownsample = 1

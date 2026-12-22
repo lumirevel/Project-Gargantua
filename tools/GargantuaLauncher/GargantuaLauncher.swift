@@ -1003,7 +1003,7 @@ private struct ComposerInterpreterPanel: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                if model.composer.look == .hdrRichMist {
+                if model.composer.look.isPhysicalCamera {
                     Note("Lens glow, vignette and sensor noise come from the physical camera.")
                 } else {
                     FormRow("Bloom") {

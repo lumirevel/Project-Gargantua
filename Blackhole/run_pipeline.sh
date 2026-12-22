@@ -3746,9 +3746,10 @@ Camera / interpreter options:
   --camera-flare <x>
   --camera-bloom <0..1>  (wide energy-conserving scatter, full-frame compose)
   --camera-bloom-radius <output-px>  (bloom core radius, default 24)
+  --look cinema-film  (physical lens, wide-latitude sensor, film curve, doc 32)
   --look hdr-rich-mist  (physical lens and sensor, doc 31)
-  --lens-mist <0..0.5>  (diffusion filter of hdr-rich-mist, default 0.10)
-  --lens-noise <on|off>  (sensor noise of hdr-rich-mist, default on)
+  --lens-mist <0..0.5>  (diffusion filter of these two looks, default 0.10)
+  --lens-noise <on|off>  (sensor noise of these two looks, default on)
   --camera-read-noise <x>
   --camera-shot-noise <x>
   --camera-profile {ideal|scientific|cinema-digital|full-frame}

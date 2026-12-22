@@ -1828,7 +1828,8 @@ kernel void composeBH(constant Params& P [[buffer(0)]],
 // SDR picture's (same look, desaturation and camera colour pipeline).
 static inline float comp_hdr_scene_luma(float3 rgb, constant ComposeParams& C)
 {
-    float3 rgbExp = comp_apply_camera_scene_response(rgb * max(C.exposure, 1e-30), C);
+    float3 rgbExp = rgb * max(C.exposure, 1e-30);
+    if (C.look != 9u) rgbExp = comp_apply_camera_scene_response(rgbExp, C);
     return dot(max(rgbExp, float3(0.0)), float3(0.2126, 0.7152, 0.0722));
 }
 

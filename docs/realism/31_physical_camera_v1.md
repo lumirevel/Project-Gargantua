@@ -1,6 +1,7 @@
 # Physical camera v1 (interpreter): lens and sensor in linear light
 
 Status: **contract v1 FAILED 2026-12-22 (C1, C2; section 6).** Not merged.
+Retested under the contract of doc 32.
 Contract v1 was fixed 2026-12-22 before the formal run. Look chosen
 by the user (Aesthetic Director role, doc 06) from CPU prototypes: classic
 single-coated lens with a 10 % diffusion (mist) filter. Opt-in; no existing

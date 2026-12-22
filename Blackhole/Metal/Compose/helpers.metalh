@@ -4547,6 +4547,7 @@ static inline float3 comp_shade_linear(float3 rgb, constant ComposeParams& C)
     if (FC_PHYSICS_MODE == 3u && C.analysisMode == 31u) {
         return precise::pow(clamp(rgbExp, 0.0, 1.0), float3(1.0 / 2.2));
     }
+    if (C.look == 9u) return comp_film_display(rgbExp);
     rgbExp = comp_apply_camera_scene_response(rgbExp, C);
     if (comp_eye_physiological_enabled(C)) {
         return comp_eye_physiological_display(rgbExp, C);

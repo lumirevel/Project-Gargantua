@@ -1323,6 +1323,7 @@ enum ScientificAdmissionVerifier {
             "cameraBloom": floatHex(config.cameraBloomStrengthArg),
             "cameraBloomRadius": floatHex(config.cameraBloomRadiusArg),
             "physicalCamera": boolString(config.physicalCameraEnabled),
+            "physicalCameraFilm": boolString(config.physicalCameraFilm),
             "physicalCameraMist": doubleHex(config.physicalCameraMist),
             "physicalCameraNoise": boolString(config.physicalCameraNoise),
             "cameraPhotonNoise": boolString(config.cameraPhotonNoiseEnabled),

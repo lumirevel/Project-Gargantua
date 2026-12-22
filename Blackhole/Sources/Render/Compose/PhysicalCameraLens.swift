@@ -320,6 +320,31 @@ final class PhysicalCameraLens: @unchecked Sendable {
 
     deinit { transfer.forEach { $0.free() }; ghostTerms.forEach { $0.disc.free() }; prnu?.free() }
 
+    /// 95th percentile of the luminance of the lit pixels: those above 1e-4 of
+    /// the 99.9th percentile of all non-zero ones. nil for a black frame.
+    /// Bins are equal steps of the float bit pattern, 0.05 % wide or finer.
+    static func litLuminance(_ px: UnsafePointer<SIMD4<Float>>, count: Int) -> Float? {
+        let shift: UInt32 = 12
+        var bins = [Int](repeating: 0, count: Int(Float.infinity.bitPattern >> shift))
+        for i in 0..<count {
+            let l = 0.2126 * px[i].x + 0.7152 * px[i].y + 0.0722 * px[i].z
+            if l > 0, l.isFinite { bins[Int(l.bitPattern >> shift)] += 1 }
+        }
+        func percentile(_ q: Double, from first: Int) -> Int {
+            let rank = q * Double(bins[first...].reduce(0, +))
+            var sum = 0
+            for b in first..<bins.count where bins[b] > 0 {
+                sum += bins[b]
+                if Double(sum) >= rank { return b }
+            }
+            return 0
+        }
+        func value(_ b: Int) -> Float { Float(bitPattern: UInt32(b) << shift | 1 << (shift - 1)) }
+        let top = percentile(0.999, from: 0)
+        guard top > 0 else { return nil }
+        return value(percentile(0.95, from: Int((1e-4 * value(top)).bitPattern >> shift)))
+    }
+
     // MARK: Apply
 
     /// `rgba`: width * height exposed linear RGB + w, row order as traced.

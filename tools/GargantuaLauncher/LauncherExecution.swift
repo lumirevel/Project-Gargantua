@@ -2595,6 +2595,7 @@ enum ComposerPresentation: String, CaseIterable, Identifiable {
 enum ComposerLook: String, CaseIterable, Identifiable {
     case hdrRichBloom = "hdr-rich-bloom"
     case hdrRichMist = "hdr-rich-mist"
+    case cinemaFilm = "cinema-film"
     case sensorFilmic = "sensor-filmic"
     case agx = "agx"
     case interstellar = "interstellar"
@@ -2606,6 +2607,7 @@ enum ComposerLook: String, CaseIterable, Identifiable {
         switch self {
         case .hdrRichBloom: return "HDR rich bloom"
         case .hdrRichMist: return "Cinema lens + mist filter"
+        case .cinemaFilm: return "Cinema film"
         case .sensorFilmic: return "Sensor filmic"
         case .agx: return "AgX"
         case .interstellar: return "Interstellar"
@@ -2614,10 +2616,14 @@ enum ComposerLook: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Lens and sensor are simulated; bloom and diffraction options do not apply.
+    var isPhysicalCamera: Bool { self == .hdrRichMist || self == .cinemaFilm }
+
     static func from(_ value: String) -> ComposerLook? {
         switch value.lowercased() {
         case "hdr", "hdr-rich", "hdrrich", "hdr-rich-bloom": return .hdrRichBloom
         case "hdr-rich-mist": return .hdrRichMist
+        case "cinema-film": return .cinemaFilm
         case "sensor", "sensor-filmic", "camera-filmic", "display-filmic": return .sensorFilmic
         case "agx", "filmic": return .agx
         case "interstellar": return .interstellar
@@ -2830,7 +2836,7 @@ enum Composer {
                   "--eye-photometric", "auto"]
         case .cinema:
             a += ["--presentation-mode", "cinema", "--look", s.look.rawValue]
-            if s.look != .hdrRichMist, let r = s.bloomRadius { a += ["--camera-bloom-radius", fmt(r)] }
+            if !s.look.isPhysicalCamera, let r = s.bloomRadius { a += ["--camera-bloom-radius", fmt(r)] }
             if s.diffractionOff { a += ["--camera-diffraction", "0"] }
         case .scientific:
             a += ["--presentation-mode", "scientific", "--look", "linear"]

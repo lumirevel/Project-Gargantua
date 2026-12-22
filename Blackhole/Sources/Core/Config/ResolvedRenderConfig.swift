@@ -390,6 +390,8 @@ struct ResolvedRenderConfig {
     /// Physical camera (doc 31, `--look hdr-rich-mist`): lens and sensor on
     /// exposed scene-linear light before the tone curve.
     var physicalCameraEnabled = false
+    /// `--look cinema-film` (doc 32): wide-latitude sensor and camera meter.
+    var physicalCameraFilm = false
     var physicalCameraMist: Double = 0.10
     var physicalCameraNoise = true
     var cameraFNumberArg: Float = 8.0

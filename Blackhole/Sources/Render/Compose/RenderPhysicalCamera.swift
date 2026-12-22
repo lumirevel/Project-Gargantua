@@ -12,15 +12,15 @@ enum RenderPhysicalCamera {
         config: ResolvedRenderConfig,
         params: ComposeParams,
         linear: MTLBuffer
-    ) throws -> (linear: MTLBuffer, params: ComposeParams) {
+    ) throws -> (linear: MTLBuffer, params: ComposeParams, exposure: Float) {
         let start = Date()
         let ds = max(Int(params.downsample), 1)
         let width = Int(params.fullInputWidth) / ds, height = Int(params.fullInputHeight) / ds
         guard params.analysisMode == 0 else {
-            fail("--look hdr-rich-mist cannot be used with an analysis view")
+            fail("--look \(config.composeLook) cannot be used with an analysis view")
         }
         guard width * ds == Int(params.fullInputWidth), height * ds == Int(params.fullInputHeight) else {
-            fail("--look hdr-rich-mist needs a frame size divisible by --downsample")
+            fail("--look \(config.composeLook) needs a frame size divisible by --downsample")
         }
         guard let pipeline = runtime.composeCameraExposePipeline,
               let exposed = runtime.device.makeBuffer(
@@ -46,14 +46,30 @@ enum RenderPhysicalCamera {
             ])
         }
 
+        let pixels = exposed.contents().bindMemory(to: SIMD4<Float>.self, capacity: width * height)
         var spec = PhysicalCameraSpec()
+        var exposure = params.exposure
+        if config.physicalCameraFilm {
+            spec.saturation = 120
+            // Cinema film look (doc 32): the camera meters the frame itself, so
+            // the exposure does not depend on the histogram range of the route.
+            // --exposure and the fixed modes keep their value.
+            if config.autoExposureEnabled, let p95 = PhysicalCameraLens.litLuminance(pixels, count: width * height) {
+                let gain = Float(3 * pow(2, config.exposureEVArg)) / p95
+                for i in 0..<(width * height) {
+                    let w = pixels[i].w
+                    pixels[i] *= gain
+                    pixels[i].w = w
+                }
+                exposure *= gain
+            }
+        }
         spec.mist = config.physicalCameraMist
         spec.noise = config.physicalCameraNoise
         let lens = PhysicalCameraLens.shared(width: width, height: height, fovDegrees: config.fovDeg, spec: spec)
         // Photon noise differs between frames and depends only on the frame's
         // source time, so a sweep frame equals the same frame rendered alone.
-        lens.apply(exposed.contents().bindMemory(to: SIMD4<Float>.self, capacity: width * height),
-                   frameSeed: config.diskFlowTimeArg.bitPattern)
+        lens.apply(pixels, frameSeed: config.diskFlowTimeArg.bitPattern)
 
         p.downsample = 1
         p.tileWidth = UInt32(width); p.tileHeight = UInt32(height)
@@ -70,8 +86,8 @@ enum RenderPhysicalCamera {
         p.cameraPhotonParams = .zero
         p.cameraDiffractionParams = .zero
         p.cameraFlags &= ~UInt32(0x00ff_0000) // depth of field
-        print(String(format: "physical camera: f/%.1f single-coated double Gauss, mist %.0f%%, noise %@, %dx%d in %.2fs",
-                     spec.fNumber, 100 * spec.mist, spec.noise ? "on" : "off", width, height, Date().timeIntervalSince(start)))
-        return (exposed, p)
+        print(String(format: "physical camera: f/%.1f single-coated double Gauss, mist %.0f%%, noise %@, exposure %g, %dx%d in %.2fs",
+                     spec.fNumber, 100 * spec.mist, spec.noise ? "on" : "off", exposure, width, height, Date().timeIntervalSince(start)))
+        return (exposed, p, exposure)
     }
 }
