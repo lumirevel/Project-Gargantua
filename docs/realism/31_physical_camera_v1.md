@@ -1,6 +1,7 @@
 # Physical camera v1 (interpreter): lens and sensor in linear light
 
-Status: **contract v1 fixed 2026-12-22, before any formal run.** Look chosen
+Status: **contract v1 FAILED 2026-12-22 (C1, C2; section 6).** Not merged.
+Contract v1 was fixed 2026-12-22 before the formal run. Look chosen
 by the user (Aesthetic Director role, doc 06) from CPU prototypes: classic
 single-coated lens with a 10 % diffusion (mist) filter. Opt-in; no existing
 look changes.
@@ -111,3 +112,36 @@ binary of this branch; "parent" is the `8408d53` binary.
 
 Any run with a cancelled or retried GPU tile is rerun, at most three tries.
 Thresholds do not change after a result; a miss needs a new contract version.
+
+## 6. Result v1 (2026-12-22): FAIL
+
+| Gate | Result |
+|---|---|
+| C1 | **FAIL**: 6 of 7 image pairs and both HDR checks byte-identical; `hdr-rich` on H1 differs |
+| C2 | **FAIL**: H1 mean 0.291, F1 mean 0.281 code (limit 0.15); p99 1, max 1 |
+| C3 | pass, max 0 code |
+| C4 | pass: repeat identical, both sweep frames equal their stills, noise differs between times |
+| C5 | pass: 1.25 s set-up plus frame at 1080p; later sweep frames 0.02 s at 640x360 (1080p sweep not timed on the GPU route) |
+| C6 | pass, 11 of 11 refused (exit 3) |
+| C7 | pass, max 1 code |
+
+No render had a cancelled or retried tile. The volume images were rendered
+twice: the first pass wrote them to a wrong path (script error: a second
+`--image-out` is ignored) and was not scored.
+
+Diagnosis, after the fact and not a pass:
+
+- **C1.** The odd image is the *parent's*: 2243 pixels in rows 584 to 591,
+  max 3 codes. Three repeats of each binary, all six, equal the new binary's
+  image. The existing compose route is therefore not strictly repeatable; it
+  happened once, while another render used the GPU. Cause not found. The gate
+  has to compare repeats.
+- **C2.** The renderer dithers its 8-bit output; the reference does not.
+  The unrounded difference has mean 0.018 code and range +-0.82. The gate has
+  to use `--dither 0`.
+- **Weak scenes.** `--compose-hdr-in` solves the exposure on a histogram that
+  ends at 1e8, below the median radiance of H1 and F1 (1.9e9), so both were
+  strongly overexposed and tested little of the tone range. This is an
+  existing defect of that input route only; traced renders use 1e12.
+
+A contract v2 must fix these gates and use frames that were not scored here.
