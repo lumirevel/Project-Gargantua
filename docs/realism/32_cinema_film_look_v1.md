@@ -1,7 +1,7 @@
 # Cinema film look v1 (interpreter): wide-latitude sensor, camera meter, film curve
 
-Status: **contract v1 FAILED 2026-12-22 (D3; section 6). Contract v2 is a draft
-(section 7), not run.** Not merged. Look chosen by
+Status: **contract v2 PASSED 2026-12-23 (section 8)** after contract v1 failed
+2026-12-22 (D3; section 6). Not merged. Look chosen by
 the user (Aesthetic Director role, doc 06) from the CPU prototype
 `hero1_soft`: 10 % mist, 95th percentile of the lit disk at 3x white. Opt-in;
 no existing look changes. This contract also replaces the failed contract v1
@@ -146,3 +146,38 @@ binary of the branch after `wip/2026-07-snapshot` (doc 30) was merged into it
   replaces V1 in D2 and D3. V2 stays, traced again.
 - D3 also compares V2 traced with V2 from HDR.
 - D6 photon noise is requested together with photographic exposure.
+
+## 8. Result v2 (2026-12-23, binary of `d2e0999`): PASS
+
+73 renders on an otherwise idle GPU, 03:30 to 03:38, none with a cancelled or
+retried tile, no rerun. V3 was first rendered in this run.
+
+| Gate | Result |
+|---|---|
+| D1 | pass: 7 of 7 images identical to the parent, 3 of 3 renders each; HDR identical; mist image equals doc 31 |
+| D2 | pass: mean 0.0084 / 0.0058 (film V3 / V2), 0.0052 / 0.0063 (mist); p99 0, max 1 |
+| D3 | pass: MRI routes max 0; V3 and V2 traced against composed from HDR max 0 |
+| D4 | pass: repeat identical, both sweep frames equal their stills, 99 % of dark pixels differ between times |
+| D5 | pass: 1.25 s first frame, 0.20 s for later 1080p sweep frames |
+| D6 | pass: 12 of 12 refused; photon noise now by the look's own check |
+| D7 | pass, max 1 |
+| D8 | pass: EV ratio exact, fixed exposure within 1.2e-8 |
+
+`hdr-rich-mist` passes the same gates D1 (doc 31 image) and D2, which replace
+the failed contract of doc 31. Its routes (D3), noise repeat and sweep (D4)
+were scored on `cinema-film` only; both looks share that code, but the mist
+look keeps the route's own exposure solve.
+
+Scripts and records: ~/bh_toolchain/val32 (`formal2.py`, `score2.py`,
+`ref32v2.py`, `formal2.jsonl`, `score2.txt`, `d2v2_*.txt`).
+
+Remaining risks:
+
+- The reference checks the implementation, not the realism: lens recipe, mist
+  strength, meter target and film curve are look choices.
+- The meter works per frame. In a video whose lit area changes, exposure
+  follows it; use `--exposure` for a fixed value. Only a two-to-three-frame
+  sweep at a static camera was scored.
+- PQ / HDR10 output, `--adaptive-ssaa` and sky catalogs were not scored with
+  this look.
+- Output is 1920x1080 at most here; 4K cost was not measured.
