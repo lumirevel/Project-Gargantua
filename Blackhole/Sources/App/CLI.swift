@@ -152,6 +152,16 @@ func cinemaBloomLookSelected() -> Bool {
     return cliArguments[idx + 1].lowercased() == "hdr-rich-bloom"
 }
 
+/// `--look hdr-rich-mist`: the hdr-rich tone curve (look 5) behind the
+/// physical camera of docs/realism/31_physical_camera_v1.md (classic
+/// single-coated lens, 10 % diffusion filter, sensor noise in linear light).
+/// Same exposure default as hdr-rich-bloom; the older bloom, flare, PSF,
+/// diffraction, display-side vignette and noise are replaced, not added.
+func physicalCameraLookSelected() -> Bool {
+    guard let idx = cliArguments.firstIndex(of: "--look"), idx + 1 < cliArguments.count else { return false }
+    return cliArguments[idx + 1].lowercased() == "hdr-rich-mist"
+}
+
 func stringArg(_ name: String, default defaultValue: String) -> String {
     guard let idx = cliArguments.firstIndex(of: name), idx + 1 < cliArguments.count else {
         return defaultValue

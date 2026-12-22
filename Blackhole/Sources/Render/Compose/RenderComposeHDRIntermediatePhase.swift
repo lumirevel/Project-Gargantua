@@ -308,11 +308,26 @@ enum RenderComposeHDRIntermediatePhase {
         composeParamsTemplate.cameraBloomStrength = (composeAnalysisMode == 0) ? config.cameraBloomStrengthArg : 0
         composeParamsTemplate.cameraBloomRadiusPx = config.cameraBloomRadiusArg
 
+        // Physical camera (doc 31): lens and sensor replace the pyramid
+        // effects; the bands below then shade the exposed output-size frame.
+        var bandInput = linearFullBuf
+        var bandWidth = width, bandHeight = height, bandRows = composeRows, bandDownsample = downsampleArg
+        if config.physicalCameraEnabled {
+            let sensor = try RenderPhysicalCamera.expose(
+                runtime: runtime, config: config, params: composeParamsTemplate, linear: linearFullBuf
+            )
+            bandInput = sensor.linear
+            composeParamsTemplate = sensor.params
+            bandWidth = outWidth; bandHeight = outHeight
+            bandRows = max(1, composeRows / downsampleArg); bandDownsample = 1
+        }
+
         // Lens-effect pyramid (PSF wing, aperture diffraction, cinematic
         // flare) of the full frame, built in exposed units like the GPU
         // full-compose route. composeBHLinear reads it at buffers 3...5.
         let pyramidLayout = RenderComposeFullGPUPhase.composePyramidLayout(width: width, height: height)
-        let pyramidBytes = max(pyramidLayout.totalTexels, 1) * MemoryLayout<SIMD4<Float>>.stride
+        // The physical camera never reads the pyramid (PSF 0): bind placeholders.
+        let pyramidBytes = (config.physicalCameraEnabled ? 1 : max(pyramidLayout.totalTexels, 1)) * MemoryLayout<SIMD4<Float>>.stride
         guard let pyrLinBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate),
               let pyrBrightBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate),
               let pyrGlowBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate),
@@ -322,25 +337,27 @@ enum RenderComposeHDRIntermediatePhase {
         updateBuffer(composeParamBuf, with: &composeParamsTemplate)
         let diffFar = RenderComposeFullGPUPhase.makeDiffractionFarBuffer(
             device: device, width: width, height: height,
-            active: config.cameraDiffractionParams.x > 1e-6
+            active: config.cameraDiffractionParams.x > 1e-6 && !config.physicalCameraEnabled
         )
-        RenderComposeFullGPUPhase.encodeComposePyramid(
-            runtime: runtime, command: pyramidCmd, layout: pyramidLayout,
-            composeParams: composeParamBuf, linear: linearFullBuf,
-            pyrLin: pyrLinBuf, pyrBright: pyrBrightBuf, pyrGlow: pyrGlowBuf,
-            diffractionFar: diffFar
-        )
+        if !config.physicalCameraEnabled {
+            RenderComposeFullGPUPhase.encodeComposePyramid(
+                runtime: runtime, command: pyramidCmd, layout: pyramidLayout,
+                composeParams: composeParamBuf, linear: linearFullBuf,
+                pyrLin: pyrLinBuf, pyrBright: pyrBrightBuf, pyrGlow: pyrGlowBuf,
+                diffractionFar: diffFar
+            )
+        }
         pyramidCmd.commit()
         pyramidCmd.waitUntilCompleted()
 
-        while cty < height {
-            let tileH = min(composeRows, height - cty)
-            let tileW = width
+        while cty < bandHeight {
+            let tileH = min(bandRows, bandHeight - cty)
+            let tileW = bandWidth
 
-            let outTileW = tileW / downsampleArg
-            let outTileH = tileH / downsampleArg
+            let outTileW = tileW / bandDownsample
+            let outTileH = tileH / bandDownsample
             let outTileCount = outTileW * outTileH
-            let outOffsetY = (height - cty - tileH) / downsampleArg
+            let outOffsetY = (bandHeight - cty - tileH) / bandDownsample
             composeParamsTemplate.tileWidth = UInt32(tileW)
             composeParamsTemplate.tileHeight = UInt32(tileH)
             composeParamsTemplate.outTileWidth = UInt32(outTileW)
@@ -355,7 +372,7 @@ enum RenderComposeHDRIntermediatePhase {
             let enc = cmd.makeComputeCommandEncoder()!
             enc.setComputePipelineState(composeBHLinearPipeline)
             enc.setBuffer(composeParamBuf, offset: 0, index: 0)
-            enc.setBuffer(linearFullBuf, offset: 0, index: 1)
+            enc.setBuffer(bandInput, offset: 0, index: 1)
             enc.setBuffer(outBuf, offset: 0, index: 2)
             enc.setBuffer(pyrLinBuf, offset: 0, index: 3)
             enc.setBuffer(pyrBrightBuf, offset: 0, index: 4)

@@ -255,6 +255,7 @@ struct ScientificAdmissionRequest {
         "--camera-psf-sigma", "--camera-read-noise",
         "--camera-shot-noise", "--camera-flare",
         "--camera-bloom", "--camera-bloom-radius",
+        "--lens-mist", "--lens-noise",
         "--camera-dof-strength", "--camera-diffraction",
         "--camera-photon-noise", "--motion-blur-samples",
         "--motion-blur-time-lapse", "--taa-samples", "--downsample",
@@ -1321,6 +1322,9 @@ enum ScientificAdmissionVerifier {
             "cameraFlare": floatHex(config.cameraFlareStrengthArg),
             "cameraBloom": floatHex(config.cameraBloomStrengthArg),
             "cameraBloomRadius": floatHex(config.cameraBloomRadiusArg),
+            "physicalCamera": boolString(config.physicalCameraEnabled),
+            "physicalCameraMist": doubleHex(config.physicalCameraMist),
+            "physicalCameraNoise": boolString(config.physicalCameraNoise),
             "cameraPhotonNoise": boolString(config.cameraPhotonNoiseEnabled),
             "cameraPhotonParams": vectorHex(config.cameraPhotonParams),
             "cameraDiffractionParams":
@@ -1793,6 +1797,7 @@ enum ScientificAdmissionVerifier {
                 zero(config.cameraShotNoiseArg) &&
                 zero(config.cameraFlareStrengthArg) &&
                 zero(config.cameraBloomStrengthArg) &&
+                !config.physicalCameraEnabled &&
                 zero(config.composeCameraPsfSigmaArg) &&
                 zero(config.composeCameraReadNoiseArg) &&
                 zero(config.composeCameraShotNoiseArg) &&

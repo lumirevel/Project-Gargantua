@@ -673,6 +673,21 @@ enum RenderComposeFullGPUPhase {
         composeParamsTemplate.cameraBloomRadiusPx = config.cameraBloomRadiusArg
         updateBuffer(composeParamBuf, with: &composeParamsTemplate)
 
+        // Physical camera (doc 31): lens and sensor replace the pyramid
+        // effects; composeBHLinear then only shades the exposed frame.
+        var presentedLinearBuf = composeLinearFullBuf
+        if config.physicalCameraEnabled {
+            guard let composeLinearFullBuf, fullComposeOutBuf != nil else {
+                fail("--look hdr-rich-mist needs the full-frame linear compose route; this render composes tile by tile")
+            }
+            let sensor = try RenderPhysicalCamera.expose(
+                runtime: runtime, config: config, params: composeParamsTemplate, linear: composeLinearFullBuf
+            )
+            presentedLinearBuf = sensor.linear
+            var sensorParams = sensor.params
+            updateBuffer(composeParamBuf, with: &sensorParams)
+        }
+
         var rgb = [UInt8](repeating: 0, count: outWidth * outHeight * 3)
         let composePixelOps = outWidth * outHeight
 
@@ -684,7 +699,9 @@ enum RenderComposeFullGPUPhase {
         var pyrBrightBuf: MTLBuffer = pyramidDummy
         var pyrGlowBuf: MTLBuffer = pyramidDummy
         var diffFarBuf: MTLBuffer = pyramidDummy
-        if let composeLinearFullBuf {
+        if config.physicalCameraEnabled {
+            // No pyramid: composeBHLinear returns before reading it at PSF 0.
+        } else if let composeLinearFullBuf {
             let layout = composePyramidLayout(width: width, height: height)
             let bytes = max(layout.totalTexels, 1) * MemoryLayout<SIMD4<Float>>.stride
             guard let l = device.makeBuffer(length: bytes, options: .storageModePrivate),
@@ -718,7 +735,7 @@ enum RenderComposeFullGPUPhase {
             let composeCmd = queue.makeCommandBuffer()!
             let composeEnc = composeCmd.makeComputeCommandEncoder()!
             var out16Buf: MTLBuffer? = nil
-            if let composeLinearFullBuf {
+            if let composeLinearFullBuf = presentedLinearBuf {
                 composeEnc.setComputePipelineState(composeBHLinearPipeline)
                 composeEnc.setBuffer(composeParamBuf, offset: 0, index: 0)
                 composeEnc.setBuffer(composeLinearFullBuf, offset: 0, index: 1)

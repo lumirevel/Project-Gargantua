@@ -387,6 +387,11 @@ struct ResolvedRenderConfig {
     var cameraFlareStrengthArg: Float = 0.0
     var cameraBloomStrengthArg: Float = 0.0
     var cameraBloomRadiusArg: Float = 24.0
+    /// Physical camera (doc 31, `--look hdr-rich-mist`): lens and sensor on
+    /// exposed scene-linear light before the tone curve.
+    var physicalCameraEnabled = false
+    var physicalCameraMist: Double = 0.10
+    var physicalCameraNoise = true
     var cameraFNumberArg: Float = 8.0
     var cameraISOArg: Float = 100.0
     var cameraShutterSecondsArg: Float = 1.0 / 60.0

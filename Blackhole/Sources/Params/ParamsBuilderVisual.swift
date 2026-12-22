@@ -743,7 +743,7 @@ enum ParamsBuilderVisual {
                 fail("camera-raw requires --exposure-mode fixed for reproducible RAW-like audit output")
             }
         }
-        let exposureEVArg = doubleArg("--exposure-ev", default: cinemaBloomLookSelected() ? -0.15 : 0.0)
+        let exposureEVArg = doubleArg("--exposure-ev", default: (cinemaBloomLookSelected() || physicalCameraLookSelected()) ? -0.15 : 0.0)
         let photographicCalibrationName = stringArg("--photographic-calibration", default: "photometric").lowercased()
         switch photographicCalibrationName {
         case "photometric", "physical", "iso", "legacy":

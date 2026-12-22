@@ -20,6 +20,8 @@ struct RenderPipelines {
     let composePyrDownPipeline: MTLComputePipelineState
     let composePyrUpAddPipeline: MTLComputePipelineState
     let composeDiffractionFarPipeline: MTLComputePipelineState
+    /// Compiled only for the physical camera (doc 31).
+    let composeCameraExposePipeline: MTLComputePipelineState?
     let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
     /// nil: both trace kernels were compiled. Otherwise only this one was,
     /// and the other trace field aliases it and must not be dispatched.
@@ -141,6 +143,7 @@ enum MetalPipelines {
         compileCollisionFinalCompose: Bool = true,
         compileBHLinearTileCompose: Bool = true,
         compileMRIAtlasSourceRefresh: Bool = false,
+        compileCameraExpose: Bool = false,
         archiveLibrarySHA256: String = ""
     ) throws -> RenderPipelines {
         let tracePipelines = ProcessInfo.processInfo.environment["BH_TRACE_PIPELINES"] == "1"
@@ -199,6 +202,7 @@ enum MetalPipelines {
             names.insert("composeCloudHist")
             names.insert("composeLumHist")
         }
+        if compileCameraExpose { names.insert("composeCameraExpose") }
         if compileMRIAtlasSourceRefresh {
             names.insert("refreshMRIAtlasSurfaceSource")
         }
@@ -320,6 +324,7 @@ enum MetalPipelines {
             composePyrDownPipeline: pipeline("composePyrDown"),
             composePyrUpAddPipeline: pipeline("composePyrUpAdd"),
             composeDiffractionFarPipeline: pipeline("composeDiffractionFar"),
+            composeCameraExposePipeline: compileCameraExpose ? pipeline("composeCameraExpose") : nil,
             mriAtlasSourceRefreshPipeline: compileMRIAtlasSourceRefresh
                 ? pipeline("refreshMRIAtlasSurfaceSource") : nil,
             compiledTraceKind: onlyTrace

@@ -1972,6 +1972,29 @@ kernel void composeBHLinear(constant ComposeParams& C [[buffer(0)]],
     outRGBA[gid.y * C.outTileWidth + gid.x] = pix;
 }
 
+// Physical camera input (doc 31): exposed scene-linear RGB averaged over the
+// raw samples of one output pixel, same row order as inLinear. w = -2 marks
+// final radiance for the second composeBHLinear pass.
+kernel void composeCameraExpose(constant ComposeParams& C [[buffer(0)]],
+                                device const float4* inLinear [[buffer(1)]],
+                                device float4* outExposed [[buffer(2)]],
+                                uint2 gid [[thread_position_in_grid]])
+{
+    uint ds = max(C.downsample, 1u);
+    uint w = C.fullInputWidth / ds, h = C.fullInputHeight / ds;
+    if (gid.x >= w || gid.y >= h) return;
+    float3 acc = float3(0.0);
+    for (uint sy = 0u; sy < ds; ++sy) {
+        for (uint sx = 0u; sx < ds; ++sx) {
+            acc += comp_linear_full_rgb(inLinear, gid.x * ds + sx, gid.y * ds + sy, C);
+        }
+    }
+    float3 e = acc * (C.exposure / float(ds * ds));
+    // One non-finite sample would spread over the frame in the transform.
+    e = select(float3(0.0), clamp(e, 0.0, 1e6), isfinite(e));
+    outExposed[gid.y * w + gid.x] = float4(e, -2.0);
+}
+
 // ---- Blur pyramid for the full-frame lens effects (see helpers.metalh) ----
 
 // Level 0: 2x2 box of the capped linear image and of the bright pass.

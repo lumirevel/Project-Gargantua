@@ -98,10 +98,12 @@ $(SRCROOT)/Blackhole/Sources/Params/ParamsBuilderRuntime.swift
 $(SRCROOT)/Blackhole/Sources/Params/ParamsBuilderSummary.swift
 $(SRCROOT)/Blackhole/Sources/Params/ParamsBuilderVisible.swift
 $(SRCROOT)/Blackhole/Sources/Params/ParamsBuilderVisual.swift
+$(SRCROOT)/Blackhole/Sources/Render/Compose/PhysicalCameraLens.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposeFullGPUPhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposeHDRIntermediatePhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposeLegacyPhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposePhase.swift
+$(SRCROOT)/Blackhole/Sources/Render/Compose/RenderPhysicalCamera.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderSkyCatalogV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderThreadgroups.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MetalPipelines.swift

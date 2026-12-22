@@ -54,6 +54,7 @@ struct RenderRuntime {
     let composePyrDownPipeline: MTLComputePipelineState
     let composePyrUpAddPipeline: MTLComputePipelineState
     let composeDiffractionFarPipeline: MTLComputePipelineState
+    let composeCameraExposePipeline: MTLComputePipelineState?
     let mriAtlasSourceRefreshPipeline: MTLComputePipelineState?
     let compiledTraceKind: TraceKernelKind?
     let grmhdUnitsReadbackPipeline: MTLComputePipelineState?
@@ -860,6 +861,7 @@ enum RenderSetup {
             compileCollisionFinalCompose: compileCollisionFinalCompose || scientificLinearCompose,
             compileBHLinearTileCompose: compileBHLinearTileCompose || scientificLinearCompose || mriPreviewEyeCompose,
             compileMRIAtlasSourceRefresh: mriAtlasTransportCache,
+            compileCameraExpose: config.physicalCameraEnabled,
             archiveLibrarySHA256: loadedLibrary.sha256
         )
 
@@ -918,6 +920,7 @@ enum RenderSetup {
             composePyrDownPipeline: pipelines.composePyrDownPipeline,
             composePyrUpAddPipeline: pipelines.composePyrUpAddPipeline,
             composeDiffractionFarPipeline: pipelines.composeDiffractionFarPipeline,
+            composeCameraExposePipeline: pipelines.composeCameraExposePipeline,
             mriAtlasSourceRefreshPipeline: pipelines.mriAtlasSourceRefreshPipeline,
             compiledTraceKind: pipelines.compiledTraceKind,
             grmhdUnitsReadbackPipeline: grmhdUnitsReadbackPipeline,
