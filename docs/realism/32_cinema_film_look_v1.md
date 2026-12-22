@@ -1,6 +1,7 @@
 # Cinema film look v1 (interpreter): wide-latitude sensor, camera meter, film curve
 
-Status: **contract v1 fixed 2026-12-22, before any formal run.** Look chosen by
+Status: **contract v1 FAILED 2026-12-22 (D3; section 6). Contract v2 is a draft
+(section 7), not run.** Not merged. Look chosen by
 the user (Aesthetic Director role, doc 06) from the CPU prototype
 `hero1_soft`: 10 % mist, 95th percentile of the lit disk at 3x white. Opt-in;
 no existing look changes. This contract also replaces the failed contract v1
@@ -99,3 +100,47 @@ runs at the same time.
 
 A render with a cancelled or retried GPU tile is rerun, at most three tries.
 Thresholds do not change after a result; a miss needs a new contract version.
+
+## 6. Result v1 (2026-12-22, binary of `50d4f75`): FAIL
+
+72 renders, none with a cancelled or retried tile.
+
+| Gate | Result |
+|---|---|
+| D1 | pass: 7 of 7 images identical, 3 of 3 renders each, no odd one; HDR identical; mist image equals doc 31 |
+| D2 | pass: mean 0.0084 / 0.0065 (film V1 / V2), 0.0050 / 0.0063 (mist); p99 0, max 1 |
+| D3 | **FAIL**: MRI routes max 0; V1 traced against V1 from HDR max 65, 3 % of pixels |
+| D4 | pass: repeat identical, both sweep frames equal their stills, noise differs between times |
+| D5 | pass: 1.27 s first frame, 0.20 to 0.22 s for later 1080p sweep frames |
+| D6 | pass, 12 of 12 refused (exit 3); see below |
+| D7 | pass, max 1 |
+| D8 | pass: EV ratio exact, fixed exposure within 1.2e-8 |
+
+**D3 cause.** The meter read the frame after the route's own exposure solve.
+Both routes solve slightly different values, the meter's 0.05 % bins then fall
+elsewhere, and the final exposures differed by 6e-5. In the dark sky that
+changes single electron counts; the count sampler then uses another number of
+random draws and the rest of the row gets other noise. The picture without
+noise was right (D2). Fixed in `3713579`: with auto exposure the camera reads
+plain radiance and exposes it itself. On two small unscored frames the old
+binary gave max 39 and 41 between the routes, the new one 0; against the
+prototype the new one has mean 0.0013 and 0.0048, max 1.
+
+The first version of the fix was wrong: the input kernel limits values to 1e6,
+which cut plain radiance and gave every scene the same exposure, while both
+routes agreed. D3 alone would have passed it; D2 would not. The limit now
+applies after exposure.
+
+**D6 note.** `--camera-photon-noise` was refused by an older check (it needs
+photographic exposure) before the look's own check ran.
+
+## 7. Contract v2 (draft, to be confirmed before its run)
+
+All gates and thresholds of section 5 unchanged, all renders repeated with the
+new binary, with these changes:
+
+- New volume frame V3, not rendered so far: camera 55, 8; fov 38; roll -4;
+  t 1100; spin 0.7; 4e10 solar masses, 0.1 Eddington; 2560x1440 at SSAA 2. It
+  replaces V1 in D2 and D3. V2 stays, traced again.
+- D3 also compares V2 traced with V2 from HDR.
+- D6 photon noise is requested together with photographic exposure.
