@@ -1,29 +1,17 @@
-#!/usr/bin/env python3
-"""Run a local render command and report observations to the monitor."""
+"""What the monitor knows about one run: log parsing, state, and delivery to the API."""
 
-import argparse
 from base64 import b64encode
 import codecs
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-import errno
-import fcntl
 from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
-import pty
 import re
-import selectors
 import signal
 import stat
-import struct
-import subprocess
-import sys
-import termios
 import time
-from uuid import uuid4
 
 
 STAGE = re.compile(r"== (Build|Preprocess - .+|Stage .+|Outputs) ==")
@@ -69,24 +57,25 @@ def percentage(done, total):
 
 
 class Run:
-    def __init__(self, args):
-        self.id = str(uuid4())
+    def __init__(self, meta):
+        self.id = meta["id"]
         self.logs = deque(maxlen=MAX_LOGS)
         self.progress_revision = 0
         self.state = {
-            "name": args.name,
-            "kind": args.kind,
-            "cwd": str(args.cwd),
-            "command": args.command,
+            "name": meta["name"],
+            "kind": meta["kind"],
+            "cwd": meta["cwd"],
+            "command": meta["command"],
             "status": "running",
-            "startedAt": timestamp(),
+            "startedAt": meta["startedAt"],
             "finishedAt": None,
             "exitCode": None,
             "signal": None,
             "error": None,
-            "artifacts": [{"path": str(path), "status": "pending"} for path in args.artifact],
+            "artifacts": [{"path": path, "status": "pending"} for path in meta["artifacts"]],
             "stages": [{"name": "Command", "status": "running"}],
             "progress": None,
+            "events": None,
             "revision": 0,
         }
 
@@ -178,10 +167,7 @@ class Run:
                 current["phases"][-1]["status"] = status
 
     def finish(self, code, artifacts, error):
-        if error is None and code != 0:
-            error = "Command ended with a nonzero exit status or by signal."
-        if error is None and any(item["status"] != "verified" for item in artifacts):
-            error = "One or more required output files did not pass verification."
+        error = verdict(code, artifacts, error)
         self.end_stage("completed" if code == 0 else "failed")
         self.state.update(
             status="completed" if error is None else "failed",
@@ -194,7 +180,8 @@ class Run:
         )
 
     def snapshot(self, preview=None):
-        self.state["revision"] += 1
+        # Time based, so a restarted collector continues above the old numbers.
+        self.state["revision"] = max(self.state["revision"] + 1, time.time_ns() // 1_000_000)
         return json.dumps({**self.state, "logs": list(self.logs), "preview": preview},
                           ensure_ascii=False).encode()
 
@@ -208,10 +195,16 @@ def file_state(path):
 
 
 def signature(info):
-    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def signatures(paths):
+    states = [file_state(Path(path)) for path in paths]
+    return [state and signature(state) for state in states]
 
 
 def check_artifact(path, before):
+    path = Path(path)
     result = {"path": str(path)}
     try:
         after = file_state(path)
@@ -223,8 +216,17 @@ def check_artifact(path, before):
         return {**result, "status": "not a regular file"}
     if after.st_size == 0:
         return {**result, "status": "empty", "bytes": 0}
-    status = "unchanged" if before and signature(before) == signature(after) else "verified"
+    status = "unchanged" if before == signature(after) else "verified"
     return {**result, "status": status, "bytes": after.st_size}
+
+
+def verdict(code, artifacts, error=None):
+    """The reason a run failed, or None when it completed."""
+    if error is None and code != 0:
+        return "Command ended with a nonzero exit status or by signal."
+    if error is None and any(item["status"] != "verified" for item in artifacts):
+        return "One or more required output files did not pass verification."
+    return error
 
 
 def png_preview(artifacts):
@@ -284,136 +286,32 @@ def publish(port, run_id, payload):
     return None
 
 
-def watch_process(args, run, reporter, requested_signal):
-    master = slave = None
-    task = None
-    if args.eta_tty:
-        master, slave = pty.openpty()
-    try:
-        if slave is not None:
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 240, 0, 0))
-        with subprocess.Popen(
-            args.command, cwd=args.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=slave if slave is not None else subprocess.PIPE, start_new_session=True,
-        ) as process, selectors.DefaultSelector() as selector:
-            if slave is not None:
-                os.close(slave)
-                slave = None
-            selector.register(process.stdout, selectors.EVENT_READ, LineReader(run, "stdout"))
-            selector.register(master if master is not None else process.stderr,
-                              selectors.EVENT_READ, LineReader(run, "stderr"))
-            last_update = 0.0
-            reported_progress = 0
-            drain_until = None
-            sent_signal = None
-            kill_at = None
-            while True:
-                now = time.monotonic()
-                if requested_signal and sent_signal is None:
-                    sent_signal = requested_signal[0]
-                    kill_at = now + 5
-                    try:
-                        os.killpg(process.pid, sent_signal)
-                    except ProcessLookupError:
-                        pass
-                if kill_at is not None and now >= kill_at:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    kill_at = None
-                code = process.poll()
-                if code is not None:
-                    if drain_until is None:
-                        drain_until = now + 1
-                    if not selector.get_map() or now >= drain_until:
-                        for key in list(selector.get_map().values()):
-                            key.data.feed(b"", final=True)
-                        return code, task
-                progress_changed = reported_progress != run.progress_revision
-                interval = 0.020 if progress_changed else 0.75
-                if now - last_update >= interval and (task is None or task.done()):
-                    task = reporter.submit(publish, args.port, run.id, run.snapshot())
-                    reported_progress = run.progress_revision
-                    last_update = now
-                timeout = 0.015 if reported_progress != run.progress_revision else 0.2
-                for key, _ in selector.select(timeout=timeout):
-                    try:
-                        data = os.read(key.fd, 16384)
-                    except OSError as exc:
-                        if key.fd != master or exc.errno != errno.EIO:
-                            raise
-                        data = b""
-                    key.data.feed(data, final=not data)
-                    if not data:
-                        selector.unregister(key.fileobj)
-    finally:
-        for descriptor in (slave, master):
-            if descriptor is not None:
-                os.close(descriptor)
+class EventReader:
+    """JSON lines from the renderer's event pipe. The writer drops events when the
+    pipe is full, so gaps in `sequence` are counted as missing."""
 
+    def __init__(self, run):
+        self.run = run
+        self.pending = b""
+        self.sequence = None
 
-def parse_args(argv):
-    parser = argparse.ArgumentParser(description=__doc__, usage="%(prog)s OPTIONS -- COMMAND [ARG ...]")
-    parser.add_argument("--cwd", required=True, type=Path, help="exact renderer checkout or working directory")
-    parser.add_argument("--artifact", required=True, type=Path, action="append", help="required output file, repeatable")
-    parser.add_argument("--name", required=True)
-    parser.add_argument("--kind", choices=("render", "mock"), help="override automatic run classification")
-    parser.add_argument("--port", type=int, default=3737)
-    parser.add_argument("--eta-tty", action="store_true", help="capture pipeline_eta.py's stderr terminal display")
-    if argv in (["-h"], ["--help"]):
-        parser.parse_args(argv)
-    if "--" not in argv or argv[-1] == "--":
-        parser.error("supply a command after --")
-    split = argv.index("--")
-    args = parser.parse_args(argv[:split])
-    args.command = argv[split + 1:]
-    args.cwd = args.cwd.expanduser().resolve()
-    if not args.cwd.is_dir() or not 1 <= args.port <= 65535:
-        parser.error("--cwd must be a directory and --port must be in 1–65535")
-    args.artifact = list(dict.fromkeys(args.cwd / path.expanduser() for path in args.artifact))
-    if len(args.artifact) > 32:
-        parser.error("supply at most 32 required output files")
-    return args
-
-
-def main():
-    args = parse_args(sys.argv[1:])
-    run = Run(args)
-    requested_signal = []
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(signum, lambda signum, _: requested_signal.append(signum))
-    print(f"Monitor run {run.id} · http://127.0.0.1:{args.port}/", flush=True)
-    error = code = None
-    before = None
-    with ThreadPoolExecutor(max_workers=1) as reporter:
-        try:
-            before = {path: file_state(path) for path in args.artifact}
-            code, task = watch_process(args, run, reporter, requested_signal)
-            if task is not None:
-                task.result()
-        except OSError as exc:
-            error = str(exc)
-    artifacts = (run.state["artifacts"] if before is None
-                 else [check_artifact(path, before[path]) for path in args.artifact])
-    run.finish(code, artifacts, error)
-    preview = png_preview(artifacts) if run.state["status"] == "completed" else None
-    payload = run.snapshot(preview)
-    for attempt in range(6):
-        send_error = publish(args.port, run.id, payload)
-        if send_error is None:
-            break
-        if attempt < 5:
-            time.sleep(0.5)
-    if send_error is not None:
-        print(f"Could not report final state: {send_error}", file=sys.stderr)
-    print(f"{run.state['status']} · exit={run.state['exitCode']} · signal={run.state['signal']}", flush=True)
-    if run.state["error"]:
-        print(run.state["error"], file=sys.stderr)
-    if code is not None and code < 0:
-        return 128 - code
-    return code or int(run.state["status"] == "failed" or send_error is not None)
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+    def feed(self, data):
+        *lines, self.pending = (self.pending + data).split(b"\n")
+        self.pending = self.pending[-MAX_LINE:]
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict) or not isinstance(event.get("event"), str):
+                continue
+            seen = self.run.state["events"] or {"received": 0, "missing": 0}
+            number = event.get("sequence")
+            missing = 0
+            if type(number) is int:
+                if self.sequence is not None:
+                    missing = max(number - self.sequence - 1, 0)
+                self.sequence = number
+            self.run.state["events"] = {
+                "received": seen["received"] + 1, "missing": seen["missing"] + missing, "last": event,
+            }

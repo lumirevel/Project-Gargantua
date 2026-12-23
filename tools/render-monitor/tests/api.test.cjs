@@ -8,7 +8,7 @@ const { after, before, test } = require('node:test');
 const { start } = require('../server.cjs');
 
 let app, base, scratch, stateDirectory;
-const worker = path.join(__dirname, '../worker.py');
+const launcher = path.join(__dirname, '../launch.py');
 const pipelineEta = path.join(__dirname, '../../../Blackhole/scripts/pipeline_eta.py');
 
 before(async () => {
@@ -43,11 +43,11 @@ async function waitForRun(name, predicate) {
 
 function launch(name, command, { etaTty = false, artifacts = [`${name}.png`], kind } = {}) {
   const child = spawn('python3', [
-    worker, '--name', name, '--cwd', scratch, '--port', new URL(base).port,
+    launcher, '--name', name, '--cwd', scratch, '--port', new URL(base).port,
     ...artifacts.flatMap(file => ['--artifact', file]),
     ...(kind ? ['--kind', kind] : []),
     ...(etaTty ? ['--eta-tty'] : []), '--', ...command,
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RENDER_MONITOR_STATE_DIR: stateDirectory } });
   let output = '';
   child.stdout.on('data', data => { output += data; });
   child.stderr.on('data', data => { output += data; });
@@ -69,7 +69,7 @@ test('Nest serves the dashboard and rejects invalid snapshots', async () => {
   assert.equal(invalid.status, 400);
 });
 
-test('worker reports live stage/counts, both log streams, and verified output', async () => {
+test('a launched run reports live stage/counts, both log streams, and verified output', async () => {
   const name = 'live';
   const { closed } = launch(name, ['python3', '-u', '-c', `
 import sys, time

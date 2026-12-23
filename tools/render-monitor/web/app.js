@@ -186,7 +186,7 @@ function drawList({ followNewest = false } = {}) {
     meta.append(started);
     const active = steps.findLast(step => step.status === 'running');
     if (run.stale || active) {
-      const current = element('p', run.stale ? '워커 연결 끊김' : `현재 · ${active.label}`);
+      const current = element('p', run.stale ? '수집기 연결 끊김' : `현재 · ${active.label}`);
       current.className = 'card-current';
       meta.append(current);
     }

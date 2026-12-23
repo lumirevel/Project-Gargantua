@@ -1,14 +1,12 @@
-import argparse
-from pathlib import Path
 import unittest
 
-from worker import LineReader, Run
+from report import EventReader, LineReader, Run
 
 
-class WorkerParsingTest(unittest.TestCase):
+class ReportTest(unittest.TestCase):
     def setUp(self):
-        self.run = Run(argparse.Namespace(name="test", kind="mock", cwd=Path("/tmp"), command=["mock"],
-                                          artifact=[Path("/tmp/out.png")]))
+        self.run = Run({"id": "test", "name": "test", "kind": "mock", "cwd": "/tmp", "command": ["mock"],
+                        "startedAt": "2026-01-01T00:00:00.000+00:00", "artifacts": ["/tmp/out.png"]})
 
     def test_tty_updates_ignore_prior_until_real_progress(self):
         reader = LineReader(self.run, "stderr")
@@ -61,3 +59,10 @@ class WorkerParsingTest(unittest.TestCase):
         self.assertEqual(logs[0]["text"], "완료")
         self.assertTrue(logs[1]["text"].endswith("[truncated]"))
         self.assertEqual(logs[2]["text"], "goodbye")
+
+    def test_events_count_gaps_and_skip_broken_lines(self):
+        reader = EventReader(self.run)
+        reader.feed(b'{"event":"render.progress","sequence":4}\nnot json\n[1]\n{"event":"render.pro')
+        reader.feed(b'gress","sequence":7}\n')
+        self.assertEqual(self.run.state["events"], {
+            "received": 2, "missing": 2, "last": {"event": "render.progress", "sequence": 7}})

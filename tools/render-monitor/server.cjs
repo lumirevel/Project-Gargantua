@@ -146,7 +146,7 @@ async function createAppModule(stateDirectory) {
       kind: run.kind ?? previous?.kind,
       startedAt: run.startedAt, finishedAt: run.finishedAt, exitCode: run.exitCode,
       signal: run.signal, error: run.error, artifacts: run.artifacts, stages: run.stages,
-      progress: run.progress, logs: run.logs, revision: run.revision, receivedAt: Date.now(),
+      progress: run.progress, events: run.events ?? null, logs: run.logs, revision: run.revision, receivedAt: Date.now(),
     };
     const image = parsePreview(run);
     await saveRun(stateDirectory, {

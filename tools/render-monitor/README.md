@@ -1,6 +1,6 @@
 # 블랙홀 렌더 모니터
 
-로컬 워커가 렌더 명령을 실행하고 stdout, stderr, 파이프라인 단계와 종료 결과를 NestJS로 전송합니다. 대시보드 카드는 서버에서 진행 상태를 받아 갱신하며 상세 로그는 1초마다 확인합니다.
+런처가 렌더 명령을 실행하고, 별도 프로세스인 수집기가 stdout, stderr, 파이프라인 단계와 종료 결과를 NestJS로 전송합니다. 대시보드 카드는 서버에서 진행 상태를 받아 갱신하며 상세 로그는 1초마다 확인합니다.
 
 ## 실행
 
@@ -10,11 +10,11 @@
 npm --prefix tools/render-monitor start
 ```
 
-[로컬 대시보드](http://127.0.0.1:3737/)를 열고, 다른 터미널에서 저장소 루트를 기준으로 워커를 실행합니다. 아래 예시는 모의 명령으로 작은 PPM 파일을 만듭니다.
+[로컬 대시보드](http://127.0.0.1:3737/)를 열고, 다른 터미널에서 저장소 루트를 기준으로 런처를 실행합니다. 아래 예시는 모의 명령으로 작은 PPM 파일을 만듭니다.
 
 ```sh
 demo_dir="$(mktemp -d /private/tmp/blackhole-monitor-demo.XXXXXX)"
-python3 tools/render-monitor/worker.py --cwd "$demo_dir" \
+python3 tools/render-monitor/launch.py --cwd "$demo_dir" \
   --name "모의 렌더" --kind mock --artifact "$demo_dir/demo.ppm" -- \
 python3 -u -c 'from pathlib import Path; import sys, time; print("== Stage 1/1 - Swift =="); print("ETA_PROGRESS 1 8 swift_trace tile=1/4", file=sys.stderr); time.sleep(3); print("ETA_PROGRESS 4 8 swift_trace tile=4/4", file=sys.stderr); print("ETA_PROGRESS 6 8 gpu_compose tile=2/4", file=sys.stderr); time.sleep(3); print("ETA_PROGRESS 8 8 gpu_compose tile=4/4", file=sys.stderr); Path("demo.ppm").write_text("P3\n1 1\n255\n255 180 100\n"); print("== Outputs ==")'
 ```
@@ -23,28 +23,49 @@ python3 -u -c 'from pathlib import Path; import sys, time; print("== Stage 1/1 -
 
 ```sh
 BH_ETA_MODE=runtime-linear BH_ETA_RELAY=always \
-  python3 tools/render-monitor/worker.py --cwd "$renderer_checkout" \
+  python3 tools/render-monitor/launch.py --cwd "$renderer_checkout" \
   --name "Blackhole render" --eta-tty --artifact "$output" -- \
   ./run_pipeline.sh --output "$output"
 ```
 
-> 실제 렌더 명령은 새 실행을 시작합니다. `$output`은 사용자가 선택한 새 절대 경로를 권장합니다. 여러 결과 파일이 필요하면 `--artifact`를 반복합니다. `--artifact`의 상대 경로는 `--cwd` 기준입니다. 다른 포트를 쓰려면 API의 `PORT`와 워커의 `--port`를 같은 값으로 설정합니다.
+> 실제 렌더 명령은 새 실행을 시작합니다. `$output`은 사용자가 선택한 새 절대 경로를 권장합니다. 여러 결과 파일이 필요하면 `--artifact`를 반복합니다. `--artifact`의 상대 경로는 `--cwd` 기준입니다. 다른 포트를 쓰려면 API의 `PORT`와 런처의 `--port`를 같은 값으로 설정합니다.
 
-렌더 작업을 **전체**, **실제 렌더**, **모의 실행**으로 필터링할 수 있습니다. 일반적인 렌더 진입점과 기존 모의 실행 이름을 자동 분류합니다. 별도 래퍼를 사용할 때는 워커에 `--kind render` 또는 `--kind mock`을 지정할 수 있습니다. 유형을 알아낼 수 없는 실행은 **전체**에서 볼 수 있습니다.
+렌더 작업을 **전체**, **실제 렌더**, **모의 실행**으로 필터링할 수 있습니다. 일반적인 렌더 진입점과 기존 모의 실행 이름을 자동 분류합니다. 별도 래퍼를 사용할 때는 런처에 `--kind render` 또는 `--kind mock`을 지정할 수 있습니다. 유형을 알아낼 수 없는 실행은 **전체**에서 볼 수 있습니다.
 
 실행 로그의 **한국어 설명**은 자주 나오는 렌더 문구를 브라우저에서 풀이합니다. 경로와 카운터는 유지하며, 풀이가 없는 줄은 원문 그대로 표시합니다. **원문**을 선택하면 전체 원본 로그를 볼 수 있습니다.
+
+## 구조
+
+```
+launch.py ──실행──> 렌더러 ──stdout·stderr──> runs/<id>/*.log ──┐
+    │                  └──이벤트(막히지 않는 파이프)────────────┤
+    ├──실행·재시작──> collector.py <────────────────────────────┘
+    └──exit.json──>        └──HTTP──> server.cjs ──SSE──> 대시보드
+```
+
+모니터의 장애는 렌더링에 영향을 주지 않습니다. 렌더러는 로그를 파일에 쓰므로 수집기를 기다리지 않습니다.
+
+- **수집기 종료:** 런처가 최대 3번 다시 시작하고, 새 수집기는 로그를 처음부터 읽어 상태를 복구합니다.
+- **수집기 멈춤:** 렌더링은 계속되고 카드는 연결 끊김으로 표시됩니다. 렌더링이 끝나고 10초 안에 보고가 없으면 런처가 수집기를 교체해 최종 상태를 보냅니다.
+- **API 중단:** 런처의 종료 코드는 렌더 결과만 따릅니다. 최종 상태를 보내지 못하면 다시 보내는 명령(`collector.py <실행 폴더>`)을 출력합니다.
+- **런처 강제 종료:** 렌더링은 계속되고, 수집기는 렌더러가 끝난 뒤 종료 코드를 알 수 없는 실패로 보고합니다.
+- **예외:** `--eta-tty`는 가상 터미널을 런처가 중계하므로, 이 옵션을 쓴 렌더는 런처가 강제 종료되면 stderr 쓰기에 실패할 수 있습니다. 수집기와 API의 장애에는 영향받지 않습니다.
+
+이벤트 통로는 환경 변수 `BH_RENDER_EVENT_FD`의 파일 번호로 전달됩니다. 한 줄에 JSON 하나(512바이트 이하)를 한 번의 `write`로 씁니다. 통로가 가득 차거나 읽는 쪽이 없으면 `write`가 바로 오류를 반환하므로 이벤트를 버리면 됩니다. `sequence`가 건너뛴 수는 누락으로 집계합니다. 현재 렌더러는 아직 이벤트를 보내지 않습니다. 완료와 실패는 이 통로가 아니라 런처가 저장하는 `exit.json`으로 전달됩니다.
+
+실행 폴더는 상태 저장 위치의 `runs/`에 있으며, 전체 로그를 포함해 끝난 실행을 최근 50개까지 보관합니다.
 
 ## 상태 판정
 
 - **완료**는 프로세스 종료가 확인되고 종료 코드가 0이며, 지정한 모든 결과가 비어 있지 않은 일반 파일이고 실행 전과 비교해 생성되거나 변경된 경우입니다. 검사는 파일 메타데이터를 사용합니다. 이미지·영상 디코딩이나 렌더 품질 검증은 기존 파이프라인의 검증 옵션을 사용합니다.
 - **실패**는 시작 오류, 0이 아닌 종료 코드, 시그널 종료 또는 결과 파일 검사 실패입니다. 결과가 생긴 뒤 명령이 실패하면 화면에 파일 검사 결과와 실패 상태가 같이 표시됩니다.
-- 검증된 결과 중 첫 번째 소형 PNG(최대 512 KiB)는 완료 카드와 상세 화면에 표시됩니다. 카드의 썸네일을 누르면 확대 이미지가 열립니다. 워커가 이미지 바이트를 보내며 API는 결과 경로로 로컬 파일을 열지 않습니다.
+- 검증된 결과 중 첫 번째 소형 PNG(최대 512 KiB)는 완료 카드와 상세 화면에 표시됩니다. 카드의 썸네일을 누르면 확대 이미지가 열립니다. 수집기가 이미지 바이트를 보내며 API는 결과 경로로 로컬 파일을 열지 않습니다.
 - `== Build ==`, `== Preprocess - … ==`, `== Stage … ==`, `== Outputs ==` 헤더에서 단계가 갱신됩니다. 다음 단계로 넘어가면 앞 단계가 완료로 바뀝니다. `Build`의 건너뜀은 로그에서 확인합니다. 다른 형식의 명령도 종료 판정과 로그 수집을 사용할 수 있습니다.
 - 폴더 카드에 각 실행의 관측된 단계와 진행 바를 표시합니다. Swift의 누적 작업 수는 여러 단계를 가로지르므로, 단계별 진행률에는 해당 단계의 타일 카운터를 사용합니다. Python 합성에는 합성 자체의 작업 카운터를 사용합니다. 단계가 끝나면 마지막으로 관측된 진행률이 남습니다.
-- `pipeline_eta.py`는 `ETA_PROGRESS`를 내부에서 소비하며, `--relay-output always`에서도 이 신호를 재출력하지 않습니다. 실시간 `[eta]` 상태줄은 **stderr가 TTY일 때**만 나오므로 `--eta-tty`는 워커의 stderr 캡처에만 가상 터미널을 연결합니다. `BH_ETA_RELAY=always`는 일반 자식 로그도 전달합니다.
+- `pipeline_eta.py`는 `ETA_PROGRESS`를 내부에서 소비하며, `--relay-output always`에서도 이 신호를 재출력하지 않습니다. 실시간 `[eta]` 상태줄은 **stderr가 TTY일 때**만 나오므로 `--eta-tty`는 런처의 stderr 캡처에만 가상 터미널을 연결합니다. `BH_ETA_RELAY=always`는 일반 자식 로그도 전달합니다.
 - TTY 상태줄의 양수 진행률과 해당 단계의 ETA를 사용합니다. 카운터가 오기 전의 예측값, 일반 파이프에서의 ETA, 이미 끝난 단계의 ETA는 표시하지 않습니다. ETA는 새 상태줄이 5초 이상 없으면 가려집니다. 이 체크아웃의 `ml-lite` TTY 경로에는 미정의 변수 `state_elapsed`가 있어 예제는 `runtime-linear`를 사용합니다.
 
-API는 루프백에 바인딩하며 최근 실행 최대 50개와 실행별 로그 150줄, 검증된 PNG 미리보기를 `~/Library/Application Support/Blackhole Render Monitor/`에 저장합니다. 서버가 재시작되면 저장된 카드와 미리보기를 다시 불러옵니다. `RENDER_MONITOR_STATE_DIR`로 저장 위치를 바꿀 수 있습니다. 살아 있는 워커는 계속 진행 상황을 전송하며, 연결이 끊긴 카드는 마지막 상태를 표시합니다. 워커는 자신이 시작한 명령을 추적합니다.
+API는 루프백에 바인딩하며 최근 실행 최대 50개와 실행별 로그 150줄, 검증된 PNG 미리보기를 `~/Library/Application Support/Blackhole Render Monitor/`에 저장합니다. 서버가 재시작되면 저장된 카드와 미리보기를 다시 불러옵니다. `RENDER_MONITOR_STATE_DIR`로 저장 위치를 바꿀 수 있습니다. 살아 있는 수집기는 계속 진행 상황을 전송하며, 연결이 끊긴 카드는 마지막 상태를 표시합니다. 런처는 자신이 시작한 명령을 추적합니다.
 
 ## 확인한 렌더러 경로
 
@@ -58,4 +79,4 @@ API는 루프백에 바인딩하며 최근 실행 최대 50개와 실행별 로�
 npm --prefix tools/render-monitor test
 ```
 
-모의 프로세스로 실행 중·완료·실패, 결과 파일 누락·빈 파일·이전 파일, 비정상 종료 코드, 시그널, 그리고 실제 `pipeline_eta.py`의 TTY/파이프 차이를 확인합니다. 실제 렌더를 실행하지 않습니다.
+모의 프로세스로 실행 중·완료·실패, 결과 파일 누락·빈 파일·이전 파일, 비정상 종료 코드, 시그널, 그리고 실제 `pipeline_eta.py`의 TTY/파이프 차이를 확인합니다. `tests/test_isolation.py`는 수집기, 런처, API를 각각 종료하거나 멈춘 상태에서 모의 렌더러가 끝까지 실행되는지 확인합니다. 실제 렌더를 실행하지 않습니다.
