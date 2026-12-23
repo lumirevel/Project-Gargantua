@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>블랙홀 렌더 모니터</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="brand-icon" aria-hidden="true"></span>
+      <h1>블랙홀 렌더 모니터</h1>
+    </div>
+    <span id="connection" class="badge" role="status">연결 중</span>
+  </header>
+  <main>
+    <section class="gallery" aria-labelledby="gallery-title">
+      <div class="gallery-heading">
+        <h2 id="gallery-title">렌더 작업</h2>
+        <div class="gallery-actions">
+          <div class="segmented" id="run-filters" role="group" aria-label="렌더 유형 필터">
+            <button type="button" data-kind-filter="all" aria-pressed="true">전체</button>
+            <button type="button" data-kind-filter="render" aria-pressed="false">실제 렌더</button>
+            <button type="button" data-kind-filter="mock" aria-pressed="false">모의 실행</button>
+          </div>
+          <p id="counts" class="muted"></p>
+        </div>
+      </div>
+      <ul id="runs" class="run-grid"></ul>
+      <div id="empty" class="empty panel">
+        <p id="empty-message">표시할 렌더 작업이 없습니다.</p>
+      </div>
+    </section>
+    <section id="detail" class="panel" aria-label="선택한 실행" hidden>
+      <div class="run-heading">
+        <h2 id="run-name"></h2>
+        <span id="run-status" class="badge"></span>
+      </div>
+      <p id="run-times" class="muted"></p>
+      <p id="stale" class="notice" hidden>워커 연결이 끊겨 마지막으로 수신한 상태를 표시합니다.</p>
+      <p id="run-error" class="notice" hidden></p>
+      <dl id="process"><dt>종료 코드</dt><dd id="exit-code"></dd><dt>종료 신호</dt><dd id="exit-signal"></dd></dl>
+      <details><summary>실행 경로 및 명령</summary><pre id="command"></pre></details>
+      <div class="checks">
+        <section>
+          <h3>파이프라인 단계</h3>
+          <ol id="stages" class="steps"></ol>
+          <small id="eta" hidden></small>
+        </section>
+        <section>
+          <h3>결과 파일</h3>
+          <ul id="artifacts"></ul>
+          <figure id="preview" class="preview" hidden>
+            <a id="preview-link"><img id="preview-image" alt="렌더 결과 미리보기"></a>
+            <figcaption id="preview-size" class="muted"></figcaption>
+          </figure>
+        </section>
+      </div>
+      <section>
+        <div class="log-heading">
+          <h3>최근 실행 로그</h3>
+          <div class="segmented" id="log-views" role="group" aria-label="로그 표시 형식">
+            <button type="button" data-log-view="raw" aria-pressed="true">원문</button>
+            <button type="button" data-log-view="ko" aria-pressed="false">한국어 설명</button>
+          </div>
+        </div>
+        <pre id="logs" tabindex="0" aria-label="최근 표준 출력 및 오류 로그"></pre>
+      </section>
+    </section>
+  </main>
+  <dialog id="image-dialog" class="image-dialog" aria-labelledby="image-title">
+    <header class="image-heading">
+      <div>
+        <h2 id="image-title"></h2>
+        <p id="image-size" class="muted"></p>
+      </div>
+      <form method="dialog"><button type="submit" autofocus>닫기</button></form>
+    </header>
+    <img id="large-preview" alt="렌더 결과 확대 이미지">
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,61 @@
+# 블랙홀 렌더 모니터
+
+로컬 워커가 렌더 명령을 실행하고 stdout, stderr, 파이프라인 단계와 종료 결과를 NestJS로 전송합니다. 대시보드 카드는 서버에서 진행 상태를 받아 갱신하며 상세 로그는 1초마다 확인합니다.
+
+## 실행
+
+저장소 루트에서 다음 명령으로 API와 대시보드를 시작합니다. 사용 환경은 macOS, Node.js 22.12 이상, Python 3.10 이상입니다. 이 작업 환경에는 npm 의존성을 오프라인으로 설치했습니다.
+
+```sh
+npm --prefix tools/render-monitor start
+```
+
+[로컬 대시보드](http://127.0.0.1:3737/)를 열고, 다른 터미널에서 저장소 루트를 기준으로 워커를 실행합니다. 아래 예시는 모의 명령으로 작은 PPM 파일을 만듭니다.
+
+```sh
+demo_dir="$(mktemp -d /private/tmp/blackhole-monitor-demo.XXXXXX)"
+python3 tools/render-monitor/worker.py --cwd "$demo_dir" \
+  --name "모의 렌더" --kind mock --artifact "$demo_dir/demo.ppm" -- \
+python3 -u -c 'from pathlib import Path; import sys, time; print("== Stage 1/1 - Swift =="); print("ETA_PROGRESS 1 8 swift_trace tile=1/4", file=sys.stderr); time.sleep(3); print("ETA_PROGRESS 4 8 swift_trace tile=4/4", file=sys.stderr); print("ETA_PROGRESS 6 8 gpu_compose tile=2/4", file=sys.stderr); time.sleep(3); print("ETA_PROGRESS 8 8 gpu_compose tile=4/4", file=sys.stderr); Path("demo.ppm").write_text("P3\n1 1\n255\n255 180 100\n"); print("== Outputs ==")'
+```
+
+실제 렌더를 모니터링할 때는 `--cwd`에 사용할 체크아웃을 지정하고, 평소 실행하던 명령을 `--` 뒤에 넣습니다. 아래 템플릿에서 출력 경로와 렌더 옵션을 작업에 맞게 지정합니다.
+
+```sh
+BH_ETA_MODE=runtime-linear BH_ETA_RELAY=always \
+  python3 tools/render-monitor/worker.py --cwd "$renderer_checkout" \
+  --name "Blackhole render" --eta-tty --artifact "$output" -- \
+  ./run_pipeline.sh --output "$output"
+```
+
+> 실제 렌더 명령은 새 실행을 시작합니다. `$output`은 사용자가 선택한 새 절대 경로를 권장합니다. 여러 결과 파일이 필요하면 `--artifact`를 반복합니다. `--artifact`의 상대 경로는 `--cwd` 기준입니다. 다른 포트를 쓰려면 API의 `PORT`와 워커의 `--port`를 같은 값으로 설정합니다.
+
+렌더 작업을 **전체**, **실제 렌더**, **모의 실행**으로 필터링할 수 있습니다. 일반적인 렌더 진입점과 기존 모의 실행 이름을 자동 분류합니다. 별도 래퍼를 사용할 때는 워커에 `--kind render` 또는 `--kind mock`을 지정할 수 있습니다. 유형을 알아낼 수 없는 실행은 **전체**에서 볼 수 있습니다.
+
+실행 로그의 **한국어 설명**은 자주 나오는 렌더 문구를 브라우저에서 풀이합니다. 경로와 카운터는 유지하며, 풀이가 없는 줄은 원문 그대로 표시합니다. **원문**을 선택하면 전체 원본 로그를 볼 수 있습니다.
+
+## 상태 판정
+
+- **완료**는 프로세스 종료가 확인되고 종료 코드가 0이며, 지정한 모든 결과가 비어 있지 않은 일반 파일이고 실행 전과 비교해 생성되거나 변경된 경우입니다. 검사는 파일 메타데이터를 사용합니다. 이미지·영상 디코딩이나 렌더 품질 검증은 기존 파이프라인의 검증 옵션을 사용합니다.
+- **실패**는 시작 오류, 0이 아닌 종료 코드, 시그널 종료 또는 결과 파일 검사 실패입니다. 결과가 생긴 뒤 명령이 실패하면 화면에 파일 검사 결과와 실패 상태가 같이 표시됩니다.
+- 검증된 결과 중 첫 번째 소형 PNG(최대 512 KiB)는 완료 카드와 상세 화면에 표시됩니다. 카드의 썸네일을 누르면 확대 이미지가 열립니다. 워커가 이미지 바이트를 보내며 API는 결과 경로로 로컬 파일을 열지 않습니다.
+- `== Build ==`, `== Preprocess - … ==`, `== Stage … ==`, `== Outputs ==` 헤더에서 단계가 갱신됩니다. 다음 단계로 넘어가면 앞 단계가 완료로 바뀝니다. `Build`의 건너뜀은 로그에서 확인합니다. 다른 형식의 명령도 종료 판정과 로그 수집을 사용할 수 있습니다.
+- 폴더 카드에 각 실행의 관측된 단계와 진행 바를 표시합니다. Swift의 누적 작업 수는 여러 단계를 가로지르므로, 단계별 진행률에는 해당 단계의 타일 카운터를 사용합니다. Python 합성에는 합성 자체의 작업 카운터를 사용합니다. 단계가 끝나면 마지막으로 관측된 진행률이 남습니다.
+- `pipeline_eta.py`는 `ETA_PROGRESS`를 내부에서 소비하며, `--relay-output always`에서도 이 신호를 재출력하지 않습니다. 실시간 `[eta]` 상태줄은 **stderr가 TTY일 때**만 나오므로 `--eta-tty`는 워커의 stderr 캡처에만 가상 터미널을 연결합니다. `BH_ETA_RELAY=always`는 일반 자식 로그도 전달합니다.
+- TTY 상태줄의 양수 진행률과 해당 단계의 ETA를 사용합니다. 카운터가 오기 전의 예측값, 일반 파이프에서의 ETA, 이미 끝난 단계의 ETA는 표시하지 않습니다. ETA는 새 상태줄이 5초 이상 없으면 가려집니다. 이 체크아웃의 `ml-lite` TTY 경로에는 미정의 변수 `state_elapsed`가 있어 예제는 `runtime-linear`를 사용합니다.
+
+API는 루프백에 바인딩하며 최근 실행 최대 50개와 실행별 로그 150줄, 검증된 PNG 미리보기를 `~/Library/Application Support/Blackhole Render Monitor/`에 저장합니다. 서버가 재시작되면 저장된 카드와 미리보기를 다시 불러옵니다. `RENDER_MONITOR_STATE_DIR`로 저장 위치를 바꿀 수 있습니다. 살아 있는 워커는 계속 진행 상황을 전송하며, 연결이 끊긴 카드는 마지막 상태를 표시합니다. 워커는 자신이 시작한 명령을 추적합니다.
+
+## 확인한 렌더러 경로
+
+- 기준 체크아웃은 `wip/2026-07-snapshot`의 `8408d53`입니다. 로컬에 저장된 `origin/wip/2026-07-snapshot`과 같았습니다. `main`의 로컬 추적 ref는 `f69ecf7`이고, 날짜가 더 늦은 `4e11101`은 `.claude/worktrees/assaa-sweep`의 실험 브랜치입니다. 별도의 GUI 영상 작업 `3f339e8`과 Metal 모듈화 `c57b2d1`도 다른 worktree에 있습니다.
+- Release 제품 세 곳의 실행 파일과 metallib는 각각 자신의 매니페스트와 일치했습니다. 현재 체크아웃의 `.DerivedData` 제품과 `~/bh_toolchain/dd_asc` 제품은 조사 시점의 세 체크아웃(기준, `assaa-sweep`, `gui-scene`) 중 어느 것과도 소스 입력 해시가 일치하지 않았습니다. `~/bh_toolchain/dd_realspeed` 제품의 소스 입력은 `gui-scene`과 일치했습니다. 빌드 시각만으로 최신 실행 파일을 정할 수 없습니다.
+- 루트 `run_pipeline.sh`는 `Blackhole/run_pipeline.sh`에 위임합니다. 내부 래퍼는 선택적 전처리와 Xcode 빌드 또는 캐시 검사, Swift/Metal 렌더, 선택적 Python 합성·검증·후처리, 최종 출력 순으로 진행합니다. 기본은 GPU 합성입니다. `--no-build`일 때는 기존 래퍼가 실행 파일, 인접 `default.metallib`, 제품 매니페스트의 호환성과 최신성을 검사합니다. 모니터는 지정된 체크아웃과 명령을 기록하며 복사본이나 바이너리를 고르지 않습니다.
+
+## 테스트
+
+```sh
+npm --prefix tools/render-monitor test
+```
+
+모의 프로세스로 실행 중·완료·실패, 결과 파일 누락·빈 파일·이전 파일, 비정상 종료 코드, 시그널, 그리고 실제 `pipeline_eta.py`의 TTY/파이프 차이를 확인합니다. 실제 렌더를 실행하지 않습니다.
