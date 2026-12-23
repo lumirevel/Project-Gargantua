@@ -1,7 +1,7 @@
 # Cinema film look v1 (interpreter): wide-latitude sensor, camera meter, film curve
 
 Status: **contract v2 PASSED 2026-12-23 (section 8)** after contract v1 failed
-2026-12-22 (D3; section 6). Not merged. Look chosen by
+2026-12-22 (D3; section 6). Merged into `wip/2026-07-snapshot` 2026-12-23. Look chosen by
 the user (Aesthetic Director role, doc 06) from the CPU prototype
 `hero1_soft`: 10 % mist, 95th percentile of the lit disk at 3x white. Opt-in;
 no existing look changes. This contract also replaces the failed contract v1
