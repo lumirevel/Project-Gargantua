@@ -44,8 +44,16 @@ class Collector:
             descriptor = os.open(directory / f"{stream}.log", os.O_RDONLY)
             self.sources[descriptor] = LineReader(self.run, stream)
             self.watch(descriptor, select.KQ_FILTER_VNODE, select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND)
+        # The pipe can be read once, so every event is kept in the run directory
+        # before it is used; a new collector starts from there.
+        self.events = EventReader(self.run)
+        self.event_fd = event_fd
+        kept = directory / "events.jsonl"
+        if kept.exists():
+            self.events.feed(kept.read_bytes())
         if event_fd is not None:
-            self.sources[event_fd] = EventReader(self.run)
+            self.kept = open(kept, "ab", buffering=0)
+            self.sources[event_fd] = self.events
             self.watch(event_fd, select.KQ_FILTER_READ)
         # New files in the directory (started.json, exit.json) wake the loop.
         self.watch(os.open(directory, os.O_RDONLY), select.KQ_FILTER_VNODE, select.KQ_NOTE_WRITE)
@@ -72,6 +80,8 @@ class Collector:
                     break
                 if not data:
                     break
+                if descriptor == self.event_fd:
+                    self.kept.write(data)
                 reader.feed(data)
             else:
                 more = True

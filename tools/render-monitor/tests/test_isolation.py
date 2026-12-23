@@ -32,7 +32,10 @@ while time.monotonic() - start < seconds:
         step += 1
         print(f"ETA_PROGRESS {step % 100} 100 swift_trace task=trace tile={step % 100}/100", file=sys.stderr)
         try:
-            os.write(events, (json.dumps({"event": "render.progress", "sequence": step}) + "\\n").encode())
+            os.write(events, (json.dumps({
+                "v": 1, "event": "batch.progress", "sequence": step, "timeMs": 0,
+                "frames": {"first": 0, "done": 0, "total": 4}, "batch": {"first": 0, "last": 3},
+                "phase": "trace", "done": step % 100, "total": 100}) + "\\n").encode())
         except (BlockingIOError, BrokenPipeError):
             dropped += 1
     slowest = max(slowest, time.monotonic() - before)
@@ -142,6 +145,10 @@ class IsolationTest(unittest.TestCase):
         final = self.last(launch)
         self.assertEqual(final["status"], "completed")
         self.assertEqual(final["logs"][-1]["text"], "last line")
+        # The new collector knows the events that only the first one read from the pipe.
+        kept = (launch.directory / "events.jsonl").read_text().splitlines()
+        self.assertEqual(json.loads(kept[0])["sequence"], 1)
+        self.assertLess(final["events"]["missing"], final["events"]["received"])
         revisions = [state["revision"] for state in self.api.states[launch.directory.name]]
         self.assertEqual(revisions, sorted(set(revisions)))
 
@@ -204,8 +211,8 @@ class IsolationTest(unittest.TestCase):
         code, output = launch.finish()
         self.assertEqual(code, 0, output)
         events = self.last(launch)["events"]
-        self.assertEqual(events["last"]["event"], "render.progress")
-        self.assertEqual(events["received"] + events["missing"], events["last"]["sequence"])
+        self.assertGreater(events["received"], 0)
+        self.assertEqual(events["received"] + events["missing"], events["sequence"])
 
 
 if __name__ == "__main__":

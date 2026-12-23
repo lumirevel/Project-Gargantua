@@ -1,3 +1,4 @@
+import json
 import unittest
 
 from report import EventReader, LineReader, Run
@@ -60,9 +61,38 @@ class ReportTest(unittest.TestCase):
         self.assertTrue(logs[1]["text"].endswith("[truncated]"))
         self.assertEqual(logs[2]["text"], "goodbye")
 
-    def test_events_count_gaps_and_skip_broken_lines(self):
+    def feed(self, reader, *events):
+        for event in events:
+            reader.feed(json.dumps({"v": 1, "timeMs": 0, "frames": {"first": 8, "done": 0, "total": 12}, **event},
+                                   ).encode() + b"\n")
+
+    def test_events_build_the_render_state(self):
         reader = EventReader(self.run)
-        reader.feed(b'{"event":"render.progress","sequence":4}\nnot json\n[1]\n{"event":"render.pro')
-        reader.feed(b'gress","sequence":7}\n')
-        self.assertEqual(self.run.state["events"], {
-            "received": 2, "missing": 2, "last": {"event": "render.progress", "sequence": 7}})
+        batch = {"first": 8, "last": 19}
+        self.feed(reader, {"event": "batch.started", "sequence": 1, "batch": batch},
+                  {"event": "batch.progress", "sequence": 2, "batch": batch, "phase": "trace", "done": 3, "total": 300},
+                  {"event": "gpu.retry", "sequence": 3, "phase": "trace", "attempt": 0, "retries": 1, "message": "lost"})
+        render = self.run.state["render"]
+        self.assertEqual((render["batch"], render["phase"]), (batch, {"name": "trace", "done": 3, "total": 300}))
+        self.feed(reader, {"event": "batch.completed", "sequence": 6, "batch": batch, "elapsedMs": 655100,
+                           "phaseMs": {"trace": 549800}, "frames": {"first": 8, "done": 12, "total": 12}})
+        render = self.run.state["render"]
+        self.assertEqual((render["batch"], render["phase"], render["retries"]), (None, None, 1))
+        self.assertEqual(render["frames"]["done"], 12)
+        self.assertEqual(render["batches"][0]["elapsedMs"], 655100)
+        self.assertEqual(self.run.state["events"], {"received": 4, "missing": 2, "sequence": 6})
+
+    def test_broken_and_unknown_events_are_ignored(self):
+        reader = EventReader(self.run)
+        good = {"event": "frame.completed", "sequence": 1, "frame": 8, "file": "f008.png"}
+        reader.feed(b"not json\n[1]\nnull\n")
+        self.feed(reader, {**good, "v": 2}, {**good, "sequence": True}, {**good, "event": "frame.exploded"},
+                  {**good, "frames": {"first": 0, "done": 3, "total": 2}}, {**good, "frame": -1},
+                  {"event": "batch.progress", "sequence": 1, "batch": {"first": 0, "last": 0},
+                   "phase": "trace", "done": 2, "total": 1})
+        self.assertIsNone(self.run.state["events"])
+        text = json.dumps({"v": 1, "frames": {"first": 8, "done": 1, "total": 12}, "extra": 1, **good}).encode()
+        reader.feed(text[:20])
+        reader.feed(text[20:] + b"\n")
+        self.feed(reader, good)  # the same event again
+        self.assertEqual(self.run.state["events"]["received"], 1)

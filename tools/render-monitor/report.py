@@ -75,7 +75,9 @@ class Run:
             "artifacts": [{"path": path, "status": "pending"} for path in meta["artifacts"]],
             "stages": [{"name": "Command", "status": "running"}],
             "progress": None,
+            "job": meta.get("job"),
             "events": None,
+            "render": None,
             "revision": 0,
         }
 
@@ -286,14 +288,52 @@ def publish(port, run_id, payload):
     return None
 
 
+PHASES = ("trace", "refine", "compose")
+MAX_BATCHES = 10
+
+
+def is_count(value):
+    return type(value) is int and value >= 0
+
+
+def is_range(value):
+    return (isinstance(value, dict) and is_count(value.get("first")) and is_count(value.get("last"))
+            and value["first"] <= value["last"])
+
+
+def valid_event(event):
+    """Whether this is a well-formed v1 event (EVENTS.md). Unknown fields are fine."""
+    if not isinstance(event, dict) or event.get("v") != 1 or not is_count(event.get("sequence")):
+        return False
+    frames = event.get("frames")
+    if not (isinstance(frames, dict) and all(is_count(frames.get(key)) for key in ("first", "done", "total"))
+            and frames["done"] <= frames["total"]):
+        return False
+    name = event.get("event")
+    if name == "batch.started":
+        return is_range(event.get("batch"))
+    if name == "batch.progress":
+        return (is_range(event.get("batch")) and event.get("phase") in PHASES
+                and is_count(event.get("done")) and is_count(event.get("total"))
+                and event["done"] <= event["total"])
+    if name == "frame.completed":
+        return is_count(event.get("frame")) and isinstance(event.get("file"), str)
+    if name == "batch.completed":
+        times = event.get("phaseMs")
+        return (is_range(event.get("batch")) and is_count(event.get("elapsedMs")) and isinstance(times, dict)
+                and all(key in PHASES and is_count(value) for key, value in times.items()))
+    if name == "gpu.retry":
+        return is_count(event.get("retries")) and isinstance(event.get("message"), str)
+    return False
+
+
 class EventReader:
-    """JSON lines from the renderer's event pipe. The writer drops events when the
-    pipe is full, so gaps in `sequence` are counted as missing."""
+    """JSON lines from the renderer's event pipe (EVENTS.md). The writer drops
+    events when the pipe is full, so gaps in `sequence` are counted as missing."""
 
     def __init__(self, run):
         self.run = run
         self.pending = b""
-        self.sequence = None
 
     def feed(self, data):
         *lines, self.pending = (self.pending + data).split(b"\n")
@@ -303,15 +343,39 @@ class EventReader:
                 event = json.loads(line)
             except ValueError:
                 continue
-            if not isinstance(event, dict) or not isinstance(event.get("event"), str):
-                continue
-            seen = self.run.state["events"] or {"received": 0, "missing": 0}
-            number = event.get("sequence")
-            missing = 0
-            if type(number) is int:
-                if self.sequence is not None:
-                    missing = max(number - self.sequence - 1, 0)
-                self.sequence = number
-            self.run.state["events"] = {
-                "received": seen["received"] + 1, "missing": seen["missing"] + missing, "last": event,
-            }
+            if valid_event(event):
+                self.apply(event)
+
+    def apply(self, event):
+        state = self.run.state
+        seen = state["events"] or {"received": 0, "missing": 0, "sequence": 0}
+        if event["sequence"] <= seen["sequence"]:
+            return
+        state["events"] = {
+            "received": seen["received"] + 1,
+            "missing": seen["missing"] + event["sequence"] - seen["sequence"] - 1,
+            "sequence": event["sequence"],
+        }
+        render = state["render"] or {
+            "frames": None, "batch": None, "phase": None, "file": None, "batches": [], "retries": 0, "retry": None,
+        }
+        state["render"] = render
+        render["frames"] = {key: event["frames"][key] for key in ("first", "done", "total")}
+        name = event["event"]
+        if name in ("batch.started", "batch.progress"):
+            render["batch"] = {key: event["batch"][key] for key in ("first", "last")}
+            render["phase"] = None
+        if name == "batch.progress":
+            render["phase"] = {"name": event["phase"], "done": event["done"], "total": event["total"]}
+        elif name == "frame.completed":
+            render["file"] = event["file"][:255]
+        elif name == "batch.completed":
+            render["batches"] = [*render["batches"], {
+                "first": event["batch"]["first"], "last": event["batch"]["last"],
+                "elapsedMs": event["elapsedMs"], "phaseMs": event["phaseMs"],
+            }][-MAX_BATCHES:]
+            render["batch"] = render["phase"] = None
+        elif name == "gpu.retry":
+            render["retries"] = event["retries"]
+            render["retry"] = event["message"][:160]
+        self.run.progress_revision += 1

@@ -41,12 +41,12 @@ async function waitForRun(name, predicate) {
   assert.fail(`Run never reached expected state: ${name}`);
 }
 
-function launch(name, command, { etaTty = false, artifacts = [`${name}.png`], kind } = {}) {
+function launch(name, command, { etaTty = false, artifacts = [`${name}.png`], kind, job = [] } = {}) {
   const child = spawn('python3', [
     launcher, '--name', name, '--cwd', scratch, '--port', new URL(base).port,
     ...artifacts.flatMap(file => ['--artifact', file]),
     ...(kind ? ['--kind', kind] : []),
-    ...(etaTty ? ['--eta-tty'] : []), '--', ...command,
+    ...(etaTty ? ['--eta-tty'] : []), ...job, '--', ...command,
   ], { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, RENDER_MONITOR_STATE_DIR: stateDirectory } });
   let output = '';
   child.stdout.on('data', data => { output += data; });
@@ -226,6 +226,66 @@ Path("${name}.png").write_bytes(b"mock image")
   }
 });
 
+test('runs of one job add up, reach the dashboard stream, and survive a restart', async () => {
+  const job = ['--job', 'demo-video', '--job-name', '시험 영상', '--job-frames', '8'];
+  const command = (first, exit) => ['python3', '-c', `
+import json, os, sys, time
+from pathlib import Path
+fd, sequence = int(os.environ["BH_RENDER_EVENT_FD"]), 0
+def send(event, finished, **fields):
+    global sequence
+    sequence += 1
+    os.write(fd, (json.dumps({"v": 1, "event": event, "sequence": sequence, "timeMs": time.time_ns() // 10**6,
+        "frames": {"first": ${first}, "done": finished, "total": 4}, **fields}) + "\\n").encode())
+batch = {"first": ${first}, "last": ${first} + 3}
+send("batch.started", 0, batch=batch)
+for step in range(3):
+    send("batch.progress", 0, batch=batch, phase="trace", done=step, total=2)
+    time.sleep(.15)
+Path("job-${first}.png").write_bytes(b"mock image")
+if ${exit}: sys.exit(${exit})
+for i in range(4):
+    send("frame.completed", i + 1, frame=${first} + i, file=f"f{${first} + i:03d}.png")
+send("batch.completed", 4, batch=batch, elapsedMs=2000, phaseMs={"trace": 1800, "compose": 200})
+`];
+  const abort = new AbortController();
+  const stream = await fetch(base + '/api/runs/events', { signal: abort.signal });
+  const seen = [];
+  const reading = (async () => {
+    let pending = '';
+    for await (const chunk of stream.body.pipeThrough(new TextDecoderStream())) {
+      const events = (pending + chunk).split('\n\n');
+      pending = events.pop();
+      seen.push(...events.filter(event => event.startsWith('event: job\n'))
+        .map(event => JSON.parse(event.split('\ndata: ')[1])).filter(item => item.id === 'demo-video'));
+    }
+  })().catch(() => {});
+
+  const outcomes = [];
+  for (const [first, exit] of [[0, 0], [4, 3], [4, 0]]) {
+    const { closed } = launch(`job-${first}-${exit}`, command(first, exit), { job, artifacts: [`job-${first}.png`] });
+    outcomes.push((await closed).code);
+    const state = await get('/api/jobs/demo-video');
+    if (exit) assert.deepEqual([state.status, state.frames.done, state.last.exitCode], ['idle', 4, 3]);
+  }
+  abort.abort();
+  await reading;
+  assert.deepEqual(outcomes, [0, 3, 0]);
+  const final = await get('/api/jobs/demo-video');
+  assert.deepEqual([final.name, final.status, final.frames, final.frameMs],
+    ['시험 영상', 'completed', { done: 8, total: 8 }, 500]);
+  assert.deepEqual(final.runs.map(item => item.attempt), [1, 1, 2]);
+  assert.ok(seen.some(item => item.status === 'running' && item.current.phase?.name === 'trace' && item.remainingMs > 0),
+    JSON.stringify(seen.slice(0, 3)));
+  assert.equal(seen.at(-1).status, 'completed');
+
+  await app.close();
+  app = await start(0, stateDirectory);
+  base = await app.getUrl();
+  assert.deepEqual(await get('/api/jobs/demo-video'), final);
+  assert.equal((await fetch(base + '/api/jobs/none')).status, 404);
+});
+
 test('restarting restores previous cards, logs, and the original PNG', async () => {
   const cards = await get('/api/runs');
   const finished = cards.find(run => run.name === 'live-png');
@@ -267,4 +327,26 @@ test('run summaries classify legacy renderers and mocks without rewriting histor
   }
   const classified = new Map((await get('/api/runs')).map(run => [run.id, run.kind]));
   for (const [id, , , expected] of variants) assert.equal(classified.get(id), expected);
+});
+
+test('a job keeps its finished frames after its first runs leave the history', async () => {
+  const source = await get(`/api/runs/${(await get('/api/runs')).find(run => run.name === 'nonzero').id}`);
+  const runs = 60;
+  for (let index = 0; index < runs; index++) {
+    const id = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+    const response = await fetch(base + `/api/runs/${id}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...source, startedAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+        job: { id: 'long-video', name: 'long', frames: runs * 12 },
+        render: { frames: { first: index * 12, done: 12, total: 12 }, batch: null, phase: null, file: null,
+          batches: [], retries: 0, retry: null },
+      }),
+    });
+    assert.deepEqual(await response.json(), { accepted: true });
+  }
+  assert.equal((await get('/api/runs')).length, 50);
+  const job = await get('/api/jobs/long-video');
+  assert.deepEqual([job.status, job.frames], ['completed', { done: 720, total: 720 }]);
+  assert.equal(job.runs.length, runs);
 });

@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import shlex
 import shutil
 import signal
@@ -29,6 +30,8 @@ from report import check_artifact, signatures, timestamp, verdict
 DEFAULT_STATE = Path.home() / "Library/Application Support/Blackhole Render Monitor"
 EVENT_FD = "BH_RENDER_EVENT_FD"
 F_SETNOSIGPIPE = 73  # macOS <sys/fcntl.h>; not in Python's fcntl
+JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+MAX_JOB_FRAMES = 1_000_000
 MAX_RUN_DIRECTORIES = 50
 MAX_RESTARTS = 3
 COLLECTOR_GRACE = 10.0
@@ -179,6 +182,9 @@ def parse_args(argv):
     parser.add_argument("--artifact", required=True, type=Path, action="append", help="required output file, repeatable")
     parser.add_argument("--name", required=True)
     parser.add_argument("--kind", choices=("render", "mock"), help="override automatic run classification")
+    parser.add_argument("--job", metavar="ID", help="the result this run belongs to; runs with the same ID add up")
+    parser.add_argument("--job-name", help="shown for the job, default: its ID")
+    parser.add_argument("--job-frames", type=int, metavar="N", help="frames in the whole job")
     parser.add_argument("--port", type=int, default=3737)
     parser.add_argument("--eta-tty", action="store_true", help="capture pipeline_eta.py's stderr terminal display")
     if argv in (["-h"], ["--help"]):
@@ -191,6 +197,12 @@ def parse_args(argv):
     args.cwd = args.cwd.expanduser().resolve()
     if not args.cwd.is_dir() or not 1 <= args.port <= 65535:
         parser.error("--cwd must be a directory and --port must be in 1–65535")
+    if args.job is None and (args.job_name is not None or args.job_frames is not None):
+        parser.error("--job-name and --job-frames need --job")
+    if args.job is not None and not JOB_ID.fullmatch(args.job):
+        parser.error("--job must be 1 to 64 of A-Z a-z 0-9 . _ - and start with a letter or digit")
+    if args.job_frames is not None and not 1 <= args.job_frames <= MAX_JOB_FRAMES:
+        parser.error(f"--job-frames must be in 1–{MAX_JOB_FRAMES}")
     args.artifact = list(dict.fromkeys(args.cwd / path.expanduser() for path in args.artifact))
     if len(args.artifact) > 32:
         parser.error("supply at most 32 required output files")
@@ -217,6 +229,8 @@ def main():
         "id": run_id, "name": args.name, "kind": args.kind, "cwd": str(args.cwd), "command": args.command,
         "startedAt": timestamp(), "port": args.port, "launcherPid": os.getpid(),
         "artifacts": paths, "before": before,
+        "job": {"id": args.job or run_id, "name": args.job_name or args.job or args.name,
+                "frames": args.job_frames},
     })
     event_reader, event_writer = make_event_pipe()
     print(f"Monitor run {run_id} · http://127.0.0.1:{args.port}/", flush=True)
