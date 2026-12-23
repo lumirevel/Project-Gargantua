@@ -77,6 +77,17 @@ test('an abandoned run stops blocking the job once a later run exists', () => {
   assert.equal(job(12, run('a', 0, 12, lost), run('b', 0, 12, { minute: 1 })).status, 'completed');
 });
 
+test('batches a run no longer reports stay in the job', () => {
+  const batch = first => ({ first, last: first + 11, elapsedMs: 12 * (50_000 + first), phaseMs: PHASES });
+  const film = run('a', 0, 300, { done: 24, status: 'running' });
+  film.render.batches = [batch(0), batch(12)];
+  const before = recordRun(film);
+  film.render.batches = [batch(12), batch(24)];
+  const state = describeJob({ id: 'video', name: 'video', frames: 300, runs: [recordRun(film, before)] }, () => film);
+  assert.deepEqual(state.batches, [0, 12, 24].map(first => ({ first, last: first + 11, frameMs: 50_000 + first })));
+  assert.equal(state.runs[0].batches, undefined);
+});
+
 test('a run that sends no events still gives its job a result', () => {
   const plain = { ...run('a', 0, 1), render: null };
   assert.equal(job(null, plain).status, 'completed');

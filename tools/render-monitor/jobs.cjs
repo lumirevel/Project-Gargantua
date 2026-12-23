@@ -2,7 +2,9 @@
 // server keeps a small record per run so the job survives the eviction of runs.
 
 const PHASES = ['trace', 'refine', 'compose'];
-const RECENT_BATCHES = 3;
+const RECENT_BATCHES = 3;  // the time left follows these
+const SHOWN_BATCHES = 60;
+const KEPT_BATCHES = 500;
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const isRange = value => isCount(value?.first) && isCount(value?.last) && value.first <= value.last;
@@ -24,8 +26,9 @@ function validRender(render) {
       Object.entries(item.phaseMs).every(([name, value]) => PHASES.includes(name) && isCount(value)));
 }
 
-/** What a job remembers of one run: everything but its live progress. */
-function recordRun(run) {
+/** What a job remembers of one run: everything but its live progress. A run
+ * reports only its last batches, so earlier ones come from the `previous` record. */
+function recordRun(run, previous) {
   const { frames, batches = [], retries = 0 } = run.render ?? {};
   const succeeded = run.status === 'completed';
   return {
@@ -33,7 +36,9 @@ function recordRun(run) {
     exitCode: run.exitCode ?? null, error: run.error ?? null, retries,
     // Events can be lost; a verified exit means that every frame of the run exists.
     frames: frames ? { ...frames, done: succeeded ? frames.total : frames.done } : null,
-    batches: batches.slice(-RECENT_BATCHES),
+    batches: [
+      ...(previous?.batches ?? []).filter(old => !batches.some(item => item.first === old.first)), ...batches,
+    ].slice(-KEPT_BATCHES),
   };
 }
 
@@ -113,9 +118,11 @@ function describeJob(job, liveRun) {
     id: job.id, name: job.name, status, startedAt: runs[0]?.startedAt ?? null,
     finishedAt: status === 'running' ? null : runs.at(-1)?.finishedAt ?? null,
     frames: { done, total }, frameMs, remainingMs, current,
+    batches: batches.slice(-SHOWN_BATCHES).map(({ first, last, elapsedMs }) => (
+      { first, last, frameMs: Math.round(elapsedMs / (last - first + 1)) })),
     retries: runs.reduce((sum, run) => sum + run.retries, 0),
     last: runs.length ? { status: runs.at(-1).status, exitCode: runs.at(-1).exitCode, error: runs.at(-1).error } : null,
-    runs: described,
+    runs: described.map(({ batches: _, ...run }) => run),
   };
 }
 

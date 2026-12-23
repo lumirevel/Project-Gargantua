@@ -16,9 +16,17 @@
     <span id="connection" class="badge" role="status">연결 중</span>
   </header>
   <main>
+    <section id="jobs" class="jobs" aria-labelledby="jobs-title" hidden>
+      <h2 id="jobs-title">작업</h2>
+      <div id="job-panels" class="job-panels"></div>
+      <details id="job-history" hidden>
+        <summary id="job-history-title"></summary>
+        <ul id="job-rows" class="job-rows"></ul>
+      </details>
+    </section>
     <section class="gallery" aria-labelledby="gallery-title">
       <div class="gallery-heading">
-        <h2 id="gallery-title">렌더 작업</h2>
+        <h2 id="gallery-title">실행 기록</h2>
         <div class="gallery-actions">
           <div class="segmented" id="run-filters" role="group" aria-label="렌더 유형 필터">
             <button type="button" data-kind-filter="all" aria-pressed="true">전체</button>
@@ -30,7 +38,7 @@
       </div>
       <ul id="runs" class="run-grid"></ul>
       <div id="empty" class="empty panel">
-        <p id="empty-message">표시할 렌더 작업이 없습니다.</p>
+        <p id="empty-message">표시할 실행 기록이 없습니다.</p>
       </div>
     </section>
     <section id="detail" class="panel" aria-label="선택한 실행" hidden>

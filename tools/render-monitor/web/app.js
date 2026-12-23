@@ -1,3 +1,4 @@
+import { drawJobs } from './jobs.js';
 import { formatLogLine } from './log-text.mjs';
 
 const view = id => document.getElementById(id);
@@ -12,6 +13,7 @@ let selected = null;
 let previousList = '';
 let displayedRun = null;
 let currentRuns = [];
+let currentJobs = [];
 let manuallySelected = false;
 let kindFilter = 'all';
 let logView = 'raw';
@@ -222,7 +224,7 @@ function drawList({ followNewest = false } = {}) {
   }
   view('empty').hidden = items.length > 0;
   view('empty-message').textContent = {
-    all: '표시할 렌더 작업이 없습니다.',
+    all: '표시할 실행 기록이 없습니다.',
     render: '실제 렌더 기록이 없습니다.',
     mock: '모의 실행 기록이 없습니다.',
   }[kindFilter];
@@ -317,12 +319,23 @@ async function loadSelected({ reveal = false } = {}) {
   }
 }
 
+const received = job => ({ ...job, receivedAt: Date.now() });
+
+function refreshJobs() {
+  drawJobs(currentJobs.map(job => (job.current && Date.now() - job.receivedAt > 5000
+    ? { ...job, remainingMs: null, current: { ...job.current, stale: true } } : job)));
+}
+
 async function refresh() {
   try {
     if (stream.readyState !== EventSource.OPEN) {
-      const list = await json('/api/runs');
-      if (stream.readyState !== EventSource.OPEN) currentRuns = list;
+      const [list, jobs] = await Promise.all([json('/api/runs'), json('/api/jobs')]);
+      if (stream.readyState !== EventSource.OPEN) {
+        currentRuns = list;
+        currentJobs = jobs.map(received);
+      }
     }
+    refreshJobs();
     statusBadge(view('connection'), 'completed', 'API 연결됨');
     currentRuns = currentRuns.map(run => ({
       ...run, stale: run.status === 'running' && Date.now() - run.receivedAt > 5000,
@@ -330,6 +343,7 @@ async function refresh() {
     drawList();
     await loadSelected();
   } catch {
+    refreshJobs();
     statusBadge(view('connection'), 'failed', 'API 연결 끊김');
     view('eta').hidden = true;
   } finally {
@@ -375,6 +389,17 @@ stream.addEventListener('run', event => {
   const newlyVisible = !previous && (kindFilter === 'all' || kindFilter === run.kind);
   drawList({ followNewest: newlyVisible && !manuallySelected });
   if (selected !== priorSelection || (run.id === selected && previous?.status !== run.status)) loadSelected();
+});
+
+stream.addEventListener('jobs', event => {
+  currentJobs = JSON.parse(event.data).map(received);
+  refreshJobs();
+});
+stream.addEventListener('job', event => {
+  const job = received(JSON.parse(event.data));
+  currentJobs = [job, ...currentJobs.filter(item => item.id !== job.id)]
+    .sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''));
+  refreshJobs();
 });
 
 refresh();

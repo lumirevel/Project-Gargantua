@@ -141,10 +141,10 @@ async function createAppModule(stateDirectory) {
     if (!run.job) return null;
     const { id, name, frames } = run.job;
     const previous = jobs.get(id);
-    const entry = recordRun(run);
+    const known = previous?.runs.find(item => item.id === run.id);
+    const entry = recordRun(run, known);
     const others = previous?.runs.filter(item => item.id !== run.id) ?? [];
     const job = { id, name, frames: frames ?? previous?.frames ?? null, updatedAt: Date.now(), runs: [...others, entry] };
-    const known = previous?.runs.find(item => item.id === run.id);
     const unchanged = known && previous.name === job.name && previous.frames === job.frames &&
       JSON.stringify(known) === JSON.stringify(entry);
     if (unchanged) return previous;

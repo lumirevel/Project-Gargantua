@@ -8,6 +8,7 @@
   --muted: #b6bacb;
   --dim: #9ba0b6;
   --accent: #b8b0ff;
+  --series: #9085e9;
   --running: #9ff2e0;
   --progress-full: #78dfc9;
   --done: #b8ebba;
@@ -37,6 +38,53 @@ h1 { font-size: clamp(17px, 3.2vw, 23px); letter-spacing: -.035em; }
 h2 { font-size: clamp(19px, 3vw, 26px); letter-spacing: -.04em; }
 h3 { font-size: 15px; }
 main { padding: 30px 0 42px; }
+.jobs { margin-bottom: 34px; }
+.jobs > h2 { margin-bottom: 15px; }
+.job-panels { display: grid; gap: 14px; }
+.job-panel { padding: clamp(16px, 2.8vw, 26px); background: linear-gradient(148deg, #24263a, var(--surface) 51%); }
+.job-panel .run-heading h3 { font-size: 17px; }
+.job-hero { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-top: 10px; }
+.job-percent { font-size: clamp(38px, 7vw, 56px); line-height: 1.15; letter-spacing: -.045em; font-weight: 650; }
+.job-meter {
+  appearance: none; display: block; width: 100%; height: 9px; margin-top: 8px;
+  border: 0; border-radius: 12px; background: #35394c;
+}
+.job-meter::-webkit-progress-bar { background: #35394c; border-radius: 12px; }
+.job-meter::-webkit-progress-value { border-radius: 12px; background: var(--progress-full); }
+.job-meter::-moz-progress-bar { border-radius: 12px; background: var(--progress-full); }
+.job-now { display: flex; align-items: center; justify-content: space-between; gap: 6px 14px; margin-top: 11px; font-size: 13px; }
+.job-panel[data-status=running] .job-now { color: var(--running); --meter-fill: var(--progress-full); }
+.job-now[data-tone=warning] { color: #ffd6b6; }
+.job-now[data-tone=failed] { color: var(--failed); }
+.job-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 20px 0 0; }
+.job-stats > div { border-top: 1px solid var(--stroke); padding-top: 11px; min-width: 0; }
+.job-stats dd { margin: 3px 0 0; font-size: clamp(17px, 2.6vw, 23px); letter-spacing: -.03em; }
+.job-stats .job-note { font-size: 12px; word-break: keep-all; letter-spacing: 0; color: var(--dim); min-height: 1.3em; }
+.job-chart { margin: 20px 0 0; border-top: 1px solid var(--stroke); padding-top: 12px; }
+.job-chart figcaption { font-size: 13px; color: var(--muted); }
+.job-plot { position: relative; height: 132px; margin-top: 6px; }
+.job-plot svg { display: block; }
+.job-plot text { fill: var(--dim); font-size: 11px; }
+.job-plot .grid { stroke: #2a2e3e; }
+.job-plot .guide { stroke: #6b7089; }
+.job-plot .line { fill: none; stroke: var(--series); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.job-plot .dot { fill: var(--series); stroke: var(--surface); stroke-width: 2; }
+.job-tip {
+  position: absolute; top: 0; pointer-events: none; white-space: nowrap; font-size: 12px; color: var(--muted);
+  padding: 4px 8px; border: 1px solid var(--stroke); border-radius: 7px; background: #12141e;
+}
+.job-tip strong { color: #f2f2fa; }
+.job-table { margin-top: 10px; }
+.job-table table { margin-top: 8px; border-collapse: collapse; font-size: 12px; }
+.job-table th, .job-table td { text-align: left; padding: 4px 24px 4px 0; border-bottom: 1px solid var(--stroke); }
+.job-table[open] { max-height: 260px; overflow-y: auto; }
+#job-history { margin-top: 12px; }
+.job-rows { list-style: none; margin: 8px 0 0; padding: 0; }
+.job-rows li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 9px 0;
+  border-bottom: 1px solid var(--stroke); font-size: 13px;
+}
+.job-rows strong { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .gallery-heading {
   display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
   flex-wrap: wrap; margin-bottom: 15px;
@@ -136,6 +184,7 @@ main { padding: 30px 0 42px; }
 .badge[data-status=running] { background: #204340; color: var(--running); }
 .badge[data-status=completed] { background: #273e34; color: var(--done); }
 .badge[data-status=failed] { background: #512b3c; color: var(--failed); }
+.badge[data-status=stale] { background: #4a3527; color: #ffd6b6; }
 .empty { text-align: center; padding: 25px; color: var(--muted); }
 #detail { margin-top: 22px; padding: clamp(16px, 2.8vw, 26px); }
 #run-times { font-size: 12px; margin: 6px 0 12px; }
