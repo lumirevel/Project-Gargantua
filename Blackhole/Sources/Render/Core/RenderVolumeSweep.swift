@@ -34,12 +34,14 @@ extension RenderExecution {
         let offBinding = try VolumePathCacheV1.offBinding(device: runtime.device)
         print(String(format: "disk-time-sweep frames %d..%d of %d", first, times.count - 1, times.count))
         let sweepStart = Date()
+        RenderEvents.shared?.beginRun(first: first, total: times.count - first)
 
         for batchStart in stride(from: first, to: times.count, by: batch) {
             // The CLI has no run loop, so without a per-batch pool every frame's
             // 8-bit output image stays alive until exit (see executeDiskTimeSweep).
             try autoreleasepool {
                 let frames = Array(batchStart..<min(batchStart + batch, times.count))
+                RenderEvents.shared?.beginBatch(first: batchStart, last: batchStart + frames.count - 1)
                 var configs: [ResolvedRenderConfig] = []
                 var frameParams: [PackedParams] = []
                 var contexts: [RenderFrameContext] = []
@@ -108,6 +110,9 @@ extension RenderExecution {
                     )
                     for j in frames.indices { results[j] = [batchResults[j]] }
                 }
+                if !adaptive {
+                    RenderEvents.shared?.beginPhase(.trace, total: config.width * config.height * frames.count)
+                }
                 let bandRows = cache?.bandRows ?? config.height
                 var bandY = adaptive ? config.height : 0
                 while bandY < config.height {
@@ -137,6 +142,7 @@ extension RenderExecution {
                     bandY += bandHeight
                 }
 
+                RenderEvents.shared?.beginPhase(.compose, total: frames.count)
                 for (j, frame) in frames.enumerated() {
                     let frameStart = Date()
                     _ = try runFrame(
@@ -149,7 +155,9 @@ extension RenderExecution {
                                  frame, times[frame], Date().timeIntervalSince(frameStart),
                                  configs[j].imageOutPath))
                     fflush(stdout)
+                    RenderEvents.shared?.frameCompleted(frame, path: configs[j].imageOutPath)
                 }
+                RenderEvents.shared?.endBatch()
             }
         }
         print(String(format: "volume-sweep done frames=%d batch=%d cache=%@ total=%.1fs",

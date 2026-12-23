@@ -150,7 +150,11 @@ enum RenderExecution {
         try invalidateObserverSlowLightReadbackArtifacts(config: config)
         let context = try makeFrameContext(config: config, params: inputParams, runtime: runtime, quiet: quiet)
         defer { context.close() }
+        RenderEvents.shared?.beginRun(first: 0, total: 1)
+        RenderEvents.shared?.beginBatch(first: 0, last: 0)
         try runFrame(context, config: config, params: inputParams, runtime: runtime, quiet: quiet)
+        RenderEvents.shared?.frameCompleted(0, path: config.imageOutPath)
+        RenderEvents.shared?.endBatch()
     }
 
     /// --disk-time-sweep: trace once, compose per frame. With a fixed camera the
@@ -179,6 +183,11 @@ enum RenderExecution {
             fail("--disk-time-sweep needs the in-memory collision + full-frame GPU compose route; this render uses trace path=\(plan.tracePathSummary)", code: 2)
         }
 
+        let first = config.diskTimeSweepStart
+        let total = config.diskTimeSweepTimes.count
+        // Every frame shares the one trace, so the sweep is a single batch.
+        RenderEvents.shared?.beginRun(first: first, total: total - first)
+        RenderEvents.shared?.beginBatch(first: first, last: total - 1)
         let traceStart = Date()
         let trace = try runFrame(context, config: config, params: inputParams, runtime: runtime)
         let traceSeconds = Date().timeIntervalSince(traceStart)
@@ -190,8 +199,6 @@ enum RenderExecution {
         if ext.isEmpty { ext = "png" }
         var frameConfig = config
         var frameParams = inputParams
-        let first = config.diskTimeSweepStart
-        let total = config.diskTimeSweepTimes.count
         print(String(format: "disk-time-sweep frames %d..%d of %d", first, total - 1, total))
         // Frame k's PNG is encoded and written while frame k+1 composes.
         let writer = AsyncImageWriter(maxPending: 2)
@@ -207,6 +214,7 @@ enum RenderExecution {
             try? writer.drain()
         }
         let sweepStart = Date()
+        RenderEvents.shared?.beginPhase(.compose, total: total - first)
         for index in first..<total {
             let time = config.diskTimeSweepTimes[index]
             frameConfig.imageOutPath = (config.diskTimeSweepDir as NSString)
@@ -231,12 +239,17 @@ enum RenderExecution {
                     quiet: true, cachedTraceResult: trace, composeOnlyFromCachedTrace: true
                 )
             }
+            if let events = RenderEvents.shared {
+                let path = video == nil ? frameConfig.imageOutPath : config.videoOutPath
+                writer.afterWrites { events.frameCompleted(index, path: path) }
+            }
             print(String(format: "disk-time-sweep frame %d t=%g compose=%.2fs -> %@",
                          index, time, Date().timeIntervalSince(frameStart), frameConfig.imageOutPath))
             fflush(stdout)
         }
         try writer.drain()
         try video?.finish()
+        RenderEvents.shared?.endBatch()
         let n = total - first
         let sweepSeconds = Date().timeIntervalSince(sweepStart)
         print(String(format: "disk-time-sweep done frames=%d trace+first=%.1fs compose-total=%.1fs per-frame=%.2fs",
@@ -551,6 +564,7 @@ enum RenderExecution {
         } else if config.taaSamplesArg > 1 && plan.flags.effectiveUseLinear32Intermediate {
             if !quiet { print("taa: temporal anti-aliasing enabled, samples=\(config.taaSamplesArg) (sub-pixel jitter, linear-HDR accumulation)") }
             runtime.mriEddyModeTable?.refresh(params: params, queue: queue)
+            RenderEvents.shared?.beginPhase(.trace, total: config.width * config.height * config.taaSamplesArg)
             traceResult = try RenderTAAAccumulation.run(
                 samples: config.taaSamplesArg,
                 params: params,
@@ -566,8 +580,10 @@ enum RenderExecution {
                 print("warn: --taa-samples \(config.taaSamplesArg) ignored (requires the HDR intermediate compose path); rendering a single pass")
             }
             runtime.mriEddyModeTable?.refresh(params: params, queue: queue)
+            RenderEvents.shared?.beginPhase(.trace, total: config.width * config.height)
             traceResult = try RenderTracePhase.execute(makeTraceInput(params))
         }
+        if !composeOnlyFromCachedTrace { RenderEvents.shared?.beginPhase(.compose, total: 1) }
 
         if config.observerWorldlineEnabled && !config.observerWorldlineRadianceOutPath.isEmpty {
             try writeObserverWorldlineRadiance(

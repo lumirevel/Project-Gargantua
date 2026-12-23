@@ -177,6 +177,7 @@ enum RenderTraceSubmission {
                         finished = false
                         runtime.inFlightBackoff?.engage(inFlightSemaphore)
                         let delay = gpuRecoveryDelay(attempt: attempt)
+                        RenderEvents.shared?.gpuRetry(attempt: attempt + 1, message: "tile \(tile.ordinal): \(reason)")
                         print("warn: trace tile \(tile.ordinal) discarded by GPU recovery (\(reason)); retry \(attempt + 1)/\(maxGPURecoveryRetries) in \(delay)s")
                         ioQueue.asyncAfter(deadline: .now() + delay) {
                             commitAttempt(
@@ -211,6 +212,8 @@ enum RenderTraceSubmission {
                     return
                 }
                 runtime.emitTraceProgress(tile: tile, traceTileTotal: input.traceTileTotal)
+                // Adaptive SSAA traces in dense chunks; its tiled passes only copy.
+                if input.adaptive == nil { RenderEvents.shared?.advance(by: tile.pixelCount) }
             }
         }
         cmd.commit()

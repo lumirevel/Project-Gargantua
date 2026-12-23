@@ -2264,6 +2264,14 @@ final class AsyncImageWriter: @unchecked Sendable {
         }
     }
 
+    /// Runs `work` after everything submitted so far, unless a write failed.
+    /// It takes no slot, so it does not hold back the next submission.
+    func afterWrites(_ work: @escaping () -> Void) {
+        queue.async(group: group) { [self] in
+            if (try? check()) != nil { work() }
+        }
+    }
+
     func drain() throws {
         group.wait()
         try check()

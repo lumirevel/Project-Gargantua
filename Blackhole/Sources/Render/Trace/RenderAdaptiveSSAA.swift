@@ -94,6 +94,7 @@ enum RenderAdaptiveSSAA {
 
         // Pass A: dense base rays, then assemble (every block = its centre ray).
         let startA = Date()
+        RenderEvents.shared?.beginPhase(.trace, total: blocks)
         let cacheOff = try VolumePathCacheV1.offBinding(device: device)
         try dense(template: template, mode: 1, range: 0..<blocks, baseWidth: bw,
                   base: base, list: orderBuf, refine: refineDummy,
@@ -118,6 +119,7 @@ enum RenderAdaptiveSSAA {
 
         // Pass B: dense refine rays, then assemble the final raw grid.
         let startB = Date()
+        RenderEvents.shared?.beginPhase(.refine, total: 4 * flagged.count)
         guard let flaggedBuf = makeBuffer(device, flagged.isEmpty ? [0] : flagged, untrackedShared),
               let blockRefineBuf = makeBuffer(device, blockRefine, untrackedShared),
               let refine = device.makeBuffer(length: max(4 * flagged.count, 1) * recordStride,
@@ -210,6 +212,7 @@ enum RenderAdaptiveSSAA {
 
         // Base rays: slot = position in tile order.
         let startA = Date()
+        RenderEvents.shared?.beginPhase(.trace, total: blocks * n)
         if let cache {
             var bandStart = 0
             while bandStart < blocks {
@@ -298,6 +301,10 @@ enum RenderAdaptiveSSAA {
 
         // Refine rays: slot = 4 x union index + sub-pixel.
         let startB = Date()
+        // With the cache, frame 0 records the whole union; the others trace their own.
+        RenderEvents.shared?.beginPhase(.refine, total: subsets.enumerated().reduce(0) { sum, s in
+            sum + (cache != nil && s.offset == 0 ? slots : 4 * s.element.count)
+        })
         if let cache {
             var bandStart = 0
             while bandStart < slots {
@@ -498,12 +505,17 @@ enum RenderAdaptiveSSAA {
                         "adaptive-ssaa: chunk at ray \(start) attempt \(attempt) error: \(done.error.map { "\($0)" } ?? "unknown")\n".utf8
                     ))
                     if attempt < 3 {
+                        RenderEvents.shared?.gpuRetry(
+                            attempt: attempt + 1, message: done.error?.localizedDescription ?? "unknown GPU error"
+                        )
                         submit(start, attempt: attempt + 1)
                         return
                     }
                     lock.lock()
                     failure = "dense adaptive chunk at ray \(start) failed: \(done.error.map { "\($0)" } ?? "unknown")"
                     lock.unlock()
+                } else {
+                    RenderEvents.shared?.advance(by: min(chunkRays, count - start))
                 }
                 inFlight.signal()
                 group.leave()
