@@ -5,7 +5,7 @@
   "engines": { "node": ">=22.12" },
   "scripts": {
     "start": "node server.cjs",
-    "test": "python3 -m unittest discover -s tests -p test_report.py && python3 tests/test_isolation.py && node --test tests/api.test.cjs tests/jobs.test.cjs tests/job-text.test.mjs tests/log-text.test.mjs"
+    "test": "python3 -m unittest discover -s tests -p test_report.py && python3 tests/test_isolation.py && python3 tests/test_renderer_events.py && node --test tests/api.test.cjs tests/jobs.test.cjs tests/job-text.test.mjs tests/log-text.test.mjs"
   },
   "dependencies": {
     "@nestjs/common": "12.7.3",
