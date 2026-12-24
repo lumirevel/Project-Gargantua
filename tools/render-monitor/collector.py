@@ -156,7 +156,7 @@ def main():
     directory = args.directory.resolve()
     port = args.port or load(directory / "run.json")["port"]
     collector = Collector(directory, port, args.event_fd)
-    meter = GpuMeter(collector.run)
+    meter = GpuMeter(collector.run, lambda: (load(directory / "started.json") or {}).get("pid"))
     if load(directory / "exit.json") is None:
         meter.start()
     with ThreadPoolExecutor(max_workers=1) as reporter:

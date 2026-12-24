@@ -23,7 +23,8 @@ export interface RenderProgress {
   retries: number;
 }
 
-export interface GpuLoad { utilization: number; average: number; memoryBytes: number }
+/** Load of the whole Mac. `ownUtilization` is the part that the run itself used. */
+export interface GpuLoad { utilization: number; average: number; memoryBytes: number; ownUtilization?: number | null }
 
 export interface JobReference { id: string; name: string; frames: number | null }
 

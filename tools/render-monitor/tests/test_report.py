@@ -1,7 +1,11 @@
 import json
+import os
+import plistlib
+import subprocess
 import unittest
+from unittest import mock
 
-from gpu import GpuMeter, parse
+from gpu import COMMAND, GpuMeter, parse
 from report import EventReader, LineReader, Run, progress_curve
 
 
@@ -103,13 +107,39 @@ class ReportTest(unittest.TestCase):
         self.assertIsNone(progress_curve([(0, 100)], 1000))
 
     def test_gpu_load_is_smoothed(self):
-        text = '"PerformanceStatistics" = {"In use system memory (driver)"=0,"Device Utilization %"=31,"In use system memory"=571326464}'
-        self.assertEqual(parse(text), (31, 571326464))
-        self.assertIsNone(parse("no accelerator"))
-        meter = GpuMeter(self.run)
-        for value in (0, 100, 100, 100, 100, 100):
-            meter.add(value, 7)
-        self.assertEqual(self.run.state["gpu"], {"utilization": 100, "average": 83, "memoryBytes": 7})
+        def client(pid, *times):
+            return {"IOUserClientCreator": f"pid {pid}, Blackhole", "AppUsage": [{"accumulatedGPUTime": time} for time in times]}
+
+        load = {"In use system memory (driver)": 0, "Device Utilization %": 31, "In use system memory": 571326464}
+        data = plistlib.dumps([{"PerformanceStatistics": load, "IORegistryEntryChildren": [
+            client(7, 5, 6), client(8), client(7, 1), {"AppUsage": []}]}])
+        self.assertEqual(parse(data), (31, 571326464, {7: 12, 8: 0}))
+        for broken in (b"", b"no accelerator", b"<?xml version='1.0'?><plist><array>", plistlib.dumps([{}])):
+            self.assertIsNone(parse(broken))
+        meter = GpuMeter(self.run, lambda: None)
+        for at, value in enumerate((0, 100, 100, 100, 100, 100)):
+            meter.add(value, 7, {}, at)
+        self.assertEqual(self.run.state["gpu"], {"utilization": 100, "average": 83, "memoryBytes": 7, "ownUtilization": None})
+
+    def test_gpu_time_is_read_from_this_mac(self):
+        sample = parse(subprocess.run(COMMAND, capture_output=True, timeout=5).stdout)
+        self.assertIsNotNone(sample)
+        # Whatever draws the screen has used the GPU.
+        self.assertGreater(max(sample[2].values(), default=0), 0)
+
+    def test_gpu_share_counts_only_the_run_s_processes(self):
+        own, other = os.getpid(), os.getppid()
+        meter = GpuMeter(self.run, lambda: os.getpgid(0))
+        second = 1_000_000_000
+        with mock.patch("gpu.in_group", lambda pid, group: pid != other):
+            shares = [meter.add_own(used, now) for now, used in [
+                (0, {own: 90 * second, other: 0}),  # a restarted collector must not count the past
+                (2, {own: 91 * second, other: 2 * second}),
+                (4, {own: 91 * second, 1: second}),  # one more process of the run
+                (6, {}),  # both ended
+                (8, {own: 200 * second}),  # never above 100
+            ]]
+        self.assertEqual(shares, [None, 50, 50, 33, 100])
 
     def test_broken_and_unknown_events_are_ignored(self):
         reader = EventReader(self.run)

@@ -42,6 +42,7 @@ export function isRenderProgress(value: unknown): value is RenderProgress {
 
 export function isGpuLoad(value: unknown): value is GpuLoad {
   if (!isObject(value)) return false;
-  const { utilization, average, memoryBytes }: Loose<GpuLoad> = value;
-  return isCount(utilization) && utilization <= 100 && isCount(average) && average <= 100 && isCount(memoryBytes);
+  const { utilization, average, memoryBytes, ownUtilization }: Loose<GpuLoad> = value;
+  return (ownUtilization == null || (isCount(ownUtilization) && ownUtilization <= 100)) &&
+    isCount(utilization) && utilization <= 100 && isCount(average) && average <= 100 && isCount(memoryBytes);
 }

@@ -126,6 +126,9 @@ test('bad jobs and render states are refused', () => {
   }
   assert.ok(isRenderProgress(run('a', 0, 12, { elapsedMs: 1 }).render));
   assert.ok(isGpuLoad({ utilization: 98, average: 90, memoryBytes: 5e9 }));
+  assert.ok(isGpuLoad({ utilization: 98, average: 90, memoryBytes: 5e9, ownUtilization: 40 }));
+  assert.ok(isGpuLoad({ utilization: 98, average: 90, memoryBytes: 5e9, ownUtilization: null }));
+  assert.ok(!isGpuLoad({ utilization: 98, average: 90, memoryBytes: 5e9, ownUtilization: 101 }));
   assert.ok(!isGpuLoad({ utilization: 101, average: 90, memoryBytes: 0 }));
   assert.ok(!isRenderProgress({ ...run('a', 0, 12).render, phase: { name: 'paint', done: 0, total: 1 } }));
   assert.ok(!isRenderProgress({ ...run('a', 0, 12).render, frames: { first: 0, done: 2, total: 1 } }));

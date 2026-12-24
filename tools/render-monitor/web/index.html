@@ -16,6 +16,17 @@
     <span id="connection" class="badge" role="status">연결 중</span>
   </header>
   <main>
+    <section id="now" class="jobs" aria-labelledby="now-title" hidden>
+      <div class="now-heading">
+        <h2 id="now-title">지금 실행 중</h2>
+        <span id="machine" class="machine" hidden></span>
+        <div id="now-moves" class="now-moves" hidden>
+          <button type="button" id="now-back" aria-label="이전 실행 보기">‹</button>
+          <button type="button" id="now-next" aria-label="다음 실행 보기">›</button>
+        </div>
+      </div>
+      <div id="now-panels" class="now-panels" role="group" aria-labelledby="now-title"></div>
+    </section>
     <section id="jobs" class="jobs" aria-labelledby="jobs-title" hidden>
       <h2 id="jobs-title">작업</h2>
       <div id="job-panels" class="job-panels"></div>
@@ -41,21 +52,18 @@
         <p id="empty-message">표시할 실행 기록이 없습니다.</p>
       </div>
     </section>
-    <section id="detail" class="panel" aria-label="선택한 실행" hidden>
-      <div class="run-heading">
-        <h2 id="run-name"></h2>
-        <span id="run-status" class="badge"></span>
-      </div>
+  </main>
+  <dialog id="detail" class="detail" aria-labelledby="run-name">
+    <header class="detail-heading">
+      <h2 id="run-name"></h2>
+      <span id="run-status" class="badge"></span>
+      <button type="button" id="detail-close" class="plain-button" autofocus>닫기</button>
+    </header>
+    <div class="detail-body">
       <p id="run-times" class="muted"></p>
       <p id="stale" class="notice" hidden>수집기 연결이 끊겨 마지막으로 수신한 상태를 표시합니다.</p>
       <p id="run-error" class="notice" hidden></p>
       <dl id="process"><dt>종료 코드</dt><dd id="exit-code"></dd><dt>종료 신호</dt><dd id="exit-signal"></dd></dl>
-      <details><summary>실행 경로 및 명령</summary><pre id="command"></pre></details>
-      <section id="conditions" class="conditions" aria-labelledby="conditions-title" hidden>
-        <h3 id="conditions-title">렌더 조건</h3>
-        <div id="condition-groups" class="condition-groups"></div>
-        <small class="muted">명령에 적은 값만 보여 줍니다. 적지 않은 값은 렌더러의 기본값을 씁니다.</small>
-      </section>
       <div class="checks">
         <section>
           <h3>파이프라인 단계</h3>
@@ -81,15 +89,21 @@
         </div>
         <pre id="logs" tabindex="0" aria-label="최근 표준 출력 및 오류 로그"></pre>
       </section>
-    </section>
-  </main>
+      <section id="conditions" class="conditions" aria-labelledby="conditions-title" hidden>
+        <h3 id="conditions-title">렌더 조건</h3>
+        <div id="condition-groups" class="condition-groups"></div>
+        <small class="muted">명령에 적은 값만 보여 줍니다. 적지 않은 값은 렌더러의 기본값을 씁니다.</small>
+      </section>
+      <details class="command"><summary>실행 경로 및 명령</summary><pre id="command"></pre></details>
+    </div>
+  </dialog>
   <dialog id="image-dialog" class="image-dialog" aria-labelledby="image-title">
     <header class="image-heading">
       <div>
         <h2 id="image-title"></h2>
         <p id="image-size" class="muted"></p>
       </div>
-      <form method="dialog"><button type="submit" autofocus>닫기</button></form>
+      <form method="dialog"><button type="submit" class="plain-button" autofocus>닫기</button></form>
     </header>
     <img id="large-preview" alt="렌더 결과 확대 이미지">
   </dialog>

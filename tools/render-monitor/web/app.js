@@ -1,10 +1,13 @@
+import { CardDialog } from './card-dialog.js';
 import { conditionGroups, conditionSummary } from './condition-text.mjs';
+import { formatDuration } from './job-text.mjs';
 import { drawJobs } from './jobs.js';
 import { formatLogLine } from './log-text.mjs';
+import { drawNow } from './now.js';
+import { phaseRemainingMs, splitNow } from './now-text.mjs';
+import { drawSteps, element, statusBadge, statuses, stepsFor } from './steps.js';
 
 const view = id => document.getElementById(id);
-const statuses = { running: '실행 중', completed: '완료', failed: '실패', skipped: '건너뜀', pending: '대기' };
-const phaseLabels = { trace: '광선 추적', light: '조명 전처리', compose: '합성' };
 const artifactStatuses = {
   pending: '확인 대기', verified: '확인됨', missing: '파일 없음', unchanged: '기존 파일 그대로',
   empty: '빈 파일', unreadable: '확인 실패', 'not a regular file': '일반 파일 아님',
@@ -15,93 +18,19 @@ let previousList = '';
 let displayedRun = null;
 let currentRuns = [];
 let currentJobs = [];
-let manuallySelected = false;
 let kindFilter = 'all';
 let logView = 'raw';
 const imageDialog = view('image-dialog');
 const renderedCards = new Map();
 
-function element(tag, text) {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  return node;
-}
-
-function statusBadge(node, status, label = statuses[status]) {
-  node.classList.add('badge');
-  node.dataset.status = status;
-  node.textContent = label;
-  return node;
-}
-
-function stepsFor(run) {
-  const stages = run.stages ?? [];
-  const pipeline = run.pipeline ?? run.command?.some(arg => /(^|\/)run_pipeline\.sh$/.test(arg));
-  const hasSwift = stages.some(stage => / - Swift$/.test(stage.name));
-  const steps = stages.flatMap((stage, index) => {
-    const swift = / - Swift$/.test(stage.name);
-    const python = / - Python$/.test(stage.name);
-    const phases = (stage.phases ?? []).map(phase => ({
-      ...phase,
-      label: phase.group === 'compose' && python ? 'Python 합성' : phaseLabels[phase.group] ?? phase.group,
-    }));
-    if ((swift || python) && phases.length) return phases;
-    const label = {
-      Command: '명령 실행', Build: '빌드', Outputs: '파일 출력',
-    }[stage.name] ?? (swift ? 'Swift 렌더링' : python ? 'Python 합성' : stage.name);
-    const legacyProgress = index === stages.length - 1 && !phases.length ? run.progress : null;
-    return [{ label, status: stage.status, progress: stage.progress ?? legacyProgress }, ...phases];
-  });
-  if (run.status === 'running' && (pipeline || hasSwift)) {
-    if (!hasSwift) steps.push({ label: 'Swift 렌더링', status: 'pending' });
-    if (!steps.some(step => step.group === 'compose' || step.label === 'Python 합성')) {
-      steps.push({ label: '합성', status: 'pending' });
-    }
-  }
-  if (run.artifacts?.length) {
-    const verified = run.artifacts.every(file => file.status === 'verified');
-    const waiting = run.artifacts.every(file => file.status === 'pending');
-    const status = run.status === 'running' ? 'pending' : verified ? 'completed' : waiting ? 'skipped' : 'failed';
-    steps.push({ label: '결과 확인', status });
-  }
-  return steps;
-}
-
-function drawSteps(steps, { showRange = false } = {}) {
-  return steps.map(step => {
-    const row = element('li', '');
-    row.className = 'step-row';
-    row.dataset.status = step.status;
-    const label = element('span', step.label);
-    label.className = 'step-label';
-    const percent = step.progress?.percent;
-    const firstPercent = step.progress?.firstPercent;
-    const range = Number.isFinite(firstPercent) && firstPercent !== percent
-      ? `${firstPercent.toFixed(1)}% → ${percent.toFixed(1)}%` : null;
-    let meter;
-    if (Number.isFinite(percent)) {
-      meter = element('progress', '');
-      meter.className = 'step-meter';
-      meter.max = 100;
-      meter.value = percent;
-      meter.setAttribute('aria-label', `${step.label} · ${statuses[step.status]}`);
-      if (range) {
-        meter.title = `첫 관측 → 마지막 관측 · ${range}`;
-        meter.setAttribute('aria-valuetext', range);
-      }
-    } else {
-      meter = element('span', '');
-      meter.className = 'step-track';
-      meter.dataset.status = step.status;
-      meter.setAttribute('aria-hidden', 'true');
-    }
-    const value = element('span', showRange && range
-      ? range : Number.isFinite(percent) ? `${percent.toFixed(1)}%` : statuses[step.status]);
-    value.className = 'step-status';
-    row.append(label, meter, value);
-    return row;
-  });
-}
+const detail = new CardDialog(view('detail'), {
+  cardOf: () => document.querySelector(`[data-runs~="${selected}"]`),
+  onClose: () => {
+    selected = null;
+    displayedRun = null;
+  },
+});
+view('detail-close').addEventListener('click', () => detail.close());
 
 function previewUrl(id) {
   return `/api/runs/${id}/preview`;
@@ -139,21 +68,40 @@ imageDialog.addEventListener('close', () => {
   view('runs').querySelector(`[data-thumbnail="${imageDialog.dataset.run}"]`)?.focus({ preventScroll: true });
 });
 
-function drawList({ followNewest = false } = {}) {
-  const visibleRuns = kindFilter === 'all' ? currentRuns : currentRuns.filter(run => run.kind === kindFilter);
-  if (followNewest || !visibleRuns.some(run => run.id === selected)) selected = visibleRuns[0]?.id ?? null;
-  if (displayedRun?.id !== selected) view('detail').hidden = true;
+function select(id) {
+  selected = id;
+  const run = currentRuns.find(item => item.id === id);
+  view('run-name').textContent = run.name;
+  statusBadge(view('run-status'), run.status);
+  document.querySelector('.detail-body').hidden = true;  // until this run's details are here
+  detail.show();
+  loadSelected();
+}
+
+/** Running renders on top, then the jobs, then the records of the other runs. */
+function drawPage() {
+  const now = Date.now();
+  const jobs = currentJobs.map(job => (job.current && now - job.receivedAt > 5000
+    ? { ...job, remainingMs: null, current: { ...job.current, stale: true } } : job));
+  const top = splitNow(currentRuns, jobs, now);
+  drawNow(top.items, select);
+  drawJobs(jobs.filter(job => !top.jobIds.has(job.id)), { open: !top.items.length });
+  drawList(top.runIds);
+}
+
+function drawList(onTop) {
+  const visibleRuns = currentRuns.filter(run => !onTop.has(run.id) && (kindFilter === 'all' || run.kind === kindFilter));
   const cards = visibleRuns.map(run => {
     const steps = stepsFor(run);
     const key = JSON.stringify([
-      run.id, run.name, run.kind, run.status, run.stale, run.startedAt, run.preview, run.conditions, run.id === selected,
+      run.id, run.name, run.kind, run.status, run.stale, run.startedAt, run.preview, run.conditions,
       steps.map(step => [step.label, step.status, step.progress?.percent, step.progress?.firstPercent]),
     ]);
     return { run, steps, key };
   });
   const list = JSON.stringify([kindFilter, cards.map(({ key }) => key)]);
   if (list === previousList) return;
-  const focusedRun = document.activeElement?.dataset.run;
+  const focusedRun = document.activeElement?.dataset.openRun;
   const focusedThumbnail = document.activeElement?.dataset.thumbnail;
   const items = cards.map(({ run, steps, key }) => {
     const previous = renderedCards.get(run.id);
@@ -161,7 +109,7 @@ function drawList({ followNewest = false } = {}) {
     const item = element('li', '');
     const card = element('article', '');
     card.className = 'run-card';
-    card.dataset.selected = String(run.id === selected);
+    card.dataset.runs = run.id;
     card.dataset.status = run.status;
     card.dataset.kind = run.kind;
     const heading = element('div', '');
@@ -170,15 +118,9 @@ function drawList({ followNewest = false } = {}) {
     title.className = 'card-title';
     const button = element('button', run.name);
     button.type = 'button';
-    button.dataset.run = run.id;
-    button.setAttribute('aria-pressed', String(run.id === selected));
-    button.setAttribute('aria-controls', 'detail');
-    button.addEventListener('click', () => {
-      selected = run.id;
-      manuallySelected = true;
-      drawList();
-      loadSelected({ reveal: true });
-    });
+    button.dataset.openRun = run.id;
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.addEventListener('click', () => select(run.id));
     title.append(button);
     heading.append(title, statusBadge(element('span', ''), run.status));
     const started = element('time', formatter.format(new Date(run.startedAt)));
@@ -227,7 +169,7 @@ function drawList({ followNewest = false } = {}) {
     if (item === cursor) cursor = cursor.nextElementSibling;
     else gallery.insertBefore(item, cursor);
   }
-  if (focusedRun) view('runs').querySelector(`[data-run="${focusedRun}"]`)?.focus({ preventScroll: true });
+  if (focusedRun) view('runs').querySelector(`[data-open-run="${focusedRun}"]`)?.focus({ preventScroll: true });
   if (focusedThumbnail) {
     view('runs').querySelector(`[data-thumbnail="${focusedThumbnail}"]`)?.focus({ preventScroll: true });
   }
@@ -255,15 +197,11 @@ function drawRun(run) {
   const changed = !displayedRun || displayedRun.id !== run.id || displayedRun.revision !== run.revision;
   const switched = !displayedRun || displayedRun.id !== run.id;
   displayedRun = run;
-  view('detail').hidden = false;
+  document.querySelector('.detail-body').hidden = false;
   view('stale').hidden = !run.stale;
-  const progress = run.status === 'running' && run.progress;
-  const eta = progress?.etaSeconds;
-  view('eta').hidden = eta == null || run.stale || Date.now() - Date.parse(progress.observedAt) > 5000;
-  if (!view('eta').hidden) {
-    const seconds = Math.ceil(eta);
-    view('eta').textContent = `이 단계 예상 남은 시간 ${Math.floor(seconds / 60)}분 ${seconds % 60}초`;
-  }
+  const left = phaseRemainingMs(run, Date.now());
+  view('eta').hidden = left === null;
+  if (left !== null) view('eta').textContent = `이 단계 예상 남은 시간 ${formatDuration(left)}`;
   if (!changed) return;
 
   view('run-name').textContent = run.name;
@@ -293,6 +231,7 @@ function drawRun(run) {
     if (file.detail) li.append(element('small', file.detail));
     return li;
   }));
+  if (!run.artifacts.length) view('artifacts').append(element('li', '명령에서 결과 파일을 알 수 없어 확인하지 않습니다.'));
   const preview = run.preview;
   view('preview').hidden = !preview;
   if (preview) {
@@ -314,20 +253,13 @@ async function json(url) {
   return response.json();
 }
 
-async function loadSelected({ reveal = false } = {}) {
+async function loadSelected() {
   const id = selected;
-  if (!id) {
-    view('detail').hidden = true;
-    displayedRun = null;
-    return;
-  }
+  if (!id) return;
   try {
     const run = await json(`/api/runs/${id}`);
     if (id === selected && (displayedRun?.id !== id || run.revision >= displayedRun.revision)) {
       drawRun(run);
-      if (reveal && view('detail').getBoundingClientRect().top >= window.innerHeight - 100) {
-        view('detail').scrollIntoView({ block: 'start' });
-      }
     }
   } catch {
     if (id === selected) {
@@ -339,11 +271,6 @@ async function loadSelected({ reveal = false } = {}) {
 
 const received = job => ({ ...job, receivedAt: Date.now() });
 
-function refreshJobs() {
-  drawJobs(currentJobs.map(job => (job.current && Date.now() - job.receivedAt > 5000
-    ? { ...job, remainingMs: null, current: { ...job.current, stale: true } } : job)));
-}
-
 async function refresh() {
   try {
     if (stream.readyState !== EventSource.OPEN) {
@@ -353,15 +280,14 @@ async function refresh() {
         currentJobs = jobs.map(received);
       }
     }
-    refreshJobs();
     statusBadge(view('connection'), 'completed', 'API 연결됨');
     currentRuns = currentRuns.map(run => ({
       ...run, stale: run.status === 'running' && Date.now() - run.receivedAt > 5000,
     }));
-    drawList();
+    drawPage();
     await loadSelected();
   } catch {
-    refreshJobs();
+    drawPage();
     statusBadge(view('connection'), 'failed', 'API 연결 끊김');
     view('eta').hidden = true;
   } finally {
@@ -375,8 +301,7 @@ for (const button of view('run-filters').querySelectorAll('button')) {
     for (const option of view('run-filters').querySelectorAll('button')) {
       option.setAttribute('aria-pressed', String(option === button));
     }
-    drawList();
-    loadSelected();
+    drawPage();
   });
 }
 
@@ -394,7 +319,7 @@ const stream = new EventSource('/api/runs/events');
 stream.addEventListener('runs', event => {
   currentRuns = JSON.parse(event.data);
   statusBadge(view('connection'), 'completed', 'API 연결됨');
-  drawList({ followNewest: !manuallySelected });
+  drawPage();
   loadSelected();
 });
 stream.addEventListener('run', event => {
@@ -403,21 +328,19 @@ stream.addEventListener('run', event => {
   currentRuns = currentRuns.filter(item => item.id !== run.id && item.id !== evicted);
   currentRuns.push(run);
   currentRuns.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
-  const priorSelection = selected;
-  const newlyVisible = !previous && (kindFilter === 'all' || kindFilter === run.kind);
-  drawList({ followNewest: newlyVisible && !manuallySelected });
-  if (selected !== priorSelection || (run.id === selected && previous?.status !== run.status)) loadSelected();
+  drawPage();
+  if (run.id === selected && previous?.status !== run.status) loadSelected();
 });
 
 stream.addEventListener('jobs', event => {
   currentJobs = JSON.parse(event.data).map(received);
-  refreshJobs();
+  drawPage();
 });
 stream.addEventListener('job', event => {
   const job = received(JSON.parse(event.data));
   currentJobs = [job, ...currentJobs.filter(item => item.id !== job.id)]
     .sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''));
-  refreshJobs();
+  drawPage();
 });
 
 refresh();
