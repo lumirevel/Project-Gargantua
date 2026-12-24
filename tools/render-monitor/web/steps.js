@@ -52,7 +52,7 @@ export function stepsFor(run) {
   return steps;
 }
 
-export function drawSteps(steps, { showRange = false } = {}) {
+export function drawSteps(steps) {
   return steps.map(step => {
     const row = element('li', '');
     row.className = 'step-row';
@@ -60,9 +60,6 @@ export function drawSteps(steps, { showRange = false } = {}) {
     const label = element('span', step.label);
     label.className = 'step-label';
     const percent = step.progress?.percent;
-    const firstPercent = step.progress?.firstPercent;
-    const range = Number.isFinite(firstPercent) && firstPercent !== percent
-      ? `${formatPercent(firstPercent / 100)} → ${formatPercent(percent / 100)}` : null;
     let meter;
     if (Number.isFinite(percent)) {
       meter = element('progress', '');
@@ -70,18 +67,13 @@ export function drawSteps(steps, { showRange = false } = {}) {
       meter.max = 100;
       meter.value = percent;
       meter.setAttribute('aria-label', `${step.label} · ${statuses[step.status]}`);
-      if (range) {
-        meter.title = `첫 관측 → 마지막 관측 · ${range}`;
-        meter.setAttribute('aria-valuetext', range);
-      }
     } else {
       meter = element('span', '');
       meter.className = 'step-track';
       meter.dataset.status = step.status;
       meter.setAttribute('aria-hidden', 'true');
     }
-    const value = element('span', showRange && range
-      ? range : Number.isFinite(percent) ? formatPercent(percent / 100) : statuses[step.status]);
+    const value = element('span', Number.isFinite(percent) ? formatPercent(percent / 100) : statuses[step.status]);
     value.className = 'step-status';
     row.append(label, meter, value);
     return row;

@@ -95,7 +95,7 @@ function drawList(onTop) {
     const steps = stepsFor(run);
     const key = JSON.stringify([
       run.id, run.name, run.kind, run.status, run.stale, run.startedAt, run.preview, run.conditions,
-      steps.map(step => [step.label, step.status, step.progress?.percent, step.progress?.firstPercent]),
+      steps.map(step => [step.label, step.status, step.progress?.percent]),
     ]);
     return { run, steps, key };
   });
@@ -223,7 +223,7 @@ function drawRun(run) {
     section.append(element('h4', group), list);
     return section;
   }));
-  view('stages').replaceChildren(...drawSteps(stepsFor(run), { showRange: true }));
+  view('stages').replaceChildren(...drawSteps(stepsFor(run)));
   view('artifacts').replaceChildren(...run.artifacts.map(file => {
     const li = element('li', file.path);
     const bytes = file.bytes == null ? '' : ` · ${file.bytes.toLocaleString('ko-KR')} B`;

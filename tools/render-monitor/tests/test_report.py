@@ -48,10 +48,8 @@ class ReportTest(unittest.TestCase):
         phases = self.run.state["stages"][-1]["phases"]
         self.assertEqual([row["group"] for row in phases], ["trace", "light", "compose"])
         self.assertEqual(phases[0]["progress"]["percent"], 100)
-        self.assertEqual(phases[0]["progress"]["firstPercent"], 0)
         self.assertNotIn("progress", phases[1])
         self.assertAlmostEqual(phases[2]["progress"]["percent"], 100 / 3)
-        self.assertAlmostEqual(phases[2]["progress"]["firstPercent"], 100 / 3)
         self.run.finish(3, self.run.state["artifacts"], None)
         self.assertEqual([row["status"] for row in phases], ["completed", "completed", "failed"])
 

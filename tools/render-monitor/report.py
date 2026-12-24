@@ -161,7 +161,6 @@ class Run:
             return
         progress = {
             "phase": name or stage["name"], "percent": percent, "etaSeconds": eta_seconds,
-            "firstPercent": row.get("progress", {}).get("firstPercent", percent),
             "observedAt": timestamp(),
         }
         row["progress"] = progress
