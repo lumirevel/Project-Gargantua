@@ -1,7 +1,8 @@
 # 33. Manual exposure for `cinema-film`
 
-Status: prototype on `interp/sensor-iso`; contract v1 below is fixed
-(2026-12-25, Lumi, before its run) and not run yet. Interpreter only; no physics, no packed ABI change.
+Status: contract v1 below passed on all ten gates (2026-12-25), on
+`interp/sensor-iso`; not merged. Interpreter only; no physics, no packed ABI
+change.
 
 ## What it does
 
@@ -166,3 +167,31 @@ Not covered even if it passes: the preview server, 4K, PQ / HDR10 output,
 `--adaptive-ssaa`, sky catalogs, long sweeps, the look of the launcher on
 screen, and the calibration of electrons per lux second against a real camera.
 The reference checks the implementation; ISO 400 stays a look choice.
+
+## Result v1 (2026-12-25): PASS
+
+Binary built at `ceff31c`. 122 renders in sequence on this Mac, no retried
+render and no cancelled GPU tile. Scripts were hashed before the run and
+unchanged when scored.
+
+| Gate | Result |
+|---|---|
+| M1 existing pictures | 11 cases, all three renders of each binary agree and parent = new; MRI HDR output identical |
+| M2 default ISO | identical metered, fixed and manual |
+| M3 optics | mean 0.0057 to 0.0167 code, p99 <= 1, max 1 |
+| M4 exposure | formula within 5.1e-8; time x2 with ND +1 identical; printed ND within 0.0019 stop of the meter |
+| M5 grain | V4 9 bins, V5 8 bins at each ISO: standard deviation within 0.75 %, mean at most 0.46 of its limit; time correlation at most 0.026 |
+| M6 routes | max 0 for V4, V5 and MRI |
+| M7 repeat, sweep | identical |
+| M8 refusal | 8 of 8 exit 3, no image |
+| M9 16-bit, cost | max 1 code; first 1080p frame 1.3 s, later sweep frames 0.22 and 0.23 s |
+| M10 front ends | `run_pipeline.sh` exit 0, exposure within 3.9e-8; launcher Auto, Fixed and Manual equal the typed options |
+
+A rehearsal with a small frame tested the scripts before the run. There the
+time correlation of M5 was 0.18 to 0.26, because coarse 8-bit steps are shared
+by both images at that size; the measure and its limit were left as written.
+The sweep timing of M9 is scored on every later frame, not only the second.
+
+Remaining risks: the list under "Not covered" above. The grain test covers
+independent noise per pixel and channel, which is the model, not a measured
+camera.
