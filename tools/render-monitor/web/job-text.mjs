@@ -34,6 +34,10 @@ export function formatTick(ms) {
   return formatFrameTime(ms).replace('.0초', '초');
 }
 
+export function formatBytes(bytes) {
+  return bytes < 1e9 ? `${Math.round(bytes / 1e6)}MB` : `${(bytes / 1e9).toFixed(1)}GB`;
+}
+
 export function frameRange({ first, last }) {
   return first === last ? `프레임 ${first}` : `프레임 ${first}–${last}`;
 }

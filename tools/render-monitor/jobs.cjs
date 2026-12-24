@@ -5,6 +5,7 @@ const PHASES = ['trace', 'refine', 'compose'];
 const RECENT_BATCHES = 3;  // the time left follows these
 const SHOWN_BATCHES = 60;
 const KEPT_BATCHES = 500;
+const CURVE_POINTS = 20;
 const JOB_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 const isRange = value => isCount(value?.first) && isCount(value?.last) && value.first <= value.last;
@@ -23,7 +24,17 @@ function validRender(render) {
     isCount(retries) && Array.isArray(batches) && batches.length <= 10 &&
     batches.every(item => isRange(item) && isCount(item.elapsedMs) &&
       item.phaseMs && typeof item.phaseMs === 'object' &&
-      Object.entries(item.phaseMs).every(([name, value]) => PHASES.includes(name) && isCount(value)));
+      Object.entries(item.phaseMs).every(([name, value]) => PHASES.includes(name) && isCount(value)) &&
+      (item.curves === undefined || validCurves(item.curves)));
+}
+
+const validCurves = curves => curves !== null && typeof curves === 'object' &&
+  Object.entries(curves).every(([name, curve]) => PHASES.includes(name) && Array.isArray(curve) &&
+    curve.length === CURVE_POINTS && curve.every((value, i) => isCount(value) && value <= 1000 && value >= (curve[i - 1] ?? 0)));
+
+function validGpu(gpu) {
+  return isCount(gpu.utilization) && gpu.utilization <= 100 && isCount(gpu.average) && gpu.average <= 100 &&
+    isCount(gpu.memoryBytes);
 }
 
 /** What a job remembers of one run: everything but its live progress. A run
@@ -38,7 +49,8 @@ function recordRun(run, previous) {
     frames: frames ? { ...frames, done: succeeded ? frames.total : frames.done } : null,
     batches: [
       ...(previous?.batches ?? []).filter(old => !batches.some(item => item.first === old.first)), ...batches,
-    ].slice(-KEPT_BATCHES),
+    // Only the last batch's curves predict the next one.
+    ].slice(-KEPT_BATCHES).map(({ curves, ...item }, i, all) => (i === all.length - 1 && curves ? { ...item, curves } : item)),
   };
 }
 
@@ -61,13 +73,22 @@ function median(values) {
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-/** Fraction of the running batch, weighted by how long the phases of the last batch took. */
-function batchFraction(phase, phaseMs) {
+/** Share of a phase's time that has passed when `share` of its work is done. */
+function timeShare(share, curve) {
+  if (!curve) return share;
+  const at = share * CURVE_POINTS;
+  const step = Math.min(Math.floor(at), CURVE_POINTS - 1);
+  const from = step ? curve[step - 1] : 0;
+  return (from + (curve[step] - from) * (at - step)) / 1000;
+}
+
+/** Fraction of the running batch's time, from how the phases of the last batch went. */
+function batchFraction(phase, { phaseMs, curves } = {}) {
   const total = PHASES.reduce((sum, name) => sum + (phaseMs?.[name] ?? 0), 0);
   if (!total) return null;
   if (!phase) return 0;
   const before = PHASES.slice(0, PHASES.indexOf(phase.name)).reduce((sum, name) => sum + (phaseMs[name] ?? 0), 0);
-  const within = phase.total ? phase.done / phase.total : 1;
+  const within = phase.total ? timeShare(phase.done / phase.total, curves?.[phase.name]) : 1;
   return (before + (phaseMs[phase.name] ?? 0) * within) / total;
 }
 
@@ -100,8 +121,9 @@ function describeJob(job, liveRun) {
   let current = null;
   if (active) {
     const { batch = null, phase = null } = active.render ?? {};
-    const fraction = batch ? batchFraction(phase, batches.at(-1)?.phaseMs) : null;
-    current = { runId: active.id, stale: active.stale, batch, phase, batchFraction: fraction };
+    const fraction = batch ? batchFraction(phase, batches.at(-1)) : null;
+    current = { runId: active.id, stale: active.stale, batch, phase, batchFraction: fraction,
+      gpu: active.gpu ?? null };
   }
 
   const status = running.length ? 'running'
@@ -126,4 +148,4 @@ function describeJob(job, liveRun) {
   };
 }
 
-module.exports = { describeJob, recordRun, validJob, validRender };
+module.exports = { describeJob, recordRun, validGpu, validJob, validRender };

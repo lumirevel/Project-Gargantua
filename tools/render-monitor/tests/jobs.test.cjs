@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { describeJob, recordRun, validJob, validRender } = require('../jobs.cjs');
+const { describeJob, recordRun, validGpu, validJob, validRender } = require('../jobs.cjs');
 
 // Times of the 10 s thick-disk video, 2026-12-24 (1080p, 12 frames a batch).
 const PHASES = { trace: 547_100, refine: 97_700, compose: 8_300 };
@@ -41,6 +41,30 @@ test('time left covers the rest of the batch and the frames after it', () => {
   const fraction = (547_100 + 97_700 / 2) / 653_100;
   assert.ok(Math.abs(state.current.batchFraction - fraction) < 1e-12);
   assert.equal(state.remainingMs, Math.round(54_425 * (256 + 12 * (1 - fraction))));
+});
+
+test('the last batch says how much time a share of the rays takes', () => {
+  // Half of the rays in a fifth of the time, and 10 % left after the last ray.
+  const trace = Array.from({ length: 20 }, (_, i) => (i < 10 ? 20 * (i + 1) : 200 + 70 * (i - 9)));
+  const before = run('a', 0, 12, { elapsedMs: 653_100, minute: 1 });
+  before.render.batches[0].curves = { trace };
+  const at = done => job(24, before, run('b', 12, 12, {
+    done: 0, status: 'running', batch: { first: 12, last: 23 }, phase: { name: 'trace', done, total: 1000 }, minute: 2,
+  })).current.batchFraction * 653_100 / 547_100;
+  for (const [done, share] of [[0, 0], [25, 0.01], [500, 0.2], [775, 0.585], [1000, 0.9]]) {
+    assert.ok(Math.abs(at(done) - share) < 1e-9, `${done}: ${at(done)}`);
+  }
+  assert.ok(validRender(before.render));
+  before.render.batches[0].curves = { trace: trace.toReversed() };
+  assert.ok(!validRender(before.render));
+});
+
+test('only the last batch keeps its curves', () => {
+  const curve = Array.from({ length: 20 }, (_, i) => 50 * (i + 1));
+  const batch = first => ({ first, last: first, elapsedMs: 1, phaseMs: PHASES, curves: { trace: curve } });
+  const film = run('a', 0, 3, { done: 2, status: 'running' });
+  film.render.batches = [batch(0), batch(1)];
+  assert.deepEqual(recordRun(film).batches.map(item => Boolean(item.curves)), [false, true]);
 });
 
 test('rendering finished frames again is work left, not progress', () => {
@@ -100,6 +124,8 @@ test('bad jobs and render states are refused', () => {
     assert.ok(!validJob(bad));
   }
   assert.ok(validRender(run('a', 0, 12, { elapsedMs: 1 }).render));
+  assert.ok(validGpu({ utilization: 98, average: 90, memoryBytes: 5e9 }));
+  assert.ok(!validGpu({ utilization: 101, average: 90, memoryBytes: 0 }));
   assert.ok(!validRender({ ...run('a', 0, 12).render, phase: { name: 'paint', done: 0, total: 1 } }));
   assert.ok(!validRender({ ...run('a', 0, 12).render, frames: { first: 0, done: 2, total: 1 } }));
 });

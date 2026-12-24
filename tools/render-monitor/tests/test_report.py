@@ -1,7 +1,8 @@
 import json
 import unittest
 
-from report import EventReader, LineReader, Run
+from gpu import GpuMeter, parse
+from report import EventReader, LineReader, Run, progress_curve
 
 
 class ReportTest(unittest.TestCase):
@@ -81,6 +82,34 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(render["frames"]["done"], 12)
         self.assertEqual(render["batches"][0]["elapsedMs"], 655100)
         self.assertEqual(self.run.state["events"], {"received": 4, "missing": 2, "sequence": 6})
+
+    def test_a_batch_keeps_when_each_share_of_a_phase_was_done(self):
+        reader = EventReader(self.run)
+        batch = {"first": 8, "last": 19}
+        progress = {"event": "batch.progress", "batch": batch, "phase": "trace", "total": 100}
+        # Half of the rays take a fifth of the time; the last 10 % pass after the count is full.
+        self.feed(reader, {"event": "batch.started", "sequence": 1, "batch": batch},
+                  {**progress, "sequence": 2, "done": 0, "timeMs": 5000},
+                  {**progress, "sequence": 3, "done": 50, "timeMs": 7000},
+                  {**progress, "sequence": 9, "done": 100, "timeMs": 14000},
+                  {"event": "batch.completed", "sequence": 10, "batch": batch, "elapsedMs": 11000,
+                   "phaseMs": {"trace": 10000, "compose": 500}})
+        curves = self.run.state["render"]["batches"][0]["curves"]
+        self.assertEqual(list(curves), ["trace"])
+        self.assertEqual([curves["trace"][i] for i in (0, 9, 14, 19)], [20, 200, 550, 900])
+        # Clock steps and lost events still give a rising curve within the phase.
+        odd = progress_curve([(0, 100), (0.4, 50), (0.4, 5000), (1, 900)], 1000)
+        self.assertTrue(len(odd) == 20 and odd == sorted(odd) and 0 <= odd[0] and odd[-1] <= 1000)
+        self.assertIsNone(progress_curve([(0, 100)], 1000))
+
+    def test_gpu_load_is_smoothed(self):
+        text = '"PerformanceStatistics" = {"In use system memory (driver)"=0,"Device Utilization %"=31,"In use system memory"=571326464}'
+        self.assertEqual(parse(text), (31, 571326464))
+        self.assertIsNone(parse("no accelerator"))
+        meter = GpuMeter(self.run)
+        for value in (0, 100, 100, 100, 100, 100):
+            meter.add(value, 7)
+        self.assertEqual(self.run.state["gpu"], {"utilization": 100, "average": 83, "memoryBytes": 7})
 
     def test_broken_and_unknown_events_are_ignored(self):
         reader = EventReader(self.run)

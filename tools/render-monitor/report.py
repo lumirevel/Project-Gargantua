@@ -78,6 +78,7 @@ class Run:
             "job": meta.get("job"),
             "events": None,
             "render": None,
+            "gpu": None,
             "revision": 0,
         }
 
@@ -290,6 +291,7 @@ def publish(port, run_id, payload):
 
 PHASES = ("trace", "refine", "compose")
 MAX_BATCHES = 10
+CURVE_POINTS = 20
 
 
 def is_count(value):
@@ -327,6 +329,27 @@ def valid_event(event):
     return False
 
 
+def progress_curve(points, duration):
+    """When a phase reached each 1/CURVE_POINTS of its work, in thousandths of its duration.
+
+    Rays differ in cost, so the share of the work done is not the share of the
+    time; the next batch of the same scene follows nearly the same curve."""
+    if len(points) < 2 or duration <= 0:
+        return None
+    start = points[0][1]
+    curve = []
+    index = 1
+    for step in range(1, CURVE_POINTS + 1):
+        share = step / CURVE_POINTS
+        while index < len(points) - 1 and points[index][0] < share:
+            index += 1
+        (a, at_a), (b, at_b) = points[index - 1], points[index]
+        at = at_a + (at_b - at_a) * min(max((share - a) / (b - a), 0), 1) if b > a else at_b
+        value = min(max(round(1000 * (at - start) / duration), 0), 1000)
+        curve.append(max(value, curve[-1] if curve else 0))
+    return curve
+
+
 class EventReader:
     """JSON lines from the renderer's event pipe (EVENTS.md). The writer drops
     events when the pipe is full, so gaps in `sequence` are counted as missing."""
@@ -334,6 +357,7 @@ class EventReader:
     def __init__(self, run):
         self.run = run
         self.pending = b""
+        self.points = {}  # phase of the running batch -> [(share done, timeMs)]
 
     def feed(self, data):
         *lines, self.pending = (self.pending + data).split(b"\n")
@@ -365,7 +389,11 @@ class EventReader:
         if name in ("batch.started", "batch.progress"):
             render["batch"] = {key: event["batch"][key] for key in ("first", "last")}
             render["phase"] = None
+        if name == "batch.started":
+            self.points = {}
         if name == "batch.progress":
+            if event["total"]:
+                self.points.setdefault(event["phase"], []).append((event["done"] / event["total"], event["timeMs"]))
             render["phase"] = {"name": event["phase"], "done": event["done"], "total": event["total"]}
         elif name == "frame.completed":
             render["file"] = event["file"][:255]
@@ -373,6 +401,8 @@ class EventReader:
             render["batches"] = [*render["batches"], {
                 "first": event["batch"]["first"], "last": event["batch"]["last"],
                 "elapsedMs": event["elapsedMs"], "phaseMs": event["phaseMs"],
+                "curves": {name: curve for name, points in self.points.items()
+                           if (curve := progress_curve(points, event["phaseMs"].get(name, 0)))},
             }][-MAX_BATCHES:]
             render["batch"] = render["phase"] = None
         elif name == "gpu.retry":

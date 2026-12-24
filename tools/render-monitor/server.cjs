@@ -9,7 +9,7 @@ const {
   Param, Put, Res, ServiceUnavailableException, StreamableFile,
 } = require('@nestjs/common');
 const { NestFactory } = require('@nestjs/core');
-const { describeJob, recordRun, validJob, validRender } = require('./jobs.cjs');
+const { describeJob, recordRun, validGpu, validJob, validRender } = require('./jobs.cjs');
 
 const MAX_RUNS = 50;
 const MAX_JOBS = 100;
@@ -41,6 +41,7 @@ function validateSnapshot(id, run) {
       run.stages.some(item => typeof item?.name !== 'string' ||
         !['running', 'completed', 'failed', 'skipped'].includes(item.status)) ||
       (run.job != null && !validJob(run.job)) || (run.render != null && !validRender(run.render)) ||
+      (run.gpu != null && !validGpu(run.gpu)) ||
       !Array.isArray(run.logs) || run.logs.length > 150 ||
       run.logs.some(log => typeof log?.text !== 'string' || !['stdout', 'stderr'].includes(log.stream))) {
     throw new BadRequestException('Invalid run snapshot');
@@ -197,7 +198,7 @@ async function createAppModule(stateDirectory) {
       startedAt: run.startedAt, finishedAt: run.finishedAt, exitCode: run.exitCode,
       signal: run.signal, error: run.error, artifacts: run.artifacts, stages: run.stages,
       progress: run.progress, events: run.events ?? null, logs: run.logs,
-      job: run.job ?? null, render: run.render ?? null, revision: run.revision, receivedAt: Date.now(),
+      job: run.job ?? null, render: run.render ?? null, gpu: run.gpu ?? null, revision: run.revision, receivedAt: Date.now(),
     };
     const image = parsePreview(run);
     await saveRecord(stateDirectory, id, {

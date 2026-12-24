@@ -13,6 +13,7 @@ import select
 import sys
 import time
 
+from gpu import GpuMeter
 from report import EventReader, LineReader, Run, check_artifact, png_preview, publish
 
 
@@ -155,8 +156,12 @@ def main():
     directory = args.directory.resolve()
     port = args.port or load(directory / "run.json")["port"]
     collector = Collector(directory, port, args.event_fd)
+    meter = GpuMeter(collector.run)
+    if load(directory / "exit.json") is None:
+        meter.start()
     with ThreadPoolExecutor(max_workers=1) as reporter:
         collector.follow(reporter)
+    meter.stopped.set()
     return collector.deliver()
 
 

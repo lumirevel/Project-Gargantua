@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  describeCurrent, formatDuration, formatFrameTime, formatPercent, formatTick, frameRange, isShown, timeAxis,
+  describeCurrent, formatBytes, formatDuration, formatFrameTime, formatPercent, formatTick, frameRange, isShown, timeAxis,
 } from '../web/job-text.mjs';
 
 test('durations stay short and never show 60 of a unit', () => {
@@ -10,6 +10,10 @@ test('durations stay short and never show 60 of a unit', () => {
   for (const [ms, text] of cases) assert.equal(formatDuration(ms), text);
   assert.deepEqual([435, 54_425, 207_000].map(formatFrameTime), ['435ms', '54.4초', '3분 27초']);
   assert.deepEqual([60_000, 52_500, 400].map(formatTick), ['60초', '52.5초', '400ms']);
+});
+
+test('memory reads in the unit people use', () => {
+  assert.deepEqual([571_326_464, 12_345_678_901].map(formatBytes), ['571MB', '12.3GB']);
 });
 
 test('an unfinished job never reads as 100 %', () => {

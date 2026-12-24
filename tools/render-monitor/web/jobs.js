@@ -1,5 +1,5 @@
 import {
-  describeCurrent, formatDuration, formatFrameTime, formatPercent, formatTick, frameRange, isShown, timeAxis,
+  describeCurrent, formatDuration, formatBytes, formatFrameTime, formatPercent, formatTick, frameRange, isShown, timeAxis,
 } from './job-text.mjs';
 
 const view = id => document.getElementById(id);
@@ -154,9 +154,9 @@ class JobPanel {
     this.nowMeter.setAttribute('aria-label', '현재 묶음 진행률');
     this.now.append(this.nowText, this.nowMeter);
     const stats = node('dl', 'job-stats');
-    [this.time, this.speed, this.retries] = ['남은 시간', '프레임당 시간', '다시 계산'].map(label => {
+    [this.time, this.speed, this.gpu, this.retries] = ['남은 시간', '프레임당 시간', 'GPU 사용률', '다시 계산'].map(label => {
       const cell = node('div');
-      const stat = { label: node('dt', '', label), value: node('dd'), note: node('dd', 'job-note') };
+      const stat = { cell, label: node('dt', '', label), value: node('dd'), note: node('dd', 'job-note') };
       cell.append(stat.label, stat.value, stat.note);
       stats.append(cell);
       return stat;
@@ -196,6 +196,12 @@ class JobPanel {
     }
     set(this.speed.value, job.frameMs === null ? '—' : formatFrameTime(job.frameMs));
     set(this.speed.note, job.frameMs === null ? '' : '최근 묶음 3개 기준');
+    const gpu = job.current?.stale ? null : job.current?.gpu;
+    this.gpu.cell.hidden = !gpu;
+    if (gpu) {
+      set(this.gpu.value, `${gpu.utilization}%`);
+      set(this.gpu.note, `메모리 ${formatBytes(gpu.memoryBytes)} · Mac 전체`);
+    }
     set(this.retries.value, `${job.retries}번`);
     set(this.retries.note, 'GPU 오류');
     this.chart.update(job.batches);
