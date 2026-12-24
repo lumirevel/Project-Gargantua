@@ -9,7 +9,7 @@
   "scripts": {
     "build": "tsc",
     "start": "tsc && node dist/main.js",
-    "test": "tsc && python3 -m unittest discover -s tests -p test_report.py && python3 tests/test_isolation.py && python3 tests/test_attach.py && python3 tests/test_media.py && python3 tests/test_renderer_events.py && python3 tests/test_pipeline_events.py && node --test tests/api.test.cjs tests/jobs.test.cjs tests/conditions.test.cjs tests/condition-text.test.mjs tests/job-text.test.mjs tests/log-text.test.mjs tests/now-text.test.mjs tests/step-text.test.mjs"
+    "test": "tsc && python3 -m unittest discover -s tests -p test_report.py && python3 tests/test_isolation.py && python3 tests/test_attach.py && python3 tests/test_media.py && python3 tests/test_renderer_events.py && python3 tests/test_pipeline_events.py && node --test tests/api.test.cjs tests/jobs.test.cjs tests/conditions.test.cjs tests/machine.test.cjs tests/condition-text.test.mjs tests/job-text.test.mjs tests/log-text.test.mjs tests/now-text.test.mjs tests/step-text.test.mjs"
   },
   "dependencies": {
     "@nestjs/common": "12.7.3",

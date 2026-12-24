@@ -26,11 +26,6 @@ export function splitNow(runs, jobs, now) {
   return { items, runIds: new Set(live.keys()) };
 }
 
-/** The load of the whole Mac: every run reports the same machine, so one of them is enough. */
-export function machineLoad(items) {
-  return items.findLast(item => item.gpu)?.gpu ?? null;
-}
-
 /** Time left in the current phase; null when the last estimate is too old. */
 export function phaseRemainingMs(run, now) {
   const { etaSeconds, observedAt } = run.progress ?? {};

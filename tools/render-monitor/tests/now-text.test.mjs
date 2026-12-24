@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { machineLoad, phaseRemainingMs, splitNow } from '../web/now-text.mjs';
+import { phaseRemainingMs, splitNow } from '../web/now-text.mjs';
 
 const NOW = Date.parse('2026-12-25T12:00:00Z');
 const at = seconds => new Date(NOW + seconds * 1000).toISOString();
@@ -27,8 +27,6 @@ test('a single image takes the GPU load from its unnamed job', () => {
   const gpu = { utilization: 97, average: 95, memoryBytes: 1e9 };
   const { items } = splitNow([run(id, -10)], [film({ id, frames: { done: 0, total: 1 }, current: { runId: id, gpu } })], NOW);
   assert.deepEqual([items.length, items[0].id, items[0].gpu], [1, `run ${id}`, gpu]);
-  assert.equal(machineLoad([...items, { id: 'run b', gpu: null }]), gpu);
-  assert.equal(machineLoad([]), null);
 });
 
 test('a run that lost its collector leaves the top after a minute', () => {

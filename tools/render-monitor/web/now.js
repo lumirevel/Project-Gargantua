@@ -2,7 +2,7 @@ import { conditionRows } from './condition-text.mjs';
 import { conditionList, mediaUrl, node, set, syncPanels } from './dom.js';
 import { formatBytes, formatDuration, formatPercent } from './job-text.mjs';
 import { JobPanel } from './jobs.js';
-import { machineLoad, phaseRemainingMs } from './now-text.mjs';
+import { phaseRemainingMs } from './now-text.mjs';
 import { stepsFor } from './step-text.mjs';
 import { drawSteps, statusBadge } from './steps.js';
 
@@ -136,10 +136,12 @@ view('now-next').addEventListener('click', () => move(1));
 row.addEventListener('scroll', drawMoves, { passive: true });
 new ResizeObserver(drawMoves).observe(row);
 
-export function drawNow(items, select) {
-  view('now').hidden = !items.length;
+/** `load` is the whole Mac's, null when it is not known. */
+export function drawNow(items, load, select) {
+  view('now').hidden = false;
+  view('now-empty').hidden = items.length > 0;
+  row.hidden = !items.length;
   set(view('now-title'), items.length > 1 ? `지금 실행 중 ${items.length}개` : '지금 실행 중');
-  const load = machineLoad(items);
   view('machine').hidden = !load;
   if (load) set(view('machine'), `Mac GPU ${load.utilization}% · 메모리 ${formatBytes(load.memoryBytes)}`);
   syncPanels(row, panels, items, item => new NowPanel(item, select));

@@ -18,7 +18,9 @@ let selected = null;
 let previousList = '';
 let displayedRun = null;
 let currentRuns = [];
+let known = false;  // nothing is said about the runs before the server has
 let currentJobs = [];
+let machine = null;
 let showMock = false;
 let logView = 'raw';
 const imageDialog = view('image-dialog');
@@ -110,11 +112,12 @@ function select(id) {
 
 /** Running renders on top, then the records of the other runs. */
 function drawPage() {
+  if (!known) return;
   const now = Date.now();
   const jobs = currentJobs.map(job => (job.current && now - job.receivedAt > 5000
     ? { ...job, remainingMs: null, current: { ...job.current, stale: true } } : job));
   const top = splitNow(currentRuns, jobs, now);
-  drawNow(top.items, select);
+  drawNow(top.items, machine && now - machine.receivedAt < 10_000 ? machine : null, select);
   drawList(top.runIds, jobs);
 }
 
@@ -312,6 +315,7 @@ async function refresh() {
       const [list, jobs] = await Promise.all([json('/api/runs'), json('/api/jobs')]);
       if (stream.readyState !== EventSource.OPEN) {
         currentRuns = list;
+        known = true;
         currentJobs = jobs.map(received);
       }
     }
@@ -348,6 +352,7 @@ for (const button of view('log-views').querySelectorAll('button')) {
 const stream = new EventSource('/api/runs/events');
 stream.addEventListener('runs', event => {
   currentRuns = JSON.parse(event.data);
+  known = true;
   statusBadge(view('connection'), 'completed', 'API 연결됨');
   drawPage();
   loadSelected();
@@ -370,6 +375,11 @@ stream.addEventListener('job', event => {
   const job = received(JSON.parse(event.data));
   currentJobs = [job, ...currentJobs.filter(item => item.id !== job.id)]
     .sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? ''));
+  drawPage();
+});
+
+stream.addEventListener('machine', event => {
+  machine = received(JSON.parse(event.data));
   drawPage();
 });
 
