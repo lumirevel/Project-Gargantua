@@ -1311,7 +1311,7 @@ enum ParamsBuilder {
         if !(ksVolumeDetailArg == 0.0 || (0.1...2.0).contains(ksVolumeDetailArg)) {
             fail("--disk-cloud-detail must be 0 (off) or in [0.1, 2] scale heights", code: 2)
         }
-        if !ksVolumeEnabled || !(ksVolumeReliefArg > 1e-4) {
+        if ksVolumeDetailArg > 0.0 && (!ksVolumeEnabled || !(ksVolumeReliefArg > 1e-4)) {
             fail("--disk-cloud-detail needs the KS volume with --disk-cloud-relief", code: 2)
         }
     }

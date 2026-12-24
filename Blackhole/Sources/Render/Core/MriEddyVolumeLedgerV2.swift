@@ -62,6 +62,16 @@ struct MriEddyVolumeLedgerV2: Codable {
             physical.append(Entry(name: "surfaceRelief", value: config.ksVolumeRelief,
                                   basis: "mean-preserving log-normal rho above 2H in the MRI field, no holes; radiation-MHD shearing boxes show ~10x density fluctuations above and below the mean outside ~2H (Blaes, Hirose & Krolik 2007 Sec. 5); the sigma, the 1-2H ramp and the density-dissipation correlation (same field) are chosen"))
         }
+        if config.ksVolumeDetail > 0 {
+            physical.append(Entry(name: "smallestDensityStructureInH", value: config.ksVolumeDetail,
+                                  basis: "--disk-cloud-detail: radiative diffusion smooths temperature, not density; stratified MRI boxes (32 cells/H, q = 1.9) keep ~95 % of the density variance below 2H and resolve waves to ~H/4; the cut is the resolution limit of those boxes"))
+            physical.append(Entry(name: "smallEddyLifetimeOrbits", value: 0.5,
+                                  basis: "waves above k = 128 per radian; tuned with smallEddyAzimuthalScale to the tilt and axis ratio of one MRI box (docs/realism/34)"))
+            physical.append(Entry(name: "smallEddyAzimuthalScale", value: 0.5,
+                                  basis: "see smallEddyLifetimeOrbits"))
+            physical.append(Entry(name: "reliefStrengthIsAssumed", value: 1.0,
+                                  basis: "the strength (surfaceRelief) is not validated: gas-pressure MRI boxes give 0.10-0.15 in ln rho, and no radiation-pressure run has been measured here"))
+        }
         var look: [Entry] = []
 #if BH_MRI_EDDY_NO_M_ATTEN
         look.append(Entry(name: "lowAzimuthalModeAttenuation", value: 0.0,

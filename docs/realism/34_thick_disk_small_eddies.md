@@ -1,6 +1,6 @@
 # 34. Small eddies in the thick disk (`--disk-cloud-detail`)
 
-Status: DRAFT, contract v1 not fixed. Prototype on
+Status: contract v1 fixed 2026-12-25 (Lumi), before its run. Prototype on
 `physics/thick-disk-small-eddies`, opt-in, not validated and not a default.
 Physics only; no look, exposure or tone change. No packed ABI change.
 
@@ -21,6 +21,7 @@ Two causes were measured.
 
 `--disk-cloud-detail L` (0 = off, else 0.1 to 2, in scale heights; 0.25 is the
 value under test). It needs the Kerr-Schild volume with `--disk-cloud-relief`.
+In a scene file it is `"disk-cloud-detail"` in the `physics` block.
 
 - 16 more waves per layer continue the spectrum from k = 128 to 2048 with the
   same k^(-1/3) amplitude law.
@@ -102,7 +103,7 @@ of variance above 1 H, 1 to 1/2, 1/2 to 1/4 and below 1/4 H: 0.46, 0.36, 0.14,
 0.04 at 32 cells per H (one run) and 0.44, 0.36, 0.15, 0.055 at 64 (mean of two
 runs). The stress was 16 to 43 % higher at 64. Density cubes exist at 32 only.
 
-## Contract v1 (draft, not fixed)
+## Contract v1 (fixed 2026-12-25, Lumi, before its run)
 
 Parent: `24d778d`. Scored settings: relief 1.0, L = 0.25 unless stated. No
 radius, view or simulation run below was used above.

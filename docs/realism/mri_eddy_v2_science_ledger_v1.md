@@ -37,6 +37,7 @@ are choices.
 | column tau multiplier | `--disk-cloud-optical-depth` (1 = alpha 0.1) | scales the column above |
 | photospheric filter | structure below ~2H removed | radiative diffusion through the tau ~ 1 layer smooths sub-H structure; the factor 2 and the Gaussian cut are chosen |
 | surface relief | `--disk-cloud-relief` sigma of ln rho above 2H (0 = off; 1.0 used) | mean-preserving log-normal rho = rho_0 exp(s gN - s^2/2) in the MRI field, ramp 1-2H, no holes; Blaes, Hirose & Krolik 2007 Sec. 5: ~10x density fluctuations above and below the mean outside ~2H; sigma, ramp and the density-dissipation correlation (same field) are chosen; exclusive with porosity |
+| small eddies | `--disk-cloud-detail` L in H (0 = off; 0.25 tested) | density relief keeps structure down to L (diffusion smooths temperature, not density); 16 more waves per layer from k = 128 to 2048 per radian with lifetime 0.5 orbit and k_phi scale 0.5, tuned to the shape of one stratified MRI box; the relief strength stays an assumption (docs/realism/34) |
 | spectral slope | amplitude k^-1/3 per log k (E ~ k^-5/3) | Kolmogorov; MRI spectra k^-3/2 .. k^-5/3 |
 
 ## declaredLook
