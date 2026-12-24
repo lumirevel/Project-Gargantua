@@ -984,6 +984,14 @@ private struct ComposerObserverPanel: View {
 private struct ComposerInterpreterPanel: View {
     @ObservedObject var model: LauncherModel
 
+    private func cameraField(_ title: String, _ text: Binding<String>, _ help: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title).foregroundStyle(.secondary).fixedSize()
+            TextField("", text: text).textFieldStyle(.roundedBorder).frame(width: 52)
+        }
+        .help(help)
+    }
+
     var body: some View {
         Panel("Interpreter",
               info: "Everything here acts after the physical radiance is formed: presentation, look, exposure and optics. None of it changes the physics.") {
@@ -1038,17 +1046,31 @@ private struct ComposerInterpreterPanel: View {
             if model.composer.presentation != .eye {
                 FormRow("Exposure") {
                     VStack(alignment: .leading, spacing: 6) {
-                        Picker("", selection: $model.composer.exposureFixed) {
-                            Text("Auto").tag(false)
-                            Text("Fixed").tag(true)
+                        Picker("", selection: Binding(get: { model.composer.activeExposure },
+                                                      set: { model.composer.exposure = $0 })) {
+                            ForEach(ComposerExposure.allCases.filter { $0 != .manual || model.composer.isFilmCamera }) { e in
+                                Text(e.rawValue).tag(e)
+                            }
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
                         .fixedSize()
-                        if model.composer.exposureFixed {
+                        if model.composer.activeExposure == .fixed {
                             TextField("", text: $model.composer.exposureValue)
                                 .textFieldStyle(.roundedBorder)
                                 .help("Scene-linear multiplier (--exposure). 5.383e-09 is the W13 hero video value; a fixed value keeps a video from flickering.")
+                        }
+                    }
+                }
+            }
+            if model.composer.isFilmCamera {
+                FormRow("Camera") {
+                    HStack(spacing: 10) {
+                        cameraField("f/", $model.composer.camera.fNumber, "Aperture, 2 to 22. Changes the lens flare and glare; in Manual also the exposure.")
+                        cameraField("ISO", $model.composer.camera.iso, "100 to 25600. A higher ISO has more grain; in Manual the picture also gets brighter.")
+                        if model.composer.activeExposure == .manual {
+                            cameraField("Shutter", $model.composer.camera.shutter, "Exposure time in seconds, such as 1/48. Longer is brighter; it adds no motion blur by itself.")
+                            cameraField("ND", $model.composer.camera.nd, "Neutral density filter in stops, 0 to 40. One stop more halves the light. The render log prints the ND that the light meter would choose.")
                         }
                     }
                 }
