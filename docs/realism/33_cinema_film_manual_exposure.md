@@ -1,7 +1,7 @@
 # 33. Manual exposure for `cinema-film`
 
-Status: prototype on `interp/sensor-iso`; contract v1 below is a **draft, not
-fixed and not run**. Interpreter only; no physics, no packed ABI change.
+Status: prototype on `interp/sensor-iso`; contract v1 below is fixed
+(2026-12-25, Lumi, before its run) and not run yet. Interpreter only; no physics, no packed ABI change.
 
 ## What it does
 
@@ -103,7 +103,7 @@ Exposure against the formula: within 7e-8. `--camera-iso 2400` equals the
 parent's image byte for byte, metered and fixed; so does the older photographic
 mode of `sensor-filmic`.
 
-## Contract v1 (draft)
+## Contract v1 (fixed 2026-12-25, Lumi, before its run)
 
 Binary: this branch at the commit that fixes the contract. Parent: `d2e0999`,
 whose renderer sources equal `wip/2026-07-snapshot` at `ae2b00c`.
