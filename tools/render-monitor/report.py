@@ -61,6 +61,7 @@ class Run:
         self.id = meta["id"]
         self.logs = deque(maxlen=MAX_LOGS)
         self.progress_revision = 0
+        self.counted = False  # the log reports progress itself
         self.state = {
             "name": meta["name"],
             "kind": meta["kind"],
@@ -99,6 +100,7 @@ class Run:
 
         counter = COUNTER.fullmatch(line)
         if counter:
+            self.counted = True
             name = counter[3]
             tile = TILE.search(line)
             if tile:
@@ -122,6 +124,7 @@ class Run:
             else:
                 percent = None
             if name not in ("swift", "python") and current["name"] != "Outputs":
+                self.counted = True
                 eta_seconds = seconds(duration) if percent is not None and 0 < percent < 100 else None
                 self.observe(current, name, percent, eta_seconds)
             return
@@ -129,7 +132,9 @@ class Run:
         if summary and current["name"] != "Outputs":
             name, done, total, unit = summary.groups()
             python = current["name"].endswith(" - Python")
-            if not python or name == "compose":
+            # Without a terminal the summaries come after all phases have been seen.
+            past = any(phase["group"] == phase_group(name) for phase in current.get("phases", [])[:-1])
+            if not past and (not python or name == "compose"):
                 percent = percentage(int(done), int(total)) if unit == "tiles" or python else None
                 if percent is not None or not current.get("phases"):
                     self.observe(current, name, percent)
@@ -395,6 +400,8 @@ class EventReader:
             if event["total"]:
                 self.points.setdefault(event["phase"], []).append((event["done"] / event["total"], event["timeMs"]))
             render["phase"] = {"name": event["phase"], "done": event["done"], "total": event["total"]}
+            if not self.run.counted:  # run_pipeline.sh without a terminal prints no progress
+                self.run.observe(state["stages"][-1], event["phase"], percentage(event["done"], event["total"]))
         elif name == "frame.completed":
             render["file"] = event["file"][:255]
         elif name == "batch.completed":

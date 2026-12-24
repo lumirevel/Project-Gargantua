@@ -17,6 +17,14 @@ test('conditions come from the renderer flags of a command, also through a wrapp
   }
 });
 
+test('the scripts give the size in their own way', () => {
+  const size = ['--width', '1280', '--height', '720'];
+  assert.deepEqual(readConditions(['/bin/bash', '/x/run_pipeline.sh', ...size, '--ssaa', '2']), { width: 1280, height: 720, samples: 4 });
+  assert.deepEqual(readConditions(['/bin/bash', '/x/run_pipeline.sh', ...size]), { width: 1280, height: 720 });
+  assert.deepEqual(readConditions(['/bin/bash', '/x/run_scene.sh', '--build', '--mri-library', '/l', '--', ...size, '--downsample', '2']),
+    { width: 640, height: 360, samples: 4 });
+});
+
 test('the first of repeated flags counts, and unusable values are left out', () => {
   assert.deepEqual(readConditions(['Blackhole', '--spin', '0.5', '--spin', '0.9', '--fov', 'wide', '--camera-iso']), { spin: 0.5 });
   assert.equal(readConditions(['Blackhole', '--help']), null);

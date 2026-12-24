@@ -10,6 +10,13 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+# Shows this render in the render monitor when that is running (BH_RENDER_MONITOR=0: never).
+if [[ -r "$ROOT/tools/render-monitor/attach.sh" ]]; then
+  source "$ROOT/tools/render-monitor/attach.sh"
+  render_monitor_attach "${BASH_SOURCE[0]}" "$@"
+fi
+
 DD="${BH_DERIVED_DATA_PATH:-/tmp/BlackholeDD_rebuild}"
 CONF=Release
 BUILD=0

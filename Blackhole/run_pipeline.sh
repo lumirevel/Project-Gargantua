@@ -5,6 +5,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ORIGINAL_CLI_ARGS=("$@")
 SCRIPT_DIR="$ROOT_DIR/Blackhole/scripts"
 
+# Shows this render in the render monitor when that is running (BH_RENDER_MONITOR=0: never).
+if [[ -r "$ROOT_DIR/tools/render-monitor/attach.sh" ]]; then
+  source "$ROOT_DIR/tools/render-monitor/attach.sh"
+  render_monitor_attach "${BASH_SOURCE[0]}" "$@"
+fi
+
 # Accretion regime selector pre-pass (docs/realism/25_accretion_regime_selector_v1.md).
 # --accretion auto|classify turns physical accretion inputs into the existing
 # source flags (or refuses, exit 2).  Without --accretion nothing here runs.

@@ -45,10 +45,12 @@ const TEXTS = {
 } as const;
 const SOURCES = ['--source-model', '--realism-profile', '--disk-model'];
 const MAX_TEXT = 80;
+/** The renderer and the scripts that start it. */
+export const RENDERERS = ['Blackhole', 'run_pipeline.sh', 'run_scene.sh'];
 
 /** null when the command starts no renderer or sets none of these values. */
 export function readConditions(command: string[]): RunConditions | null {
-  const renderer = command.findIndex(arg => ['Blackhole', 'run_pipeline.sh'].includes(path.basename(arg)));
+  const renderer = command.findIndex(arg => RENDERERS.includes(path.basename(arg)));
   if (renderer < 0) return null;
   // The renderer takes the first of repeated flags.
   const values = new Map<string, string>();
@@ -68,9 +70,12 @@ export function readConditions(command: string[]): RunConditions | null {
   found.source = SOURCES.map(flag => values.get(flag)).find(Boolean);
   const mass = number('--bh-mass');
   if (mass) found.solarMasses = mass / SOLAR_MASS_KG;
-  const [width, height, step = 1] = [number('--width'), number('--height'), number('--downsample')];
-  if (width && height && step >= 1) {
-    Object.assign(found, { width: Math.floor(width / step), height: Math.floor(height / step), samples: step * step });
+  const [width, height, step, ssaa] = ['--width', '--height', '--downsample', '--ssaa'].map(number);
+  if (width && height) {
+    // The renderer is given the traced size, run_pipeline.sh with --ssaa the final one.
+    Object.assign(found, { width: Math.floor(width / (step ?? 1)), height: Math.floor(height / (step ?? 1)) });
+    const perAxis = ssaa ?? step ?? (path.basename(command[renderer]) === 'run_pipeline.sh' ? undefined : 1);
+    if (perAxis) found.samples = perAxis * perAxis;
   }
   const given = Object.entries(found).filter(([, value]) => value !== undefined);
   return given.length ? Object.fromEntries(given) : null;

@@ -331,6 +331,17 @@ test('run summaries classify legacy renderers and mocks without rewriting histor
   for (const [id, , , expected] of variants) assert.equal(classified.get(id), expected);
 });
 
+test('an attached render may not know its output files', async () => {
+  const source = await get(`/api/runs/${(await get('/api/runs')).find(run => run.name === 'nonzero').id}`);
+  const id = '7e328583-17e8-4de2-8d76-b06d15e88d04';
+  const response = await fetch(base + `/api/runs/${id}`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...source, status: 'completed', exitCode: 0, error: null, artifacts: [] }),
+  });
+  assert.deepEqual(await response.json(), { accepted: true });
+  assert.equal((await get(`/api/runs/${id}`)).status, 'completed');
+});
+
 test('a job keeps its finished frames after its first runs leave the history', async () => {
   const source = await get(`/api/runs/${(await get('/api/runs')).find(run => run.name === 'nonzero').id}`);
   const runs = 60;

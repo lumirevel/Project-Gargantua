@@ -9,6 +9,7 @@ const MAX_LOG_LINES = 150;
 type Loose<T> = { [K in keyof T]?: unknown };
 const oneOf = (value: unknown, ...allowed: string[]): boolean => allowed.includes(value as string);
 const isText = (value: unknown): value is string => typeof value === 'string';
+const isEmpty = (value: unknown): boolean => Array.isArray(value) && value.length === 0;
 /** A list of 1 to `MAX_ITEMS` items that all pass. */
 const isList = <T>(value: unknown, valid: (item: Loose<T>) => boolean): value is T[] =>
   Array.isArray(value) && value.length > 0 && value.length <= MAX_ITEMS && value.every(item => item != null && valid(item));
@@ -22,7 +23,8 @@ export function isRunSnapshot(value: unknown): value is RunSnapshot {
     isText(run.name) && isText(run.cwd) &&
     isText(run.startedAt) && Number.isFinite(Date.parse(run.startedAt)) &&
     Array.isArray(run.command) && run.command.length > 0 && run.command.every(isText) &&
-    isList<Artifact>(run.artifacts, item => isText(item.path) && isText(item.status)) &&
+    // Empty when the output files of an attached render are not known.
+    (isEmpty(run.artifacts) || isList<Artifact>(run.artifacts, item => isText(item.path) && isText(item.status))) &&
     isList<Stage>(run.stages, item => isText(item.name) && oneOf(item.status, 'running', 'completed', 'failed', 'skipped')) &&
     (run.job == null || isJobReference(run.job)) &&
     (run.render == null || isRenderProgress(run.render)) &&
@@ -32,7 +34,7 @@ export function isRunSnapshot(value: unknown): value is RunSnapshot {
     (run.status !== 'completed' || isVerifiedCompletion(run as RunSnapshot));
 }
 
-/** Completion needs exit code 0 and output files that were checked. */
+/** Completion needs exit code 0 and that every known output file was checked. */
 const isVerifiedCompletion = (run: RunSnapshot): boolean => run.exitCode === 0 && run.signal === null &&
   run.artifacts.every(item => item.status === 'verified' && (item.bytes ?? 0) > 0);
 

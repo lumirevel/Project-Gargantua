@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import pty
 import re
+import select
 import shlex
 import shutil
 import signal
@@ -21,9 +22,11 @@ import sys
 import termios
 import threading
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
 from collector import NOT_DELIVERED
+from outputs import outputs
 from report import check_artifact, signatures, timestamp, verdict
 
 
@@ -36,6 +39,7 @@ MAX_RUN_DIRECTORIES = 50
 MAX_RESTARTS = 3
 COLLECTOR_GRACE = 10.0
 KILL_GRACE = 5.0
+DEFAULT_PORT = 3737
 
 
 def record(path, value):
@@ -130,23 +134,63 @@ def relay_terminal(master, path):
             log.write(data)
 
 
+def write_all(descriptor, data):
+    while data:
+        try:
+            data = data[os.write(descriptor, data):]
+        except BlockingIOError:
+            select.select([], [descriptor], [])
+
+
+def mirror(path, descriptor, ended):
+    """Copy a growing log to one of our own outputs until the command has ended."""
+    with open(path, "rb", buffering=0) as log:
+        while True:
+            last = ended.is_set()
+            data = log.read(65536)
+            if data:
+                try:
+                    write_all(descriptor, data)
+                except OSError:
+                    return  # nobody reads it any more; the render goes on
+            elif last:
+                return
+            else:
+                ended.wait(0.05)
+
+
 def run_command(args, directory, event_writer, collector, requested_signal):
     master = slave = relay = None
+    ended = threading.Event()
+    mirrors = []
+    # One output for both (2>&1, a terminal, the GUI) keeps the order of their lines.
+    together = args.attached and os.path.sameopenfile(1, 2)
     if args.eta_tty:
         master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 240, 0, 0))
+        size = struct.pack("HHHH", 24, 240, 0, 0)
+        if args.attached:
+            size = fcntl.ioctl(2, termios.TIOCGWINSZ, size)
+            modes = termios.tcgetattr(slave)
+            modes[1] &= ~termios.OPOST  # the real terminal turns \n into \r\n, once
+            termios.tcsetattr(slave, termios.TCSANOW, modes)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, size)
         relay = threading.Thread(target=relay_terminal, args=(master, directory / "stderr.log"), daemon=True)
     try:
         with open(directory / "stdout.log", "ab") as out, open(directory / "stderr.log", "ab") as err:
+            stderr = err if slave is None else slave
             process = subprocess.Popen(
-                args.command, cwd=args.cwd, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=err if slave is None else slave, pass_fds=(event_writer,),
+                args.command, cwd=args.cwd, stdin=subprocess.DEVNULL, stdout=stderr if together else out,
+                stderr=stderr, pass_fds=(event_writer,),
                 env={**os.environ, EVENT_FD: str(event_writer)}, start_new_session=True)
     finally:
         if slave is not None:
             os.close(slave)
     if relay:
         relay.start()
+    if args.attached:
+        for descriptor, name in ((1, "stdout.log"), (2, "stderr.log")):
+            mirrors.append(threading.Thread(target=mirror, args=(directory / name, descriptor, ended), daemon=True))
+            mirrors[-1].start()
     record(directory / "started.json", {"pid": process.pid})
     kill_at = None
     sent = False
@@ -166,6 +210,9 @@ def run_command(args, directory, event_writer, collector, requested_signal):
         collector.keep_alive()
     if relay:
         relay.join(timeout=1)
+    ended.set()
+    for thread in mirrors:
+        thread.join()
     return code
 
 
@@ -185,7 +232,7 @@ def parse_args(argv):
     parser.add_argument("--job", metavar="ID", help="the result this run belongs to; runs with the same ID add up")
     parser.add_argument("--job-name", help="shown for the job, default: its ID")
     parser.add_argument("--job-frames", type=int, metavar="N", help="frames in the whole job")
-    parser.add_argument("--port", type=int, default=3737)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--eta-tty", action="store_true", help="capture pipeline_eta.py's stderr terminal display")
     if argv in (["-h"], ["--help"]):
         parser.parse_args(argv)
@@ -194,6 +241,7 @@ def parse_args(argv):
     split = argv.index("--")
     args = parser.parse_args(argv[:split])
     args.command = argv[split + 1:]
+    args.attached = False
     args.cwd = args.cwd.expanduser().resolve()
     if not args.cwd.is_dir() or not 1 <= args.port <= 65535:
         parser.error("--cwd must be a directory and --port must be in 1–65535")
@@ -209,16 +257,21 @@ def parse_args(argv):
     return args
 
 
-def main():
-    args = parse_args(sys.argv[1:])
-    requested_signal = []
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(signum, lambda signum, _: requested_signal.append(signum))
+def catch_signals(*signals):
+    """The signals that arrive from now on, for run_command to pass on."""
+    requested = []
+    for signum in signals:
+        signal.signal(signum, lambda signum, _: requested.append(signum))
+    return requested
+
+
+def open_run(args):
+    """Record a new run and start its collector."""
     run_id = str(uuid4())
     directory = make_run_directory(run_id)
     paths = [str(path) for path in args.artifact]
     before = [None] * len(paths)
-    code = error = None
+    error = None
     try:
         before = signatures(paths)
     except OSError as exc:
@@ -233,18 +286,54 @@ def main():
                 "frames": args.job_frames},
     })
     event_reader, event_writer = make_event_pipe()
-    print(f"Monitor run {run_id} · http://127.0.0.1:{args.port}/", flush=True)
-    collector = Supervisor(directory, event_reader)
+    return SimpleNamespace(id=run_id, directory=directory, paths=paths, before=before, error=error,
+                           event_writer=event_writer, collector=Supervisor(directory, event_reader))
+
+
+def close_run(run, code, error):
+    """Check the output files and record the end. Returns the reason of a failure."""
+    os.close(run.event_writer)
+    artifacts = ([{"path": path, "status": "pending"} for path in run.paths] if error
+                 else [check_artifact(path, state) for path, state in zip(run.paths, run.before)])
+    error = verdict(code, artifacts, error)
+    record(run.directory / "exit.json", {"code": code, "artifacts": artifacts, "error": error})
+    return error
+
+
+def attach(command):
+    """Run a render script in place of this process: same output, signals and exit
+    status. An exception from here means that the command has not started."""
+    requested_signal = catch_signals(signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    cwd = Path.cwd()
+    artifacts = outputs(command, cwd)
+    name = artifacts[0].name if artifacts else "렌더"
+    args = SimpleNamespace(
+        command=command, cwd=cwd, artifact=artifacts, name=name, kind="render", job=None, job_name=None,
+        job_frames=None, port=int(os.environ.get("BH_RENDER_MONITOR_PORT") or DEFAULT_PORT),
+        eta_tty=os.isatty(2), attached=True)
+    run = open_run(args)
+    print(f"info: shown in the render monitor · http://127.0.0.1:{args.port}/", file=sys.stderr, flush=True)
+    code = run_command(args, run.directory, run.event_writer, run.collector, requested_signal)
+    try:
+        close_run(run, code, run.error)  # the collector reports it; nobody waits for that
+    except OSError as exc:
+        print(f"note: the render monitor missed the end of this render ({exc})", file=sys.stderr)
+    return 128 - code if code < 0 else code
+
+
+def main():
+    args = parse_args(sys.argv[1:])
+    requested_signal = catch_signals(signal.SIGINT, signal.SIGTERM)
+    run = open_run(args)
+    directory, collector = run.directory, run.collector
+    print(f"Monitor run {run.id} · http://127.0.0.1:{args.port}/", flush=True)
+    code, error = None, run.error
     if error is None:
         try:
-            code = run_command(args, directory, event_writer, collector, requested_signal)
+            code = run_command(args, directory, run.event_writer, collector, requested_signal)
         except OSError as exc:
             error = str(exc)
-    os.close(event_writer)
-    artifacts = ([{"path": path, "status": "pending"} for path in paths] if error
-                 else [check_artifact(path, state) for path, state in zip(paths, before)])
-    error = verdict(code, artifacts, error)
-    record(directory / "exit.json", {"code": code, "artifacts": artifacts, "error": error})
+    error = close_run(run, code, error)
     # The render's own result decides the exit status; a monitor failure is only a warning.
     exit_code = code if code is not None and code >= 0 else None
     signal_name = signal.Signals(-code).name if code is not None and code < 0 else None

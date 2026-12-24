@@ -83,7 +83,7 @@ while IFS= read -r line; do
   # shellcheck disable=SC2206
   args=($rest)
   start=$(date +%s)
-  BH_PREWARM=0 BH_DERIVED_DATA_PATH="$DERIVED_DATA_PATH" "$ROOT_DIR/run_pipeline.sh" \
+  BH_RENDER_MONITOR=0 BH_PREWARM=0 BH_DERIVED_DATA_PATH="$DERIVED_DATA_PATH" "$ROOT_DIR/run_pipeline.sh" \
     --no-build "${args[@]}" --width 160 --height 90 --output "$OUT/$name.png" \
     >"$OUT/$name.log" 2>&1
   rc=$?

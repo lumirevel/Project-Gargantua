@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readConditions } from './conditions.js';
+import { readConditions, RENDERERS } from './conditions.js';
 import type { Preview, PreviewInfo, RunDetail, RunKind, RunRecord, RunSummary } from './run.types.js';
 
 const STALE_AFTER_MS = 5_000;
@@ -10,7 +10,7 @@ export const withConnection = <T extends Pick<RunRecord, 'status' | 'receivedAt'
 function classify({ kind, name, command }: RunRecord): RunKind | 'unknown' {
   if (kind) return kind;
   if (/^(?:모의|mock)(?=$|[\s·:._-])/i.test(name)) return 'mock';
-  if (['Blackhole', 'run_pipeline.sh'].includes(path.basename(command[0]))) return 'render';
+  if (RENDERERS.includes(path.basename(command[0]))) return 'render';
   const wrappedRender = /^실제 렌더(?=$|[\s·:._-])/.test(name) && command.some(arg => path.basename(arg) === 'Blackhole');
   return wrappedRender ? 'render' : 'unknown';
 }
