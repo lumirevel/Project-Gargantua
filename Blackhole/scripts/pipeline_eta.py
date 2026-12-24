@@ -197,6 +197,18 @@ def pick_prediction(history: list[dict], args: argparse.Namespace, work: float) 
     return max(pred, 0.05), spw, len(pool)
 
 
+def inherited_event_fd() -> tuple[int, ...]:
+    """The render monitor's event pipe (tools/render-monitor/EVENTS.md), for the renderer to use."""
+    value = os.environ.get("BH_RENDER_EVENT_FD", "")
+    if not value.isdigit():
+        return ()
+    try:
+        os.fstat(int(value))
+    except OSError:
+        return ()
+    return (int(value),)
+
+
 def reader_thread(pipe, out_q: "queue.Queue[str]") -> None:
     try:
         for line in pipe:
@@ -350,6 +362,7 @@ def main() -> int:
         text=True,
         bufsize=1,
         universal_newlines=True,
+        pass_fds=inherited_event_fd(),
     )
 
     out_q: "queue.Queue[str]" = queue.Queue()

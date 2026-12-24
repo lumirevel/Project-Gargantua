@@ -125,6 +125,7 @@ $(SRCROOT)/Blackhole/Sources/Render/Core/VolumePathCacheV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Planning/RenderExecutionPlan.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/HistogramMath.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/Progress.swift
+$(SRCROOT)/Blackhole/Sources/Render/Support/RenderEvents.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/RenderEyePhotometric.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/Renderer.swift
 $(SRCROOT)/Blackhole/Sources/Render/Trace/RenderAdaptiveSSAA.swift
