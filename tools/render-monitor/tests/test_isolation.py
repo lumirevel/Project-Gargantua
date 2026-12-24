@@ -41,7 +41,8 @@ while time.monotonic() - start < seconds:
     slowest = max(slowest, time.monotonic() - before)
     time.sleep(0.005)
 print("last line")
-Path("result.json").write_text(json.dumps({"steps": step, "dropped": dropped, "slowest": slowest}))
+Path("result.part").write_text(json.dumps({"steps": step, "dropped": dropped, "slowest": slowest}))
+Path("result.part").replace("result.json")  # never seen half written
 """
 
 

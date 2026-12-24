@@ -79,6 +79,7 @@ class Run:
             "job": meta.get("job"),
             "events": None,
             "render": None,
+            "reported": None,
             "gpu": None,
             "revision": 0,
         }
@@ -316,6 +317,9 @@ def valid_event(event):
             and frames["done"] <= frames["total"]):
         return False
     name = event.get("event")
+    if name == "run.conditions":
+        values = event.get("values")
+        return isinstance(values, dict) and all(type(value) in (str, int, float, bool) for value in values.values())
     if name == "batch.started":
         return is_range(event.get("batch"))
     if name == "batch.progress":
@@ -390,6 +394,8 @@ class EventReader:
         state["render"] = render
         render["frames"] = {key: event["frames"][key] for key in ("first", "done", "total")}
         name = event["event"]
+        if name == "run.conditions":
+            state["reported"] = {**(state["reported"] or {}), **event["values"]}
         if name in ("batch.started", "batch.progress"):
             render["batch"] = {key: event["batch"][key] for key in ("first", "last")}
             render["phase"] = None

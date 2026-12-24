@@ -85,6 +85,14 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(render["batches"][0]["elapsedMs"], 655100)
         self.assertEqual(self.run.state["events"], {"received": 4, "missing": 2, "sequence": 6})
 
+    def test_conditions_add_up(self):
+        reader = EventReader(self.run)
+        self.feed(reader, {"event": "run.conditions", "sequence": 1, "values": {"look": "cinema-film", "cameraUsed": True}},
+                  {"event": "run.conditions", "sequence": 2, "values": {"ndStops": 26.5}},
+                  {"event": "run.conditions", "sequence": 3, "values": {"look": ["no"]}},
+                  {"event": "run.conditions", "sequence": 4, "values": {"ndStops": 26.96}})
+        self.assertEqual(self.run.state["reported"], {"look": "cinema-film", "cameraUsed": True, "ndStops": 26.96})
+
     def test_a_batch_keeps_when_each_share_of_a_phase_was_done(self):
         reader = EventReader(self.run)
         batch = {"first": 8, "last": 19}

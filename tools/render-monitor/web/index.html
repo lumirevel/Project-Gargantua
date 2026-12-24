@@ -27,10 +27,8 @@
       </div>
       <div id="now-panels" class="now-panels" role="group" aria-labelledby="now-title"></div>
     </section>
-    <section id="jobs" class="jobs" aria-labelledby="jobs-title" hidden>
-      <h2 id="jobs-title">작업</h2>
-      <div id="job-panels" class="job-panels"></div>
-      <details id="job-history" hidden>
+    <section id="jobs" class="jobs" aria-label="이전 작업" hidden>
+      <details id="job-history">
         <summary id="job-history-title"></summary>
         <ul id="job-rows" class="job-rows"></ul>
       </details>
@@ -92,7 +90,7 @@
       <section id="conditions" class="conditions" aria-labelledby="conditions-title" hidden>
         <h3 id="conditions-title">렌더 조건</h3>
         <div id="condition-groups" class="condition-groups"></div>
-        <small class="muted">명령에 적은 값만 보여 줍니다. 적지 않은 값은 렌더러의 기본값을 씁니다.</small>
+        <small class="muted">렌더러가 알려 준 값입니다. 예전 기록에는 명령에 적은 값만 있습니다.</small>
       </section>
       <details class="command"><summary>실행 경로 및 명령</summary><pre id="command"></pre></details>
     </div>

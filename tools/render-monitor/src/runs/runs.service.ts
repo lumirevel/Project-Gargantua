@@ -73,7 +73,7 @@ export class RunsService implements OnModuleInit, OnModuleDestroy {
     const record: RunRecord = {
       id, name, cwd, command, status, kind: snapshot.kind ?? previous?.kind, startedAt, finishedAt, exitCode, signal, error,
       artifacts, stages, progress, events: snapshot.events ?? null, logs,
-      job: snapshot.job ?? null, render: snapshot.render ?? null, gpu: snapshot.gpu ?? null, revision, receivedAt: Date.now(),
+      job: snapshot.job ?? null, render: snapshot.render ?? null, reported: snapshot.reported ?? null, gpu: snapshot.gpu ?? null, revision, receivedAt: Date.now(),
     };
     const preview = parsePreview(snapshot);
     await this.runs.write(record, preview);

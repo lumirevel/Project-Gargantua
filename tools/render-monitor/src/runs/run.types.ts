@@ -28,6 +28,8 @@ export interface RunSnapshot {
   logs: LogLine[];
   job?: JobReference | null;
   render?: RenderProgress | null;
+  /** Conditions as the renderer reports them (EVENTS.md, `run.conditions`). */
+  reported?: unknown;
   gpu?: GpuLoad | null;
   preview?: { artifact?: unknown; png?: unknown } | null;
 }
@@ -45,9 +47,12 @@ export type PreviewInfo = Omit<Preview, 'bytes'>;
 export interface RunSummary extends Pick<RunRecord, 'id' | 'name' | 'status' | 'startedAt' | 'receivedAt' | 'stages' | 'progress' | 'revision'> {
   stale: boolean;
   kind: RunKind | 'unknown';
-  pipeline: boolean;
   preview: PreviewInfo | null;
   conditions: RunConditions | null;
+  /** The phase the renderer reports for the batch it works on. */
+  phase: RenderProgress['phase'];
+  /** Whether a batch had a refine phase. */
+  refined: boolean;
   artifacts: Pick<Artifact, 'status'>[];
 }
 
@@ -55,4 +60,8 @@ export interface RunDetail extends RunRecord {
   stale: boolean;
   preview: PreviewInfo | null;
   conditions: RunConditions | null;
+  /** The phase the renderer reports for the batch it works on. */
+  phase: RenderProgress['phase'];
+  /** Whether a batch had a refine phase. */
+  refined: boolean;
 }

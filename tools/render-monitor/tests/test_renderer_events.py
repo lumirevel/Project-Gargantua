@@ -65,6 +65,11 @@ class RendererEvents(unittest.TestCase):
         self.assertEqual((retry["phase"], retry["attempt"], retry["retries"]), ("trace", 1, 1))
         self.assertLessEqual(len(retry["message"].encode()), 160)
 
+    def test_conditions_are_short_decimals(self):
+        lines, events = self.events("batches")
+        self.assertEqual(events[0]["values"], {"spin": 0.9, "solarMasses": 40000000000, "look": "cinema-film", "cameraUsed": True})
+        self.assertIn(b'"spin":0.9,', lines[0].replace(b"}", b","))
+
     def test_progress_is_limited_but_keeps_both_ends(self):
         _, events = self.events("batches")
         for first in (24, 26):

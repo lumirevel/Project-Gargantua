@@ -17,7 +17,7 @@ export function splitNow(runs, jobs, now) {
     : job.status === 'idle' && now - Date.parse(job.finishedAt) < NEXT_RUN_MS));
   const inJobs = new Set(topJobs.map(job => job.current?.runId));
   const items = [
-    ...topJobs.map(job => ({ id: `job ${job.id}`, startedAt: job.startedAt, job, gpu: gpuOf(job) })),
+    ...topJobs.map(job => ({ id: `job ${job.id}`, startedAt: job.startedAt, job, run: live.get(job.current?.runId), gpu: gpuOf(job) })),
     ...[...live.values()].filter(run => !inJobs.has(run.id)).map(run => ({
       id: `run ${run.id}`, startedAt: run.startedAt, run,
       gpu: gpuOf(jobs.find(job => job.current?.runId === run.id)),

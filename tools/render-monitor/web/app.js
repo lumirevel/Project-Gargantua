@@ -1,11 +1,13 @@
 import { CardDialog } from './card-dialog.js';
-import { conditionGroups, conditionSummary } from './condition-text.mjs';
+import { conditionGroups, conditionRows } from './condition-text.mjs';
+import { conditionList } from './dom.js';
 import { formatDuration } from './job-text.mjs';
 import { drawJobs } from './jobs.js';
 import { formatLogLine } from './log-text.mjs';
 import { drawNow } from './now.js';
 import { phaseRemainingMs, splitNow } from './now-text.mjs';
-import { drawSteps, element, statusBadge, statuses, stepsFor } from './steps.js';
+import { stepsFor } from './step-text.mjs';
+import { drawSteps, element, statusBadge, statuses } from './steps.js';
 
 const view = id => document.getElementById(id);
 const artifactStatuses = {
@@ -85,7 +87,7 @@ function drawPage() {
     ? { ...job, remainingMs: null, current: { ...job.current, stale: true } } : job));
   const top = splitNow(currentRuns, jobs, now);
   drawNow(top.items, select);
-  drawJobs(jobs.filter(job => !top.jobIds.has(job.id)), { open: !top.items.length });
+  drawJobs(jobs.filter(job => !top.jobIds.has(job.id)));
   drawList(top.runIds);
 }
 
@@ -136,14 +138,8 @@ function drawList(onTop) {
       meta.append(current);
     }
     card.append(heading, meta);
-    const conditions = conditionSummary(run.conditions);
-    if (conditions.length) {
-      const list = element('ul', '');
-      list.className = 'card-conditions';
-      list.setAttribute('aria-label', '렌더 조건');
-      list.append(...conditions.map(text => element('li', text)));
-      card.append(list);
-    }
+    const conditions = conditionRows(run.conditions);
+    if (conditions.length) card.append(conditionList(conditions));
     if (run.status === 'completed' && run.preview) card.append(thumbnailFor(run));
     if (steps.length) {
       const rows = element('ol', '');

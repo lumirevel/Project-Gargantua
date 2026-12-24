@@ -40,7 +40,6 @@ h3 { font-size: 15px; }
 main { padding: 30px 0 42px; }
 .jobs { margin-bottom: 34px; }
 .jobs > h2 { margin-bottom: 15px; }
-.job-panels { display: grid; gap: 14px; }
 .job-panel { padding: clamp(16px, 2.8vw, 26px); background: linear-gradient(148deg, #24263a, var(--surface) 51%); }
 .job-panel .run-heading h3 { font-size: 17px; }
 .job-hero { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin-top: 10px; }
@@ -52,7 +51,7 @@ main { padding: 30px 0 42px; }
 .job-meter::-webkit-progress-bar { background: #35394c; border-radius: 12px; }
 .job-meter::-webkit-progress-value { border-radius: 12px; background: var(--progress-full); }
 .job-meter::-moz-progress-bar { border-radius: 12px; background: var(--progress-full); }
-.job-now { display: flex; align-items: center; justify-content: space-between; gap: 6px 14px; margin-top: 11px; font-size: 13px; }
+.job-now { margin-top: 11px; font-size: 13px; }
 .job-panel[data-status=running] .job-now { color: var(--running); --meter-fill: var(--progress-full); }
 .job-now[data-tone=warning] { color: #ffd6b6; }
 .job-now[data-tone=failed] { color: var(--failed); }
@@ -78,7 +77,6 @@ main { padding: 30px 0 42px; }
 .job-table table { margin-top: 8px; border-collapse: collapse; font-size: 12px; }
 .job-table th, .job-table td { text-align: left; padding: 4px 24px 4px 0; border-bottom: 1px solid var(--stroke); }
 .job-table[open] { max-height: 260px; overflow-y: auto; }
-#job-history { margin-top: 12px; }
 .job-rows { list-style: none; margin: 8px 0 0; padding: 0; }
 .job-rows li {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 9px 0;
@@ -187,11 +185,11 @@ main { padding: 30px 0 42px; }
   color: var(--running); font-size: 11px; font-weight: 650;
   overflow-wrap: anywhere;
 }
-.card-conditions { list-style: none; display: flex; flex-wrap: wrap; gap: 4px; padding: 0; margin: 10px 0 0; }
-.card-conditions li {
-  padding: 2px 7px; border: 1px solid var(--stroke); border-radius: 5px;
-  color: var(--muted); font-size: 11px; overflow-wrap: anywhere;
-}
+.card-conditions { display: grid; gap: 3px 24px; margin: 11px 0 0; font-size: 12px; }
+.card-conditions div { display: grid; grid-template-columns: 3.4em minmax(0, 1fr); gap: 8px; }
+.card-conditions dt { color: var(--dim); }
+.card-conditions dd { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.now-panels .card-conditions { grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); font-size: 13px; }
 .conditions { margin-top: 18px; border-top: 1px solid var(--stroke); padding-top: 14px; }
 .condition-groups {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 14px 20px; margin: 10px 0;
@@ -201,6 +199,7 @@ main { padding: 30px 0 42px; }
 .condition-groups dt { color: var(--dim); }
 .condition-groups dd { margin: 0; overflow-wrap: anywhere; }
 .steps { list-style: none; padding: 0; margin: 10px 0 0; }
+.job-now .steps { color: #f2f2fa; }
 .run-card .steps { margin-top: 12px; border-top: 1px solid var(--stroke); padding-top: 7px; }
 .step-row { min-width: 0; margin: 5px 0; font-size: 12px; --meter-fill: var(--progress-full); }
 .step-label { flex: 1 1 7rem; min-width: 0; overflow-wrap: anywhere; }

@@ -14,6 +14,8 @@ if mode == "flood" {  // nobody reads: every write past the pipe's size is dropp
     exit(0)
 }
 events.beginRun(first: 24, total: 4)
+events.conditions(["spin": RenderEvents.number(Double(Float(0.9))), "solarMasses": RenderEvents.number(4e10),
+                   "look": "cinema-film", "cameraUsed": true, "iso": RenderEvents.number(.nan)])
 for first in [24, 26] {
     events.beginBatch(first: first, last: first + 1)
     events.beginPhase(.trace, total: 40_000)

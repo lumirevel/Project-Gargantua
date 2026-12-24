@@ -1,9 +1,10 @@
-import { conditionSummary } from './condition-text.mjs';
-import { node, set, syncPanels } from './dom.js';
+import { conditionRows } from './condition-text.mjs';
+import { conditionList, node, set, syncPanels } from './dom.js';
 import { formatBytes, formatDuration, formatPercent } from './job-text.mjs';
 import { JobPanel } from './jobs.js';
 import { machineLoad, phaseRemainingMs } from './now-text.mjs';
-import { drawSteps, statusBadge, stepsFor } from './steps.js';
+import { stepsFor } from './step-text.mjs';
+import { drawSteps, statusBadge } from './steps.js';
 
 const view = id => document.getElementById(id);
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit' });
@@ -17,8 +18,6 @@ class RunPanel {
     this.name = node('h3');
     this.badge = node('span');
     heading.append(this.name, this.badge);
-    this.conditions = node('ul', 'card-conditions');
-    this.conditions.setAttribute('aria-label', '렌더 조건');
     const body = node('div', 'now-body');
     const main = node('div');
     const hero = node('div', 'job-hero');
@@ -38,7 +37,7 @@ class RunPanel {
     main.append(hero, this.meter, stats);
     this.steps = node('ol', 'steps');
     body.append(main, this.steps);
-    this.root.append(heading, this.conditions, body);
+    this.root.append(heading, body);
   }
 
   update({ run, gpu }) {
@@ -46,11 +45,6 @@ class RunPanel {
     const status = run.stale ? 'stale' : 'running';
     if (this.badge.dataset.status !== status) statusBadge(this.badge, status);
     this.root.dataset.status = status;
-    const conditions = conditionSummary(run.conditions);
-    this.conditions.hidden = !conditions.length;
-    if (this.conditions.children.length !== conditions.length) {
-      this.conditions.replaceChildren(...conditions.map(text => node('li', '', text)));
-    }
 
     const steps = stepsFor(run);
     const active = steps.findLast(step => step.status === 'running');
@@ -94,8 +88,17 @@ class NowPanel {
   }
 
   update(item) {
-    this.inner.update(item.job ?? item);
-    this.runId = item.run?.id ?? item.job.current?.runId;
+    if (item.job) this.inner.update(item.job, item.run);
+    else this.inner.update(item);
+    const rows = conditionRows(item.run?.conditions);
+    const key = JSON.stringify(rows);
+    if (key !== this.conditionKey) {
+      this.conditions?.remove();
+      this.conditions = rows.length ? conditionList(rows) : null;
+      if (this.conditions) this.root.firstElementChild.after(this.conditions);
+    }
+    this.conditionKey = key;
+    this.runId = item.run?.id;
     this.root.dataset.runs = this.runId ?? '';
     this.open.hidden = !this.runId;
   }

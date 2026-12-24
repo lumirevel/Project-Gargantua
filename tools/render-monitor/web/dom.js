@@ -11,6 +11,20 @@ export function set(target, text) {
   if (target.textContent !== text) target.textContent = text;
 }
 
+/** Labelled values, one line each; a line too long for its place is cut and has a tooltip. */
+export function conditionList(rows) {
+  const list = node('dl', 'card-conditions');
+  list.setAttribute('aria-label', '렌더 조건');
+  for (const [label, value] of rows) {
+    const text = node('dd', '', value);
+    text.title = value;
+    const row = node('div');
+    row.append(node('dt', '', label), text);
+    list.append(row);
+  }
+  return list;
+}
+
 /** Shows one panel per item, in order. A panel stays the same node while its item stays. */
 export function syncPanels(container, panels, items, make) {
   for (const [id, panel] of panels) {

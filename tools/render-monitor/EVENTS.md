@@ -34,12 +34,14 @@
 
 | 이벤트 | 시점 | 추가 필드 |
 |---|---|---|
+| `run.conditions` | 실행 시작과, 카메라가 노출을 잰 뒤 | `values`: 실제로 쓰는 조건(기본값 포함). 나중 값이 앞의 값을 대신함 |
 | `batch.started` | 묶음 계산 시작 | `batch` |
 | `batch.progress` | 단계가 진행됨. 초당 최대 4번, 단계의 처음과 끝은 항상 | `batch`, `phase`, `done`, `total` |
 | `frame.completed` | 이미지 파일 저장 완료 | `frame`, `file`(파일 이름만) |
 | `batch.completed` | 묶음의 모든 프레임 저장 완료 | `batch`, `elapsedMs`, `phaseMs` |
 | `gpu.retry` | GPU 오류로 일부를 다시 계산 | `phase`, `attempt`, `retries`(누적), `message`(160바이트 이하) |
 
+- `values`의 이름과 단위는 `src/runs/conditions.ts`의 `RunConditions`와 같습니다. `cameraUsed`가 `false`이면 조리개·셔터·ISO가 이미지에 쓰이지 않으며 값도 보내지 않습니다. 한 줄 길이 제한 때문에 여러 이벤트로 나누어 보냅니다.
 - `batch`는 `{first, last}`이며 프레임 번호입니다.
 - `phase`는 `trace`(광선 계산), `refine`(필요한 픽셀만 정밀 계산), `compose`(카메라와 색 처리, 저장)입니다. 없는 단계는 건너뜁니다.
 - `done`과 `total`의 단위는 단계마다 다릅니다(`trace`, `refine`은 광선 수, `compose`는 프레임 수). 비율만 쓰세요.

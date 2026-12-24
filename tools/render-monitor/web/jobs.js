@@ -1,13 +1,14 @@
-import { node, set, syncPanels } from './dom.js';
+import { node, set } from './dom.js';
 import {
   describeCurrent, formatDuration, formatFrameTime, formatPercent, formatTick, frameRange, isShown, timeAxis,
 } from './job-text.mjs';
+import { stepsFor } from './step-text.mjs';
+import { drawSteps } from './steps.js';
 
 const view = id => document.getElementById(id);
 const labels = { running: '실행 중', completed: '완료', idle: '대기', stale: '연결 끊김' };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit' });
 const dayClock = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-const panels = new Map();
 let previousRows = '';
 
 function drawBadge(target, status) {
@@ -139,10 +140,8 @@ export class JobPanel {
     this.meter.setAttribute('aria-label', '전체 진행률');
     this.now = node('div', 'job-now');
     this.nowText = node('p');
-    this.nowMeter = node('progress', 'step-meter');
-    this.nowMeter.max = 1;
-    this.nowMeter.setAttribute('aria-label', '현재 묶음 진행률');
-    this.now.append(this.nowText, this.nowMeter);
+    this.steps = node('ol', 'steps');
+    this.now.append(this.nowText, this.steps);
     const stats = node('dl', 'job-stats');
     [this.time, this.speed, this.gpu, this.retries] = ['남은 시간', '프레임당 시간', '이 작업의 GPU', '다시 계산'].map(label => {
       const cell = node('div');
@@ -155,7 +154,8 @@ export class JobPanel {
     this.root.append(heading, hero, this.meter, this.now, stats, this.chart.root);
   }
 
-  update(job) {
+  /** `run` is the running render of the job. */
+  update(job, run) {
     const { done, total } = job.frames;
     set(this.name, job.name);
     const status = job.current?.stale ? 'stale' : job.status;
@@ -171,19 +171,14 @@ export class JobPanel {
     if (now) {
       set(this.nowText, now.text);
       this.now.dataset.tone = now.tone ?? '';
-      this.nowMeter.hidden = now.fraction === null;
-      if (now.fraction !== null) this.nowMeter.value = now.fraction;
     }
-    if (job.status === 'completed') {
-      set(this.time.label, '걸린 시간');
-      set(this.time.value, job.finishedAt ? formatDuration(Date.parse(job.finishedAt) - Date.parse(job.startedAt)) : '—');
-      set(this.time.note, job.finishedAt ? `${dayClock.format(new Date(job.finishedAt))} 완료` : '');
-    } else {
-      set(this.time.label, '남은 시간');
-      set(this.time.value, job.remainingMs === null ? '—' : formatDuration(job.remainingMs));
-      set(this.time.note, job.remainingMs !== null ? finishTime(job.remainingMs)
-        : job.status === 'running' && !job.current?.stale && job.frameMs === null ? '첫 묶음이 끝나면 표시' : '');
-    }
+    const steps = run ? stepsFor(run) : [];
+    const key = JSON.stringify(steps);
+    if (key !== this.key) this.steps.replaceChildren(...drawSteps(steps));
+    this.key = key;
+    set(this.time.value, job.remainingMs === null ? '—' : formatDuration(job.remainingMs));
+    set(this.time.note, job.remainingMs !== null ? finishTime(job.remainingMs)
+      : job.status === 'running' && !job.current?.stale && job.frameMs === null ? '첫 묶음이 끝나면 표시' : '');
     set(this.speed.value, job.frameMs === null ? '—' : formatFrameTime(job.frameMs));
     set(this.speed.note, job.frameMs === null ? '' : '최근 묶음 3개 기준');
     const gpu = job.current?.stale ? null : job.current?.gpu?.ownUtilization ?? null;
@@ -196,19 +191,13 @@ export class JobPanel {
   }
 }
 
-/** The jobs that do not run: the newest as a panel when it may be `open`, the rest as rows. */
-export function drawJobs(jobs, { open: mayOpen }) {
-  const shown = jobs.filter(isShown);
-  const open = mayOpen ? shown.slice(0, 1) : [];
-  view('jobs').hidden = !shown.length;
-  view('jobs-title').hidden = !open.length;
-  syncPanels(view('job-panels'), panels, open, () => new JobPanel());
-
-  const rest = shown.filter(job => !open.includes(job));
-  const rows = JSON.stringify(rest.map(job => [job.id, job.name, job.status, job.current?.stale, job.frames, job.frameMs]));
+/** The jobs that do not run, as rows. */
+export function drawJobs(jobs) {
+  const rest = jobs.filter(isShown);
+  const rows = JSON.stringify(rest.map(job => [job.id, job.name, job.status, job.current?.stale, job.frames, job.frameMs, job.finishedAt]));
   if (rows === previousRows) return;
   previousRows = rows;
-  view('job-history').hidden = !rest.length;
+  view('jobs').hidden = !rest.length;
   view('job-history-title').textContent = `이전 작업 ${rest.length}개`;
   view('job-rows').replaceChildren(...rest.map(job => {
     const row = node('li');
@@ -216,6 +205,9 @@ export function drawJobs(jobs, { open: mayOpen }) {
     drawBadge(badge, job.current?.stale ? 'stale' : job.status);
     const { done, total } = job.frames;
     const facts = [total === null ? `${done}장` : `${done} / ${total} 프레임`];
+    if (job.status === 'completed' && job.finishedAt) {
+      facts.push(`${dayClock.format(new Date(job.finishedAt))} 완료`, `걸린 시간 ${formatDuration(Date.parse(job.finishedAt) - Date.parse(job.startedAt))}`);
+    }
     if (job.frameMs !== null) facts.push(`프레임당 ${formatFrameTime(job.frameMs)}`);
     row.append(node('strong', '', job.name), node('span', 'muted', facts.join(' · ')), badge);
     return row;
