@@ -12,7 +12,7 @@ settings instead of the light meter of doc 32:
 |---|---|---|
 | `--camera-f-number` | 2...22 | 2 |
 | `--camera-shutter` | seconds or a fraction | 1/60 |
-| `--camera-iso` | 100...25600 | 800 (2400 when metered) |
+| `--camera-iso` | 100...25600 | 400 |
 | `--camera-nd` | 0...40 stops | 0 |
 
     E = 683.002 * L_e * 0.65 * t / N^2 * ISO * 0.18 / 10 * 2^(EV - ND)
@@ -29,11 +29,19 @@ In every exposure mode of this look:
   same light brightens the picture; at the same brightness it has more noise.
 
 The log prints the settings that match the meter, or in manual mode the
-distance from it. Without any of these options the look is that of doc 32.
+distance from it.
+
+ISO 400 is the default in every exposure mode, chosen by eye from the 10 s
+thick-disk video at ISO 400 and 800: grain is just visible in dark areas. The
+sensor then clips at 20x exposure white. Doc 32 was validated at its original
+default of 120x white, which is `--camera-iso 2400`; pass that to repeat it.
 
 ## Checks (one 1080p frame of the thick-disk video, composed from saved HDR)
 
-- Default: identical to doc 32 at the same fixed exposure (max difference 0).
+- `--camera-iso 2400`: identical to doc 32 at the same fixed exposure (max
+  difference 0).
+- Default: identical to the chosen ISO 400 frame (max difference 0), and to an
+  explicit `--camera-iso 400` in metered and manual mode.
 - Twice the shutter time with one stop more ND: identical image.
 - ISO x2 with one stop more ND: mean level 85.78 against 85.69, more noise.
 - ISO x2 alone: the log reports +1.00 stop.
@@ -42,7 +50,7 @@ distance from it. Without any of these options the look is that of doc 32.
   from 3500 K to 12 700 K, so the scene is in absolute units.
 - Out-of-range values, and `--camera-nd` without this mode, are refused.
 
-That frame needs ND 28.3 at f/2, 1/48 s, ISO 800.
+That frame needs ND 27.3 at f/2, 1/48 s, ISO 400 (28.3 at ISO 800).
 
 ## Limits
 

@@ -368,7 +368,7 @@ final class LauncherModel: ObservableObject {
         }
         if let f = one("--camera-f-number") { s.camera.fNumber = f }
         if let t = one("--camera-shutter") { s.camera.shutter = t }
-        if let i = one("--camera-iso") ?? (s.exposure == .manual ? "800" : nil) { s.camera.iso = i }
+        if let i = one("--camera-iso") { s.camera.iso = i }
         s.camera.nd = one("--camera-nd") ?? "0"
         if let e = one("--exposure") { s.exposureValue = e }
         s.bloomRadius = one("--camera-bloom-radius").flatMap(Double.init)
@@ -2748,8 +2748,8 @@ struct ComposerCameraSettings: Equatable {
     static let flags: Set<String> = ["--camera-f-number", "--camera-shutter", "--camera-iso", "--camera-nd"]
     var fNumber = "2"
     var shutter = "1/48"
-    var iso = "2400"
-    var nd = "29.9"
+    var iso = "400"
+    var nd = "27.3"
 
     /// Seconds, from "1/48" or "0.02".
     static func seconds(_ text: String) -> Double? {

@@ -3750,9 +3750,9 @@ Camera / interpreter options:
   --look hdr-rich-mist  (physical lens and sensor, doc 31)
   --lens-mist <0..0.5>  (diffusion filter of these two looks, default 0.10)
   --lens-noise <on|off>  (sensor noise of these two looks, default on)
-  --look cinema-film uses --camera-iso (sensor noise and highlight latitude, default 2400)
+  --look cinema-film uses --camera-iso (sensor noise and highlight latitude, default 400)
       and --camera-f-number (lens, 2..22, default 2). With --exposure-mode photographic
-      these and --camera-shutter set the exposure as well (ISO default 800):
+      these and --camera-shutter set the exposure as well:
   --camera-nd <stops>  (neutral density filter, 0..40, default 0; the log prints the metered value)
   --camera-read-noise <x>
   --camera-shot-noise <x>

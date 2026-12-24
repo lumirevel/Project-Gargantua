@@ -603,10 +603,9 @@ enum ParamsBuilderVisual {
             FileHandle.standardError.write(Data("warn: --camera-flare is only active for cinematic/photo camera profiles\n".utf8))
         }
 
-        // The cinema-film lens is an f/2 design; its other settings follow it.
+        // The cinema-film lens is an f/2 design. ISO 400 is the chosen look (doc 33);
+        // doc 32 was validated at 2400.
         let filmCamera = cinemaFilmLookSelected()
-        let manualExposure = ["photographic", "photo", "camera", "manual-camera"]
-            .contains(stringArg("--exposure-mode", default: "auto").lowercased())
         let lensFNumberDefault: Double = {
             if filmCamera { return 2.0 }
             if let f = cameraCalibration.lensFNumber { return Double(f) }
@@ -615,7 +614,7 @@ enum ParamsBuilderVisual {
             return 8.0
         }()
         let lensFNumberArg = Float(max(0.7, doubleArg("--camera-f-number", default: lensFNumberDefault)))
-        let cameraISOArg = Float(max(1.0, min(409600.0, doubleArg("--camera-iso", default: filmCamera ? (manualExposure ? 800.0 : 2400.0) : 100.0))))
+        let cameraISOArg = Float(max(1.0, min(409600.0, doubleArg("--camera-iso", default: filmCamera ? 400.0 : 100.0))))
         let cameraShutterSecondsArg = Float(max(1e-6, min(3600.0, Self.positiveSecondsArg("--camera-shutter", default: 1.0 / 60.0))))
         // Shutter-time temporal supersampling of the time-dependent source
         // emission (the disk-coordinate heating skin). 1 = off. Geodesics and
