@@ -1,3 +1,4 @@
+import { conditionGroups, conditionSummary } from './condition-text.mjs';
 import { drawJobs } from './jobs.js';
 import { formatLogLine } from './log-text.mjs';
 
@@ -145,7 +146,7 @@ function drawList({ followNewest = false } = {}) {
   const cards = visibleRuns.map(run => {
     const steps = stepsFor(run);
     const key = JSON.stringify([
-      run.id, run.name, run.kind, run.status, run.stale, run.startedAt, run.preview, run.id === selected,
+      run.id, run.name, run.kind, run.status, run.stale, run.startedAt, run.preview, run.conditions, run.id === selected,
       steps.map(step => [step.label, step.status, step.progress?.percent, step.progress?.firstPercent]),
     ]);
     return { run, steps, key };
@@ -193,6 +194,14 @@ function drawList({ followNewest = false } = {}) {
       meta.append(current);
     }
     card.append(heading, meta);
+    const conditions = conditionSummary(run.conditions);
+    if (conditions.length) {
+      const list = element('ul', '');
+      list.className = 'card-conditions';
+      list.setAttribute('aria-label', '렌더 조건');
+      list.append(...conditions.map(text => element('li', text)));
+      card.append(list);
+    }
     if (run.status === 'completed' && run.preview) card.append(thumbnailFor(run));
     if (steps.length) {
       const rows = element('ol', '');
@@ -267,6 +276,15 @@ function drawRun(run) {
   view('exit-code').textContent = run.exitCode ?? '—';
   view('exit-signal').textContent = run.signal ?? '—';
   view('command').textContent = `${run.cwd}\n${JSON.stringify(run.command)}`;
+  const conditions = conditionGroups(run.conditions);
+  view('conditions').hidden = !conditions.length;
+  view('condition-groups').replaceChildren(...conditions.map(([group, rows]) => {
+    const section = element('section', '');
+    const list = element('dl', '');
+    list.append(...rows.flatMap(([label, value]) => [element('dt', label), element('dd', value)]));
+    section.append(element('h4', group), list);
+    return section;
+  }));
   view('stages').replaceChildren(...drawSteps(stepsFor(run), { showRange: true }));
   view('artifacts').replaceChildren(...run.artifacts.map(file => {
     const li = element('li', file.path);

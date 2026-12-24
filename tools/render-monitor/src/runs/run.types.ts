@@ -1,0 +1,58 @@
+import type { GpuLoad, JobReference, RenderProgress } from '../jobs/job.types.js';
+import type { RunConditions } from './conditions.js';
+
+export type RunStatus = 'running' | 'completed' | 'failed';
+export type RunKind = 'render' | 'mock';
+
+export interface Artifact { path: string; status: string; bytes?: number | null; detail?: string | null }
+export interface Stage { name: string; status: 'running' | 'completed' | 'failed' | 'skipped'; phases?: unknown[]; progress?: unknown }
+export interface LogLine { text: string; stream: 'stdout' | 'stderr' }
+
+/** The state of a run as its collector sends it. */
+export interface RunSnapshot {
+  revision: number;
+  name: string;
+  kind?: RunKind | null;
+  cwd: string;
+  command: string[];
+  status: RunStatus;
+  startedAt: string;
+  finishedAt?: string | null;
+  exitCode?: number | null;
+  signal?: string | null;
+  error?: string | null;
+  artifacts: Artifact[];
+  stages: Stage[];
+  progress?: unknown;
+  events?: unknown;
+  logs: LogLine[];
+  job?: JobReference | null;
+  render?: RenderProgress | null;
+  gpu?: GpuLoad | null;
+  preview?: { artifact?: unknown; png?: unknown } | null;
+}
+
+export interface RunRecord extends Omit<RunSnapshot, 'preview' | 'kind'> {
+  id: string;
+  kind?: RunKind;
+  receivedAt: number;
+}
+
+/** A small PNG result, as bytes. `artifact` is its place in the run's artifacts. */
+export interface Preview { artifact: number; bytes: Buffer; width: number; height: number }
+export type PreviewInfo = Omit<Preview, 'bytes'>;
+
+export interface RunSummary extends Pick<RunRecord, 'id' | 'name' | 'status' | 'startedAt' | 'receivedAt' | 'stages' | 'progress' | 'revision'> {
+  stale: boolean;
+  kind: RunKind | 'unknown';
+  pipeline: boolean;
+  preview: PreviewInfo | null;
+  conditions: RunConditions | null;
+  artifacts: Pick<Artifact, 'status'>[];
+}
+
+export interface RunDetail extends RunRecord {
+  stale: boolean;
+  preview: PreviewInfo | null;
+  conditions: RunConditions | null;
+}

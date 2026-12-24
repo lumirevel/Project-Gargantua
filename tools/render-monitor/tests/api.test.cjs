@@ -5,7 +5,7 @@ const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { after, before, test } = require('node:test');
-const { start } = require('../server.cjs');
+const { start } = require('../dist/app.js');
 
 let app, base, scratch, stateDirectory;
 const launcher = path.join(__dirname, '../launch.py');
@@ -296,8 +296,10 @@ test('restarting restores previous cards, logs, and the original PNG', async () 
   // Keep an active dashboard stream attached while stopping the API.
   const stream = await fetch(base + '/api/runs/events');
   const events = stream.text();
+  const stopping = performance.now();
   await app.close();
-  assert.match(await events, /^event: runs\n/);
+  assert.ok(performance.now() - stopping < 1000, 'an open dashboard must not delay the stop');
+  assert.match(await events, /^\n?event: runs\n/);
 
   app = await start(0, stateDirectory);
   base = await app.getUrl();

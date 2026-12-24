@@ -2,10 +2,14 @@
   "name": "blackhole-render-monitor",
   "version": "0.1.0",
   "private": true,
-  "engines": { "node": ">=22.12" },
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
-    "start": "node server.cjs",
-    "test": "python3 -m unittest discover -s tests -p test_report.py && python3 tests/test_isolation.py && python3 tests/test_renderer_events.py && python3 tests/test_pipeline_events.py && node --test tests/api.test.cjs tests/jobs.test.cjs tests/job-text.test.mjs tests/log-text.test.mjs"
+    "build": "tsc",
+    "start": "tsc && node dist/main.js",
+    "test": "tsc && python3 -m unittest discover -s tests -p test_report.py && python3 tests/test_isolation.py && python3 tests/test_renderer_events.py && python3 tests/test_pipeline_events.py && node --test tests/api.test.cjs tests/jobs.test.cjs tests/conditions.test.cjs tests/condition-text.test.mjs tests/job-text.test.mjs tests/log-text.test.mjs"
   },
   "dependencies": {
     "@nestjs/common": "12.7.3",
@@ -13,5 +17,10 @@
     "@nestjs/platform-express": "12.7.3",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "22.19.19",
+    "typescript": "5.9.3"
   }
 }

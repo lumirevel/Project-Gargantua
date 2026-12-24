@@ -51,6 +51,11 @@
       <p id="run-error" class="notice" hidden></p>
       <dl id="process"><dt>종료 코드</dt><dd id="exit-code"></dd><dt>종료 신호</dt><dd id="exit-signal"></dd></dl>
       <details><summary>실행 경로 및 명령</summary><pre id="command"></pre></details>
+      <section id="conditions" class="conditions" aria-labelledby="conditions-title" hidden>
+        <h3 id="conditions-title">렌더 조건</h3>
+        <div id="condition-groups" class="condition-groups"></div>
+        <small class="muted">명령에 적은 값만 보여 줍니다. 적지 않은 값은 렌더러의 기본값을 씁니다.</small>
+      </section>
       <div class="checks">
         <section>
           <h3>파이프라인 단계</h3>

@@ -4,7 +4,7 @@
 
 ## 실행
 
-저장소 루트에서 다음 명령으로 API와 대시보드를 시작합니다. 사용 환경은 macOS, Node.js 22.12 이상, Python 3.10 이상입니다. 이 작업 환경에는 npm 의존성을 오프라인으로 설치했습니다.
+저장소 루트에서 다음 명령으로 API와 대시보드를 시작합니다. 사용 환경은 macOS, Node.js 22.12 이상, Python 3.10 이상입니다. 처음 한 번은 `npm --prefix tools/render-monitor ci`로 의존성을 설치합니다. `start`는 TypeScript를 컴파일한 뒤 서버를 켭니다.
 
 ```sh
 npm --prefix tools/render-monitor start
@@ -40,8 +40,17 @@ BH_ETA_MODE=runtime-linear BH_ETA_RELAY=always \
 launch.py ──실행──> 렌더러 ──stdout·stderr──> runs/<id>/*.log ──┐
     │                  └──이벤트(막히지 않는 파이프)────────────┤
     ├──실행·재시작──> collector.py <────────────────────────────┘
-    └──exit.json──>        └──HTTP──> server.cjs ──SSE──> 대시보드
+    └──exit.json──>        └──HTTP──> NestJS 서버 ──SSE──> 대시보드
 ```
+
+서버(`src/`)는 NestJS 모듈로 나뉩니다. 컴파일 결과는 `dist/`에 생깁니다.
+
+| 폴더 | 역할 |
+|---|---|
+| `runs/` | 실행 API, 받은 상태 검사(파이프), 렌더 조건 읽기, 변경 순서 처리 |
+| `jobs/` | 작업 API, 여러 실행의 프레임·남은 시간 합산 |
+| `events/` | 열려 있는 대시보드로 변경 전달(SSE) |
+| `storage/` | 실행과 작업을 메모리와 JSON 파일에 보관 |
 
 모니터의 장애는 렌더링에 영향을 주지 않습니다. 렌더러는 로그를 파일에 쓰므로 수집기를 기다리지 않습니다.
 
@@ -50,6 +59,10 @@ launch.py ──실행──> 렌더러 ──stdout·stderr──> runs/<id>/*.
 - **API 중단:** 런처의 종료 코드는 렌더 결과만 따릅니다. 최종 상태를 보내지 못하면 다시 보내는 명령(`collector.py <실행 폴더>`)을 출력합니다.
 - **런처 강제 종료:** 렌더링은 계속되고, 수집기는 렌더러가 끝난 뒤 종료 코드를 알 수 없는 실패로 보고합니다.
 - **예외:** `--eta-tty`는 가상 터미널을 런처가 중계하므로, 이 옵션을 쓴 렌더는 런처가 강제 종료되면 stderr 쓰기에 실패할 수 있습니다. 수집기와 API의 장애에는 영향받지 않습니다.
+
+## 렌더 조건
+
+카드에는 크기, 룩, 노출 방식, ISO·조리개·셔터·ND가 나오고, 상세 화면에는 스핀, 질량, 강착률, 카메라 위치와 시간까지 나옵니다. 서버가 `Blackhole` 또는 `run_pipeline.sh` 뒤에 적힌 옵션에서 읽으므로 예전 기록에도 표시됩니다. 명령에 적지 않은 값은 렌더러의 기본값이라 표시하지 않습니다. 여러 렌더를 차례로 돌리는 스크립트처럼 명령에 렌더러가 직접 나오지 않으면 조건도 나오지 않습니다.
 
 ## 작업
 
@@ -101,4 +114,4 @@ API는 루프백에 바인딩하며 최근 실행 최대 50개와 실행별 로�
 npm --prefix tools/render-monitor test
 ```
 
-모의 프로세스로 실행 중·완료·실패, 결과 파일 누락·빈 파일·이전 파일, 비정상 종료 코드, 시그널, 그리고 실제 `pipeline_eta.py`의 TTY/파이프 차이를 확인합니다. `tests/test_isolation.py`는 수집기, 런처, API를 각각 종료하거나 멈춘 상태에서 모의 렌더러가 끝까지 실행되는지 확인합니다. `tests/test_renderer_events.py`는 렌더러의 이벤트 코드만 컴파일해 형식, 전송 간격, 통로가 막히거나 닫힌 경우를 확인합니다(`swiftc` 필요). `tests/test_pipeline_events.py`는 이벤트 통로가 `pipeline_eta.py`를 거쳐 렌더러에 전달되는지 확인합니다. 실제 렌더를 실행하지 않습니다.
+테스트는 먼저 TypeScript를 컴파일합니다. 모의 프로세스로 실행 중·완료·실패, 결과 파일 누락·빈 파일·이전 파일, 비정상 종료 코드, 시그널, 그리고 실제 `pipeline_eta.py`의 TTY/파이프 차이를 확인합니다. `tests/test_isolation.py`는 수집기, 런처, API를 각각 종료하거나 멈춘 상태에서 모의 렌더러가 끝까지 실행되는지 확인합니다. `tests/test_renderer_events.py`는 렌더러의 이벤트 코드만 컴파일해 형식, 전송 간격, 통로가 막히거나 닫힌 경우를 확인합니다(`swiftc` 필요). `tests/test_pipeline_events.py`는 이벤트 통로가 `pipeline_eta.py`를 거쳐 렌더러에 전달되는지 확인합니다. 실제 렌더를 실행하지 않습니다.

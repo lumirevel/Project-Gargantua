@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { describeJob, recordRun, validGpu, validJob, validRender } = require('../jobs.cjs');
+const { describeJob, recordRun } = require('../dist/jobs/job-progress.js');
+const { isGpuLoad, isJobReference, isRenderProgress } = require('../dist/jobs/job-validation.js');
 
 // Times of the 10 s thick-disk video, 2026-12-24 (1080p, 12 frames a batch).
 const PHASES = { trace: 547_100, refine: 97_700, compose: 8_300 };
@@ -54,9 +55,9 @@ test('the last batch says how much time a share of the rays takes', () => {
   for (const [done, share] of [[0, 0], [25, 0.01], [500, 0.2], [775, 0.585], [1000, 0.9]]) {
     assert.ok(Math.abs(at(done) - share) < 1e-9, `${done}: ${at(done)}`);
   }
-  assert.ok(validRender(before.render));
+  assert.ok(isRenderProgress(before.render));
   before.render.batches[0].curves = { trace: trace.toReversed() };
-  assert.ok(!validRender(before.render));
+  assert.ok(!isRenderProgress(before.render));
 });
 
 test('only the last batch keeps its curves', () => {
@@ -119,13 +120,13 @@ test('a run that sends no events still gives its job a result', () => {
 });
 
 test('bad jobs and render states are refused', () => {
-  assert.ok(validJob({ id: 'thickdisk-10s', name: '두꺼운 원반', frames: 300 }));
+  assert.ok(isJobReference({ id: 'thickdisk-10s', name: '두꺼운 원반', frames: 300 }));
   for (const bad of [{ id: '../x', name: 'x', frames: 1 }, { id: 'x', name: 'x', frames: 0 }, { id: 'x', frames: 1 }]) {
-    assert.ok(!validJob(bad));
+    assert.ok(!isJobReference(bad));
   }
-  assert.ok(validRender(run('a', 0, 12, { elapsedMs: 1 }).render));
-  assert.ok(validGpu({ utilization: 98, average: 90, memoryBytes: 5e9 }));
-  assert.ok(!validGpu({ utilization: 101, average: 90, memoryBytes: 0 }));
-  assert.ok(!validRender({ ...run('a', 0, 12).render, phase: { name: 'paint', done: 0, total: 1 } }));
-  assert.ok(!validRender({ ...run('a', 0, 12).render, frames: { first: 0, done: 2, total: 1 } }));
+  assert.ok(isRenderProgress(run('a', 0, 12, { elapsedMs: 1 }).render));
+  assert.ok(isGpuLoad({ utilization: 98, average: 90, memoryBytes: 5e9 }));
+  assert.ok(!isGpuLoad({ utilization: 101, average: 90, memoryBytes: 0 }));
+  assert.ok(!isRenderProgress({ ...run('a', 0, 12).render, phase: { name: 'paint', done: 0, total: 1 } }));
+  assert.ok(!isRenderProgress({ ...run('a', 0, 12).render, frames: { first: 0, done: 2, total: 1 } }));
 });
