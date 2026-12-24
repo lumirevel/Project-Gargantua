@@ -1,7 +1,7 @@
 # 33. Manual exposure for `cinema-film`
 
 Status: contract v1 below passed on all ten gates (2026-12-25), on
-`interp/sensor-iso`; not merged. Interpreter only; no physics, no packed ABI
+`interp/sensor-iso`, merged into `wip/2026-07-snapshot`. Interpreter only; no physics, no packed ABI
 change.
 
 ## What it does
