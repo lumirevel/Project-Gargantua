@@ -12,6 +12,26 @@ npm --prefix tools/render-monitor start
 
 [로컬 대시보드](http://127.0.0.1:3737/)를 열어 둡니다. 서버가 켜져 있는 동안 GUI에서 시작한 렌더와 `run_pipeline.sh`로 시작한 렌더는 자동으로 나옵니다.
 
+## 항상 켜 두기
+
+`service.sh`는 서버를 macOS 서비스로 등록합니다. 로그인할 때 자동으로 켜지고, 꺼지면 다시 켜집니다. 직접 켠 서버가 있으면 먼저 끄세요.
+
+```sh
+tools/render-monitor/service.sh install
+```
+
+`status`는 상태를 보여 주고, `uninstall`은 서비스를 끄고 등록을 지웁니다(실행 기록은 남습니다). 서비스는 `~/Library/Application Support/Blackhole Render Monitor Server`에 복사한 파일로 실행되므로, 서버나 화면 코드를 고친 뒤에는 `install`을 다시 실행해야 반영됩니다. 서버 로그는 `~/Library/Logs/blackhole-render-monitor.log`에 있습니다.
+
+## 휴대폰에서 보기
+
+서버는 이 Mac에서만 접속을 받고 로그인 기능이 없으므로 인터넷에 직접 공개하지 마세요. Mac과 휴대폰에 [Tailscale](https://tailscale.com)을 설치하고 같은 계정으로 로그인한 뒤, 내 기기에서만 열리는 주소를 만듭니다.
+
+```sh
+/Applications/Tailscale.app/Contents/MacOS/Tailscale serve --bg --http=80 3737
+```
+
+끄려면 같은 명령에서 `--bg --http=80 3737`을 `--http=80 off`로 바꿉니다. 기기 사이의 통신은 Tailscale이 암호화합니다.
+
 ## 자동 연결
 
 `run_pipeline.sh`와 GUI가 쓰는 `run_scene.sh`는 시작할 때 서버(3737 포트)가 켜져 있는지 봅니다. 켜져 있으면 `attach.py`를 거쳐 다시 시작하고, 꺼져 있으면 평소처럼 실행됩니다.
