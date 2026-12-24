@@ -183,7 +183,9 @@ extension ParamsBuilder {
                 // EXPERIMENTAL: the KS volume route (profile 8, which never
                 // reads the hot crescent) carries --disk-cloud-relief here.
                 Float(config.ksVolumeAspect > 0.0 ? config.ksVolumeRelief : config.pcdHotCrescentArg),
-                Float(config.pcdDebugFieldID),
+                // The debug selector is profile 6 only; this route carries
+                // --disk-cloud-detail here.
+                Float(config.ksVolumeAspect > 0.0 ? config.ksVolumeDetail : Double(config.pcdDebugFieldID)),
                 Float(config.ksVolumeAspect),      // KS-VOL-4 kappa_c (0 = off)
                 Float(config.ksVolumeColumnNorm)   // KS-VOL-4 tau0 * w
             ),

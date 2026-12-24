@@ -2000,6 +2000,22 @@ static inline float4 disk_mri_eddy_mode_v1(uint gen, uint key, uint n, bool phys
     return float4(kr, m, w, hP);
 }
 
+// The same spectrum continued from k = 128 to 2048, at the same number of modes
+// per octave (--disk-cloud-detail).  Not in the mode table.
+constant uint kMriEddyFineModes = 16u;
+constant float kMriEddyFineLife = 0.5;       // orbits
+constant float kMriEddyFineKPhiScale = 0.5;
+static inline float4 disk_mri_eddy_fine_mode_v1(uint gen, uint key, uint n,
+                                                float mOuter) {
+    uint i = (24u + n) * 4u;
+    float k = 128.0 * exp(disk_mri_eddy_hash01(gen, key, i) * 2.7725887222);  // ln 16
+    float ang = 6.283185307179586 * disk_mri_eddy_hash01(gen, key, i + 1u);
+    float m = floor(kMriEddyFineKPhiScale * k * sin(ang) + 0.5);
+    if (abs(m) < 1.0) m = (sin(ang) >= 0.0) ? 1.0 : -1.0;
+    float w = pow(k, -0.3333333) * (m * m / (m * m + mOuter * mOuter));
+    return float4(k * cos(ang), m, w, disk_mri_eddy_hash01(gen, key, i + 2u));
+}
+
 // Per-frame mode table (texture, rgba32f, kMriEddyModeTableWidth x
 // kMriEddyModeTableHeight): texel (layer * 24 + n, band * G + gi) holds
 // disk_mri_eddy_mode_v1 of generation genHi - G + 1 + gi, genHi the

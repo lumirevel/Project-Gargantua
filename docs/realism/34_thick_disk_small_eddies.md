@@ -1,0 +1,161 @@
+# 34. Small eddies in the thick disk (`--disk-cloud-detail`)
+
+Status: DRAFT, contract v1 not fixed. Prototype on
+`physics/thick-disk-small-eddies`, opt-in, not validated and not a default.
+Physics only; no look, exposure or tone change. No packed ABI change.
+
+## Why
+
+The thick disk of doc 32 looks combed: long smooth streaks, no fine structure.
+Two causes were measured.
+
+- **The density had no structure below 2 H.** Density relief used the heating
+  field, which is smoothed below 2 H (H = disk scale height) because radiation
+  diffuses through the photosphere. Diffusion smooths temperature, not density.
+  In our stratified MRI boxes about 95 % of the density variance at
+  |z| = 1.5 to 2 H is at wavelengths below 2 H, and 55 to 60 % below 1 H.
+- **The basis stopped at k = 80 per radian.** That is a limit of the 24 modes,
+  not physics. At r = 60 M nothing smaller than about 5 H could appear.
+
+## What the option does
+
+`--disk-cloud-detail L` (0 = off, else 0.1 to 2, in scale heights; 0.25 is the
+value under test). It needs the Kerr-Schild volume with `--disk-cloud-relief`.
+
+- 16 more waves per layer continue the spectrum from k = 128 to 2048 with the
+  same k^(-1/3) amplitude law.
+- Heating: cut only by the 2 H photospheric filter. The k <= 80 limit is gone.
+- Density relief: its own sum of the same waves, cut at L instead of 2 H, with
+  unit variance. The relief strength itself is unchanged.
+- The new waves live 0.5 orbit instead of 2, with k_phi scale 0.5. With the old
+  clock, shear drew them out to 8 : 1 at 4 degrees.
+- The ray sub-step shrinks with L.
+
+## What supports it, and what does not
+
+| Item | Status |
+|---|---|
+| Heating kept down to 2 H | existing physics rule; only the numerical limit is removed |
+| Density structure below 2 H exists | measured in our MRI boxes |
+| Spectrum and shape of that structure | measured, but lifetime 0.5 and k_phi 0.5 were **tuned** to one run, so a new run must test them |
+| Cut at 0.25 H | where a 32 cells/H box still resolves waves (8 cells). Real disks may go finer |
+| Structure above 1 H | not tested: the box is 2 H wide |
+| **Relief strength 1.0** | **assumption, not validated here.** Our gas-pressure boxes give 0.10 to 0.15 in ln rho. 1.0 follows the roughly tenfold density fluctuations outside 2 H reported for a radiation-pressure box (Blaes, Hirose & Krolik 2007). Older than this option and unchanged by it |
+| Density and heating share waves and phases | assumption, as before |
+
+## Characterization (not scored)
+
+Model at spin 0.9, 0.1 Eddington, L = 0.25, in patches of the box's own size
+(2 H x 4 H, 32 cells per H), against boxes `rel32_q1.9_s1` and `hc_q1.9_s1` at
+|z| = 1.5, 2, 2.5 H. Same taper and code. Wavelengths below 1 H only.
+
+| | 1 to 1/2 H | 1/2 to 1/4 H | below 1/4 H | axis ratio | tilt |
+|---|---|---|---|---|---|
+| box `rel32` (6 times) | 0.66 | 0.27 | 0.06 | 5.0 +- 0.6 | 12.4 deg |
+| box `hc` (9 times) | 0.61 | 0.31 | 0.07 | 4.8 +- 0.7 | 12.2 deg |
+| model r = 8 M | 0.60 | 0.34 | 0.06 | 3.1 | 10.4 deg |
+| model r = 10 M | 0.61 | 0.34 | 0.06 | 3.4 | 10.6 deg |
+| model r = 20 M | 0.69 | 0.27 | 0.04 | 3.6 | 12.7 deg |
+| model r = 30 M | 0.73 | 0.23 | 0.04 | 3.9 | 11.5 deg |
+| model r = 40 M | 0.72 | 0.25 | 0.03 | 4.0 | 12.3 deg |
+| model r = 60 M | 0.75 | 0.24 | 0.02 | 4.7 | 11.0 deg |
+
+The model's eddies are somewhat rounder than the simulated ones near the hole.
+Including waves above 1 H, its share above 1 H grows from 0.35 at 8 M to 0.61
+at 60 M, against 0.39 to 0.43 in the boxes.
+
+GPU field against the separate float64 Python port, 20 000 random points:
+
+| Source times | density rms | p99 | max |
+|---|---|---|---|
+| 0 to 2000 M | 8.1e-4 | 3.1e-3 | 1.7e-2 |
+| 0 to 5000 M | 2.0e-3 | 7.9e-3 | 2.7e-2 |
+
+Port, r = 4 to 120 M: density field variance 0.98 to 1.04; mean density factor
+0.997 to 1.010 (1.023 +- 0.007 at 120 M, where the time span holds few eddy
+lifetimes); mean heating 1.000 to 1.003 (1.016 at 120 M); no seam at 2 pi.
+
+Renders of `scenes/thick_disk_1080p.json` at small size, linear light, per
+output pixel, option 0.25 against off unless stated:
+
+| Check | Result |
+|---|---|
+| Option off | image byte-identical to the build before the change |
+| Ray sub-step halved (option on) | mean +0.01 %, rms 1.2 %, p99 4.9 % |
+| Mean light, hero view | +7.4 % |
+| Mean light, face-on | +2.9 % (rings between +1.3 and +6.6 %), one moment only |
+| Relief 0.3 instead of 1.0 (option on) | mean -12 %, rms 0.47 in ln |
+| Cost, 640x360 output at 4 samples | 53 s off, 125 to 135 s on: 2.4x |
+| Three frames 0.0476 apart, on: median change per frame | 0.0067 in ln |
+| same, second difference | median 0.0007; above 0.1 in 0.12 % of the pixels, around the edge of the shadow (off: 0.02 %) |
+| Failed ray terminals | 0 |
+
+The relief row shows how much the picture depends on the unvalidated strength.
+Mean light is not a conservation test: visible light is not proportional to
+heating, so gate D3 tests the heating itself.
+
+The two small face-on frames hung the GPU at tile size 64, with the option off
+too, and rendered at tile size 16.
+
+Resolution of the boxes. Heating maps of q = 1.5 boxes from orbit 8.5 on, share
+of variance above 1 H, 1 to 1/2, 1/2 to 1/4 and below 1/4 H: 0.46, 0.36, 0.14,
+0.04 at 32 cells per H (one run) and 0.44, 0.36, 0.15, 0.055 at 64 (mean of two
+runs). The stress was 16 to 43 % higher at 64. Density cubes exist at 32 only.
+
+## Contract v1 (draft, not fixed)
+
+Parent: `24d778d`. Scored settings: relief 1.0, L = 0.25 unless stated. No
+radius, view or simulation run below was used above.
+
+Before the run: the science ledger and render metadata name L, the lifetime and
+k_phi values, and state that the relief strength is an assumption; the scene
+key is documented; the checks are scripts, hashed before the run.
+
+- **D1 off is unchanged.** Parent and new binary agree byte for byte in image
+  and linear light, without the option and with `--disk-cloud-detail 0`: the
+  thick scene, the thick scene with relief 0, a volume with
+  `--mri-eddy-physics v1` and porosity, and the thin `mri-eddy-thin-disk-v1`
+  disk.
+- **D2 the GPU computes this model.** Against the float64 port, 20 000 random
+  points for source times 0 to 5000 M, in three settings: spin 0.3, 0.7, 0.95;
+  0.05, 0.1, 0.2 Eddington; L = 0.5, 0.25, 0.2. Density field rms <= 4e-3 and
+  p99 <= 1.6e-2.
+- **D3 means and continuity.** Port at r = 5, 12, 25, 50 M over at least 100
+  eddy lifetimes: density field variance 0.9 to 1.1, mean density factor within
+  3 % of 1, mean heating within 2 % of 1. Seam at 2 pi <= 1e-6; co-moving
+  change <= 0.02 per 1/4000 orbit.
+- **D4 shape against an unseen simulation.** New box `rel32_q1.9_s2` (new seed,
+  32 cells per H, 14 orbits, at least five cubes from orbit 10 on). Model
+  patches at r = 12, 16, 25, 50 M, at least 96 each, wavelengths below 1 H,
+  |z| = 1.5, 2, 2.5 H. At every radius, model over box:
+  - power at 1/2 to 1/4 H relative to 1 to 1/2 H: 0.5 to 2;
+  - axis ratio: 0.55 to 1.5;
+  - tilt: within 5 degrees.
+
+  Control: the present field (option off) must fail the first of these. If it
+  passes, the test cannot tell the two apart and the gate fails.
+- **D5 step size.** Two new views (camera 65, 18 with fov 34 and spin 0.8;
+  camera 40, 10 with fov 44 and spin 0.3): sub-step halved, mean within 0.2 %,
+  rms <= 2.5 %, p99 <= 8 %.
+- **D6 health.** 0 failed terminals and no non-finite pixel in every scored
+  render.
+- **D7 motion.** 1080p at 4 samples, three frames 0.0476 apart starting at
+  t = 900: median second difference <= 0.3 of the median change per frame;
+  second difference above 0.1 in at most 0.3 % of the disk pixels.
+- **D8 cost.** 1080p at 4 samples, nothing else running: at most 3 times the
+  same frame without the option.
+- **D9 refusal and record.** Non-zero exit and no image for L = 0.05, 3 and -1,
+  without relief, and without the volume. Metadata carries the entries above.
+- **D10 front ends.** Scene file, `run_pipeline.sh` and typed options give the
+  same image.
+
+A render with a cancelled GPU tile is rerun, at most three tries. Thresholds do
+not change after a result; a miss needs a new contract version.
+
+Not covered even if it passes: **the relief strength**, structure above 1 H or
+below 1/4 H, other shear rates than q = 1.9, radiation-pressure turbulence,
+adaptive SSAA, the preview server, long videos, and whether the picture looks
+right (Lumi decides that).
+
+A separate test runs a radiation-pressure box for the strength. It is not part
+of this contract, and its result does not change these gates.

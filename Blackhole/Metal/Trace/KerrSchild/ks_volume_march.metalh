@@ -49,6 +49,7 @@ static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
     // pcdSourceC.x is the profile-5/6 hot crescent elsewhere; the host packs
     // --disk-cloud-relief there on this route (profile 8 never reads it).
     m.reliefSigma = (!v2 || m.porosity > 1e-4) ? 0.0 : clamp(P.pcdSourceC.x, 0.0, 2.0);
+    m.detail = (m.reliefSigma > 1e-4) ? max(P.pcdSourceC.y, 0.0) : 0.0;
     // Radiation-table medium (mriEddyPhysicsVersion 3): filled from the
     // texture header by kerr_ks_volume_table_header_v1.
     m.tableMode = 0u;
@@ -167,6 +168,7 @@ static inline bool trace_kerr_ks_volume_march_v1(
                                                  medium.slab.hCap));
                     }
                 }
+                if (medium.detail > 0.0) hS *= min(2.0 * medium.detail, 1.0);
                 float ds = kerr_ks_volume_substep_v1(
                     sEnd - s, dsTry, hS, length(vs), floorDs);
                 float sMid = s + 0.5 * ds;
@@ -213,6 +215,7 @@ static inline bool trace_kerr_ks_volume_march_v1(
                 fld.dn = 0.0;
                 fld.vn = 1.0;
                 fld.valid = 0u;
+                fld.gDensity = 0.0;
                 fld.tNT = disk_thin_surface_teff(bl.r * massLen, P);
                 fld.hRatio = ((medium.physV2 & 1u) != 0u)
                     ? disk_mri_eddy_h_ratio_v2(bl.r, medium.slab.rInH, medium.slab.a)
@@ -220,11 +223,13 @@ static inline bool trace_kerr_ks_volume_march_v1(
                 if (field) {
                     float phiBL = fmod(bl.phi, 2.0 * M_PI);
                     if (phiBL < 0.0) phiBL += 2.0 * M_PI;
-                    float dn = 0.0, vn = 1.0;
+                    float dn = 0.0, vn = 1.0, gd = 0.0;
                     if (disk_mri_eddy_field_table_v1(bl.r, phiBL, bl.t - observerT,
-                                                     P, dn, vn, modeTable, tableTex)) {
+                                                     P, dn, vn, modeTable, tableTex,
+                                                     medium.detail, gd)) {
                         fld.dn = dn;
                         fld.vn = vn;
+                        fld.gDensity = gd;
                         fld.valid = 1u;
                     }
                 }

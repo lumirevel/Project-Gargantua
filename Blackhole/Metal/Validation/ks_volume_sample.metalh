@@ -48,6 +48,7 @@ kernel void kerrKSVolumeSampleProbeV1(
     medium.physV2 = 0u;          // probes check the v1 sample
     medium.hEnvelope = 1.0;
     medium.reliefSigma = 0.0;
+    medium.detail = 0.0;
     medium.tableMode = 0u;
     medium.tableNR = 0u;
     medium.tableNTheta = 0u;

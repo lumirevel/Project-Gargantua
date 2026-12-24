@@ -1303,6 +1303,18 @@ enum ParamsBuilder {
     // fluctuations there, no holes).  0 = off.  Exclusive with porosity,
     // which cuts holes instead.
     let ksVolumeReliefArg = doubleArg("--disk-cloud-relief", default: 0.0)
+    // EXPERIMENTAL: --disk-cloud-detail L adds the turbulence below the basis
+    // limit (k = 80 per radian): heating down to the photospheric filter (2 H),
+    // density relief down to L scale heights.  0 = off.
+    let ksVolumeDetailArg = doubleArg("--disk-cloud-detail", default: 0.0)
+    if cliArguments.contains("--disk-cloud-detail") {
+        if !(ksVolumeDetailArg == 0.0 || (0.1...2.0).contains(ksVolumeDetailArg)) {
+            fail("--disk-cloud-detail must be 0 (off) or in [0.1, 2] scale heights", code: 2)
+        }
+        if !ksVolumeEnabled || !(ksVolumeReliefArg > 1e-4) {
+            fail("--disk-cloud-detail needs the KS volume with --disk-cloud-relief", code: 2)
+        }
+    }
     let ksVolumeTau0 = doubleArg("--disk-cloud-optical-depth", default: 0.0)
     if ksVolumeEnabled {
         if realismProfileID != 8 {
@@ -1550,6 +1562,7 @@ enum ParamsBuilder {
         config.ksVolumeColumnNorm = ksVolumeEnabled ? ksVolumeTau0 * ksVolumeColumnNorm : 1.0
         config.ksVolumeTau0 = ksVolumeEnabled ? ksVolumeTau0 : 0.0
         config.ksVolumeRelief = ksVolumeEnabled ? ksVolumeReliefArg : 0.0
+        config.ksVolumeDetail = ksVolumeDetailArg
         config.mriEddyPhysicsVersion = mriEddyPhysicsVersion
         config.thinLimbLawMode = thinLimbLawMode
         config.spectralEncoding = spectralEncoding

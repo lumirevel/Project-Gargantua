@@ -282,6 +282,7 @@ struct ResolvedRenderConfig {
     var ksVolumeColumnNorm: Double = 1.0   // KS-VOL-4: tau0 * w(p, kappa_c)
     var ksVolumeTau0: Double = 0.0         // KS-VOL-4: raw --disk-cloud-optical-depth (ledger)
     var ksVolumeRelief: Double = 0.0       // EXPERIMENTAL: --disk-cloud-relief, surface sigma of ln rho
+    var ksVolumeDetail: Double = 0.0       // EXPERIMENTAL: --disk-cloud-detail, smallest density structure in H; 0 = off
     var mriEddyPhysicsVersion: Int = 1     // --mri-eddy-physics v1|v2 (profile 8 field and KS volume); 3 = radiation table on the KS volume
     // EXPERIMENTAL: --disk-radiation-table (KS volume medium from a radiative GRMHD table)
     var radiationTablePath: String = ""

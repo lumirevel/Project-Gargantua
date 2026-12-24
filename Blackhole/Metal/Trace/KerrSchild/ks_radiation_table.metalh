@@ -78,6 +78,7 @@ static inline bool kerr_ks_volume_table_header_v1(
     m.physV2 = 0u;
     m.hEnvelope = 1.0;
     m.reliefSigma = 0.0;
+    m.detail = 0.0;
     m.porosity = 0.0;
     m.sigmaTurb = 0.0;
     m.tau0 = 1.0;

@@ -40,6 +40,7 @@ struct KerrKSVolumeMediumV1 {
     uint physV2;
     float hEnvelope;         // slab support = zMaxInH * H_N; physical u <= zMaxInH / hEnvelope
     float reliefSigma;       // surface-layer sigma of ln rho (--disk-cloud-relief); 0 = off
+    float detail;            // smallest density structure in H (--disk-cloud-detail); 0 = off
     // EXPERIMENTAL (exp/super-eddington-scattering): radiation-table medium
     // (mriEddyPhysicsVersion 3, --disk-radiation-table).  0 = off.  The
     // table header row of the disk atlas texture fills the rest.
@@ -59,6 +60,7 @@ struct KerrKSVolumeFieldV1 {
     uint valid;    // 0: field undefined there (smooth, F = 1)
     float tNT;     // T_NT(r) in K (disk_thin_surface_teff)
     float hRatio;  // H / H_N (disk_mri_eddy_h_ratio_v2); 1 when physV2 & 1 is off
+    float gDensity;  // unit-variance density field; dn / sqrt(vn) without --disk-cloud-detail
 };
 
 constant uint KerrKSVolumeSampleInsideV1 = 0u;
@@ -339,7 +341,7 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
         column = kerr_ks_volume_clump_column_v1(gN, zp, medium.aspect, u, uMax);
     } else if (medium.reliefSigma > 1e-4 && field.valid != 0u &&
                field.vn > 0.0 && isfinite(field.vn) && isfinite(field.dn)) {
-        float gN = field.dn / sqrt(field.vn);
+        float gN = field.gDensity;
         clump = kerr_ks_volume_relief_f_v2(gN, u, medium.reliefSigma);
         column = kerr_ks_volume_relief_column_v2(gN, medium.reliefSigma, u, uMax);
     } else {

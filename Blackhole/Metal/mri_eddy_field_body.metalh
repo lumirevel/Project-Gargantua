@@ -45,7 +45,8 @@ static inline bool disk_mri_eddy_field_table_v1(float rM, float phi, float tSlow
                                                 constant Params& P,
                                                 thread float& dn, thread float& vn,
                                                 bool useTable,
-                                                texture2d<float, access::sample> modeTex) {
+                                                texture2d<float, access::sample> modeTex,
+                                                float detail, thread float& gDensity) {
 #else
 static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                                           constant Params& P,
@@ -108,6 +109,18 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
     // Radiative diffusion through the tau ~ 1 layer erases horizontal
     // structure below ~2H: k_cut = 2 pi r / (2 H) per ln r (or per radian).
     float kCut = clamp(3.14159265 / hOverR, 8.0, 80.0);
+#if MRI_EDDY_FIELD_TABLE
+    // --disk-cloud-detail L: the basis reaches k = 2048, so the heating is cut
+    // by the photospheric filter alone (above, k <= 80 is a limit of the basis,
+    // not physics: it is 5 H at r = 60 M).  Diffusion smooths temperature, not
+    // density: the density field keeps structure down to L scale heights.
+    bool fine = detail > 0.0;
+    float kCutD = 1.0, dDensity = 0.0, varDensity = 0.0;
+    if (fine) {
+        kCut = clamp(3.14159265 / hOverR, 8.0, 2048.0);
+        kCutD = clamp(twoPi / (detail * hOverR), 8.0, 2048.0);
+    }
+#endif
     // Mode wavenumbers (disk_mri_eddy_mode_v1) must not depend on r: m = round(k sin(theta)) would
     // jump wherever k(r) crosses a half-integer and print radial seams.  The
     // basis spans the full range once; H/r only enters through the damping.
@@ -164,11 +177,45 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
 #endif
                 varDamped += 0.5 * amp * amp * damp * damp;
                 varRef += 0.5 * amp * amp;
+#if MRI_EDDY_FIELD_TABLE
+                if (fine) {
+                    float ad = amp * exp(-0.5 * kEff2 / (kCutD * kCutD));
+                    dDensity += ad * sin(phase);
+                    varDensity += 0.5 * ad * ad;
+                }
+#endif
             }
+#if MRI_EDDY_FIELD_TABLE
+            // Small eddies live half an orbit, not two: with the long clock shear
+            // draws them out to 8 : 1 at 4 deg, where the stratified MRI boxes
+            // give about 4 : 1 at 12 deg (docs/realism/34).
+            float tauF = kMriEddyFineLife * twoPi / max(omegaBand, 1e-6);
+            float sF = tM / tauF + bandOffset + 0.5 * float(layer);
+            float envF = sin(3.14159265 * (sF - floor(sF))) * bandW;
+            float ageF = (sF - floor(sF)) * tauF;
+            uint genF2 = as_type<uint>(int(floor(sF)));
+            for (uint n = 0u; fine && n < kMriEddyFineModes; ++n) {
+                float4 md = disk_mri_eddy_fine_mode_v1(genF2, key, n, mOuter);
+                float krEff = md.x + md.y * ageF * shearRate;
+                float kEff2 = krEff * krEff + md.y * md.y;
+                float amp = envF * md.z;
+                float s1 = sin(twoPi * md.w + md.x * lnr + md.y * (phi - omega * ageF));
+                float ah = amp * exp(-0.5 * kEff2 / (kCut * kCut));
+                float ad = amp * exp(-0.5 * kEff2 / (kCutD * kCutD));
+                delta += ah * s1;
+                varDamped += 0.5 * ah * ah;
+                varRef += 0.5 * amp * amp;
+                dDensity += ad * s1;
+                varDensity += 0.5 * ad * ad;
+            }
+#endif
         }
     }
     if (!(varRef > 1e-12)) return false;
     dn = delta / sqrt(varRef);
     vn = varDamped / varRef;
+#if MRI_EDDY_FIELD_TABLE
+    gDensity = (fine && varDensity > 1e-12) ? dDensity / sqrt(varDensity) : dn / sqrt(vn);
+#endif
     return isfinite(dn) && isfinite(vn) && vn > 0.0;
 }
