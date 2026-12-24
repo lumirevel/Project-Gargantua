@@ -54,13 +54,26 @@ enum RenderPhysicalCamera {
         var spec = PhysicalCameraSpec()
         var exposure = params.exposure
         if config.physicalCameraFilm {
-            spec.saturation = 120
+            // The sensor clips 40x above exposure white at EI 800, as digital
+            // cinema cameras do; a lower index collects more light per unit
+            // of exposure, so it has less noise and less highlight latitude.
+            spec.saturation = 40 * Double(config.cameraISOArg) / 800
+            spec.fNumber = Double(config.cameraFNumberArg)
             // Cinema film look (doc 32): the camera meters the frame itself, so
             // the exposure does not depend on the histogram range of the route.
             // --exposure and the fixed modes keep their value.
+            let p95 = metered || config.exposureModeID == 2 ? PhysicalCameraLens.litLuminance(pixels, count: width * height) ?? 1 : 1
             if metered {
-                let p95 = PhysicalCameraLens.litLuminance(pixels, count: width * height) ?? 1
                 exposure = Float(3 * pow(2, config.exposureEVArg)) / p95
+            }
+            // What the meter says, in the settings of the manual mode (doc 33).
+            let settings = String(format: "f/%g, 1/%g s, ISO %g", config.cameraFNumberArg, 1 / config.cameraShutterSecondsArg, config.cameraISOArg)
+            if metered {
+                print(String(format: "camera meter: this exposure is %@, ND %.2f stops", settings, log2(config.photographicExposureScale / exposure)))
+            } else if config.exposureModeID == 2 {
+                let over = Double(log2(p95 / 3))
+                print(String(format: "camera meter: %@, ND %.2f stops is %+.2f stops from the metered exposure (ND %.2f)",
+                             settings, config.physicalCameraND, over, config.physicalCameraND + over))
             }
             let gain = metered ? exposure : 1, bound = SIMD4<Float>(repeating: 1e6)
             for i in 0..<(width * height) {

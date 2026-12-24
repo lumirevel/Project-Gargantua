@@ -1747,8 +1747,20 @@ enum ParamsBuilder {
             guard noise == "on" || noise == "off" else { fail("--lens-noise must be on or off (got \(noise))") }
             config.physicalCameraMist = mist
             config.physicalCameraNoise = noise == "on"
+            if config.physicalCameraFilm {
+                guard (2...22).contains(cameraFNumberArg) else { fail("--look cinema-film has an f/2 lens; --camera-f-number must be within 2...22 (got \(cameraFNumberArg))") }
+                guard (100...25600).contains(cameraISOArg) else { fail("--look cinema-film needs --camera-iso within 100...25600 (got \(cameraISOArg))") }
+            }
         } else if cliArguments.contains("--lens-mist") || cliArguments.contains("--lens-noise") {
             fail("--lens-mist and --lens-noise need --look cinema-film or hdr-rich-mist")
+        }
+        if cliArguments.contains("--camera-nd") {
+            let nd = doubleArg("--camera-nd", default: 0)
+            guard config.physicalCameraFilm, config.exposureModeID == 2 else {
+                fail("--camera-nd needs --look cinema-film with --exposure-mode photographic")
+            }
+            guard nd >= 0, nd <= 40 else { fail("--camera-nd must be within 0...40 stops (got \(nd))") }
+            config.physicalCameraND = nd
         }
         config.cameraFNumberArg = cameraFNumberArg
         config.cameraISOArg = cameraISOArg

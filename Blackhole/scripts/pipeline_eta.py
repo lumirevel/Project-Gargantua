@@ -570,7 +570,7 @@ def main() -> int:
             if ingest_progress(line, now_line):
                 continue
             buffer_line(line)
-            if args.relay_output == "always":
+            if args.relay_output == "always" or line.startswith("camera meter:"):
                 clear_status()
                 sys.stdout.write(f"[{args.stage}] {line}")
                 if not line.endswith("\n"):

@@ -283,7 +283,7 @@ final class LauncherModel: ObservableObject {
         guard let matterFlags = matter.flags else { return (nil, matter.error) }
         return (Composer.sceneFlags(state, matter: composerMatter, camera: composerCamera,
                                     skyCatalog: sceneSkyCatalogPath)
-                + matterFlags + state.sceneExtraFlags, nil)
+                + matterFlags + state.carriedFlags, nil)
     }
 
     /// The composition the warm preview shows: one still frame.
@@ -361,7 +361,15 @@ final class LauncherModel: ObservableObject {
         default: s.presentation = .cinema
         }
         s.look = one("--look").flatMap(ComposerLook.from) ?? .hdrRichBloom
-        s.exposureFixed = one("--exposure-mode")?.lowercased() == "fixed"
+        switch one("--exposure-mode")?.lowercased() {
+        case "fixed": s.exposure = .fixed
+        case "photographic", "photo", "camera", "manual-camera": s.exposure = .manual
+        default: s.exposure = .auto
+        }
+        if let f = one("--camera-f-number") { s.camera.fNumber = f }
+        if let t = one("--camera-shutter") { s.camera.shutter = t }
+        if let i = one("--camera-iso") { s.camera.iso = i }
+        s.camera.nd = one("--camera-nd") ?? "0"
         if let e = one("--exposure") { s.exposureValue = e }
         s.bloomRadius = one("--camera-bloom-radius").flatMap(Double.init)
         s.diffractionOff = one("--camera-diffraction").flatMap(Double.init) == 0
@@ -2727,6 +2735,30 @@ struct ComposerMatter: Identifiable, Hashable {
     }
 }
 
+enum ComposerExposure: String, CaseIterable, Identifiable {
+    case auto = "Auto"
+    case fixed = "Fixed"
+    /// Aperture, shutter, ISO and ND filter set the exposure (cinema-film only, doc 33).
+    case manual = "Manual"
+    var id: String { rawValue }
+}
+
+/// Settings of the cinema-film camera. Shutter and ND matter in manual exposure only.
+struct ComposerCameraSettings: Equatable {
+    static let flags: Set<String> = ["--camera-f-number", "--camera-shutter", "--camera-iso", "--camera-nd"]
+    var fNumber = "2"
+    var shutter = "1/48"
+    var iso = "400"
+    var nd = "27.3"
+
+    /// Seconds, from "1/48" or "0.02".
+    static func seconds(_ text: String) -> Double? {
+        let parts = text.split(separator: "/", omittingEmptySubsequences: false).map { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard (1...2).contains(parts.count), let a = parts[0], let b = parts.count == 2 ? parts[1] : 1, a > 0, b > 0 else { return nil }
+        return a / b
+    }
+}
+
 struct ComposerState: Equatable {
     /// The scene file the fields were loaded from (for display and revert).
     var baseScene: String? = "scenes/w13_hero_1080p.json"
@@ -2743,7 +2775,8 @@ struct ComposerState: Equatable {
     // Interpreter
     var presentation: ComposerPresentation = .cinema
     var look: ComposerLook = .hdrRichBloom
-    var exposureFixed = false
+    var exposure: ComposerExposure = .auto
+    var camera = ComposerCameraSettings()
     var exposureValue = "5.383024248573065e-09"
     var bloomRadius: Double? = nil
     var diffractionOff = false
@@ -2759,6 +2792,18 @@ struct ComposerState: Equatable {
     var videoSeconds = 5.0
     var videoFPS = 30.0
     var speed = 1.0
+
+    /// The film camera's fields replace camera flags carried over from the scene.
+    var carriedFlags: [String] {
+        guard isFilmCamera else { return sceneExtraFlags }
+        return Composer.groups(sceneExtraFlags).filter { !ComposerCameraSettings.flags.contains($0.flag) }.flatMap { [$0.flag] + $0.values }
+    }
+    var isFilmCamera: Bool { presentation == .cinema && look == .cinemaFilm }
+    /// Only the cinema-film camera has a manual mode; other looks fall back to auto.
+    var activeExposure: ComposerExposure {
+        if presentation == .eye || (exposure == .manual && !isFilmCamera) { return .auto }
+        return exposure
+    }
 
     var outputSize: (Int, Int) { resolution.size ?? (max(16, customWidth), max(16, customHeight)) }
 }
@@ -2841,8 +2886,14 @@ enum Composer {
         case .scientific:
             a += ["--presentation-mode", "scientific", "--look", "linear"]
         }
-        if s.exposureFixed && s.presentation != .eye {
-            a += ["--exposure-mode", "fixed", "--exposure", s.exposureValue.trimmingCharacters(in: .whitespaces)]
+        func trim(_ v: String) -> String { v.trimmingCharacters(in: .whitespaces) }
+        if s.isFilmCamera { a += ["--camera-f-number", trim(s.camera.fNumber), "--camera-iso", trim(s.camera.iso)] }
+        switch s.activeExposure {
+        case .auto: break
+        case .fixed: a += ["--exposure-mode", "fixed", "--exposure", trim(s.exposureValue)]
+        case .manual:
+            a += ["--exposure-mode", "photographic", "--camera-shutter", s.camera.shutter.filter { $0 != " " },
+                  "--camera-nd", trim(s.camera.nd)]
         }
         return a
     }
@@ -2904,7 +2955,16 @@ enum Composer {
         if s.sky.usesCatalog && !FileManager.default.isReadableFile(atPath: skyCatalog) {
             return "sky catalog not found: \(skyCatalog)"
         }
-        if s.exposureFixed && s.presentation != .eye,
+        if s.isFilmCamera {
+            func number(_ v: String) -> Double? { Double(v.trimmingCharacters(in: .whitespaces)) }
+            if !(number(s.camera.fNumber).map { (2...22).contains($0) } ?? false) { return "aperture must be f/2 to f/22" }
+            if !(number(s.camera.iso).map { (100...25600).contains($0) } ?? false) { return "ISO must be 100 to 25600" }
+            if s.activeExposure == .manual {
+                if ComposerCameraSettings.seconds(s.camera.shutter) == nil { return "shutter must be a time such as 1/48 or 0.02" }
+                if !(number(s.camera.nd).map { (0...40).contains($0) } ?? false) { return "ND filter must be 0 to 40 stops" }
+            }
+        }
+        if s.activeExposure == .fixed,
            !(Double(s.exposureValue.trimmingCharacters(in: .whitespaces)).map { $0 > 0 && $0.isFinite } ?? false) {
             return "fixed exposure must be a positive number"
         }
@@ -2976,7 +3036,7 @@ enum Composer {
         }
         var physics: [String: Any] = [:]
         for (k, v) in preset["physics"] ?? [:] where !ownedFlags.contains("--" + k) { physics[k] = v }
-        put(matter.extraFlags + s.sceneExtraFlags, into: &physics)
+        put(matter.extraFlags + s.carriedFlags, into: &physics)
         let sceneFlags = sceneFlags(s, matter: matter, camera: camera, skyCatalog: "${BH_SKY_CATALOG}")
         var observer: [String: Any] = [:]
         var interpreter: [String: Any] = [:]
