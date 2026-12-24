@@ -1,15 +1,13 @@
 import { node, set } from './dom.js';
 import {
-  describeCurrent, formatDuration, formatFrameTime, formatPercent, formatTick, frameRange, isShown, timeAxis,
+  describeCurrent, formatDuration, formatFrameTime, formatPercent, formatTick, frameRange, timeAxis,
 } from './job-text.mjs';
 import { stepsFor } from './step-text.mjs';
 import { drawSteps } from './steps.js';
 
-const view = id => document.getElementById(id);
 const labels = { running: '실행 중', completed: '완료', idle: '대기', stale: '연결 끊김' };
 const clock = new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: '2-digit' });
 const dayClock = new Intl.DateTimeFormat('ko-KR', { month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-let previousRows = '';
 
 function drawBadge(target, status) {
   target.dataset.status = status;
@@ -189,27 +187,4 @@ export class JobPanel {
     set(this.retries.note, 'GPU 오류');
     this.chart.update(job.batches);
   }
-}
-
-/** The jobs that do not run, as rows. */
-export function drawJobs(jobs) {
-  const rest = jobs.filter(isShown);
-  const rows = JSON.stringify(rest.map(job => [job.id, job.name, job.status, job.current?.stale, job.frames, job.frameMs, job.finishedAt]));
-  if (rows === previousRows) return;
-  previousRows = rows;
-  view('jobs').hidden = !rest.length;
-  view('job-history-title').textContent = `이전 작업 ${rest.length}개`;
-  view('job-rows').replaceChildren(...rest.map(job => {
-    const row = node('li');
-    const badge = node('span', 'badge');
-    drawBadge(badge, job.current?.stale ? 'stale' : job.status);
-    const { done, total } = job.frames;
-    const facts = [total === null ? `${done}장` : `${done} / ${total} 프레임`];
-    if (job.status === 'completed' && job.finishedAt) {
-      facts.push(`${dayClock.format(new Date(job.finishedAt))} 완료`, `걸린 시간 ${formatDuration(Date.parse(job.finishedAt) - Date.parse(job.startedAt))}`);
-    }
-    if (job.frameMs !== null) facts.push(`프레임당 ${formatFrameTime(job.frameMs)}`);
-    row.append(node('strong', '', job.name), node('span', 'muted', facts.join(' · ')), badge);
-    return row;
-  }));
 }

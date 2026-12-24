@@ -44,7 +44,7 @@ export interface RunRecord extends Omit<RunSnapshot, 'preview' | 'kind'> {
 export interface Preview { artifact: number; bytes: Buffer; width: number; height: number }
 export type PreviewInfo = Omit<Preview, 'bytes'>;
 
-export interface RunSummary extends Pick<RunRecord, 'id' | 'name' | 'status' | 'startedAt' | 'receivedAt' | 'stages' | 'progress' | 'revision'> {
+export interface RunSummary extends Pick<RunRecord, 'id' | 'name' | 'status' | 'startedAt' | 'finishedAt' | 'receivedAt' | 'stages' | 'progress' | 'revision'> {
   stale: boolean;
   kind: RunKind | 'unknown';
   preview: PreviewInfo | null;

@@ -16,7 +16,7 @@ import unittest
 TOOL = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TOOL))
 
-from outputs import outputs
+from outputs import outputs, title
 from test_isolation import Api, wait_until
 
 # Stands in for run_pipeline.sh: attaches itself, then runs the given Python code.
@@ -169,6 +169,11 @@ class OutputsTest(unittest.TestCase):
         script = "/repo/Blackhole/run_pipeline.sh"
         self.check([script, "--output", "a.png", "--image-out", "b.png", "--output", "rays.bin"], "/work/b.png")
         self.check([script, "--spin", "0.9"], "/repo/blackhole_gpu.png")
+
+    def test_title(self):
+        self.assertEqual(title(["run_scene.sh", "--disk-time-sweep-dir", "/x/film"], []), "film")
+        self.assertEqual(title(["run_scene.sh", "--disk-time-sweep-dir", "/x/film"], [Path("/x/film.mov")]), "film.mov")
+        self.assertEqual(title(["run_scene.sh"], []), "렌더")
 
     def test_scene_outputs(self):
         script = "/repo/tools/GargantuaLauncher/run_scene.sh"

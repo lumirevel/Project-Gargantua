@@ -6,7 +6,8 @@ import { RunRepository } from '../storage/run.repository.js';
 import { describeJob, recordRun } from './job-progress.js';
 import type { JobRecord, JobView } from './job.types.js';
 
-export type JobSummary = Omit<JobView, 'runs'>;
+/** Of its runs a list only tells which they are and the frames they made. */
+export type JobSummary = Omit<JobView, 'runs'> & { runs: Pick<JobView['runs'][number], 'id' | 'frames'>[] };
 
 @Injectable()
 export class JobsService {
@@ -40,8 +41,8 @@ export class JobsService {
   }
 
   private summarize(job: JobRecord): JobSummary {
-    const { runs: _, ...summary } = this.describe(job);
-    return summary;
+    const { runs, ...summary } = this.describe(job);
+    return { ...summary, runs: runs.map(({ id, frames }) => ({ id, frames })) };
   }
 
   private describe(job: JobRecord): JobView {

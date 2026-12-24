@@ -23,7 +23,7 @@ export function splitNow(runs, jobs, now) {
       gpu: gpuOf(jobs.find(job => job.current?.runId === run.id)),
     })),
   ].sort((a, b) => (a.startedAt ?? '').localeCompare(b.startedAt ?? ''));
-  return { items, runIds: new Set(live.keys()), jobIds: new Set(topJobs.map(job => job.id)) };
+  return { items, runIds: new Set(live.keys()) };
 }
 
 /** The load of the whole Mac: every run reports the same machine, so one of them is enough. */

@@ -28,9 +28,9 @@ const reportedPhases = ({ render }: RunRecord): Pick<RunSummary, 'phase' | 'refi
 
 /** What the dashboard's cards need. */
 export function summarizeRun(run: RunRecord, preview: Preview | undefined): RunSummary {
-  const { id, name, status, startedAt, receivedAt, stages, progress, revision, command, artifacts } = run;
+  const { id, name, status, startedAt, finishedAt, receivedAt, stages, progress, revision, command, artifacts } = run;
   return withConnection({
-    id, name, status, startedAt, receivedAt, stages, progress, revision,
+    id, name, status, startedAt, finishedAt, receivedAt, stages, progress, revision,
     kind: classify(run),
     preview: describePreview(preview),
     conditions: runConditions(command, run.reported),

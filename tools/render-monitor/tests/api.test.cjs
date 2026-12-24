@@ -275,6 +275,9 @@ send("batch.completed", 4, batch=batch, elapsedMs=2000, phaseMs={"trace": 1800, 
   assert.deepEqual([final.name, final.status, final.frames, final.frameMs],
     ['시험 영상', 'completed', { done: 8, total: 8 }, 500]);
   assert.deepEqual(final.runs.map(item => item.attempt), [1, 1, 2]);
+  // The cards of the list look up the job of their run.
+  const listed = (await get('/api/jobs')).find(item => item.id === 'demo-video');
+  assert.deepEqual(listed.runs, final.runs.map(({ id, frames }) => ({ id, frames })));
   assert.ok(seen.some(item => item.status === 'running' && item.current.phase?.name === 'trace' && item.remainingMs > 0),
     JSON.stringify(seen.slice(0, 3)));
   assert.equal(seen.at(-1).status, 'completed');

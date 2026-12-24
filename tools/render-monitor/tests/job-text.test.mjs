@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  describeCurrent, formatBytes, formatDuration, formatFrameTime, formatPercent, formatTick, frameRange, isShown, timeAxis,
+  describeCurrent, formatBytes, formatDuration, formatFrameTime, formatPercent, formatTick, frameRange, isShown, runFacts, timeAxis,
 } from '../web/job-text.mjs';
 
 test('durations stay short and never show 60 of a unit', () => {
@@ -48,4 +48,14 @@ test('the time axis has round ticks, holds the data, and does not blow up jitter
   const flat = timeAxis([500, 500]);
   assert.ok(flat[0] < 500 && flat.at(-1) >= 500 && flat.at(-1) > flat[0], String(flat));
   assert.ok(timeAxis([1, 1000])[0] >= 0);
+});
+
+test('a card tells the time a run took and the frames it made', () => {
+  const run = { id: 'a', status: 'completed', startedAt: '2026-12-25T00:00:00Z', finishedAt: '2026-12-25T00:01:12Z' };
+  const part = { id: 'a', frames: { first: 0, done: 6, total: 6 } };
+  const job = { id: 'video', name: '영상', frames: { done: 6, total: 300 }, frameMs: 11900, runs: [part] };
+  assert.deepEqual(runFacts(run, undefined), ['1분 12초']);
+  assert.deepEqual(runFacts(run, job), ['1분 12초', '6 / 6 프레임', '프레임당 11.9초']);
+  assert.deepEqual(runFacts(run, { ...job, runs: [part, { id: 'b' }] })[2], '영상 전체 6 / 300');
+  assert.deepEqual(runFacts({ ...run, status: 'running', finishedAt: null }, undefined), []);
 });

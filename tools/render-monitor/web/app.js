@@ -1,8 +1,7 @@
 import { CardDialog } from './card-dialog.js';
 import { conditionGroups, conditionRows } from './condition-text.mjs';
 import { conditionList } from './dom.js';
-import { formatDuration } from './job-text.mjs';
-import { drawJobs } from './jobs.js';
+import { formatDuration, runFacts } from './job-text.mjs';
 import { formatLogLine } from './log-text.mjs';
 import { drawNow } from './now.js';
 import { phaseRemainingMs, splitNow } from './now-text.mjs';
@@ -20,7 +19,7 @@ let previousList = '';
 let displayedRun = null;
 let currentRuns = [];
 let currentJobs = [];
-let kindFilter = 'all';
+let showMock = false;
 let logView = 'raw';
 const imageDialog = view('image-dialog');
 const renderedCards = new Map();
@@ -80,32 +79,37 @@ function select(id) {
   loadSelected();
 }
 
-/** Running renders on top, then the jobs, then the records of the other runs. */
+/** Running renders on top, then the records of the other runs. */
 function drawPage() {
   const now = Date.now();
   const jobs = currentJobs.map(job => (job.current && now - job.receivedAt > 5000
     ? { ...job, remainingMs: null, current: { ...job.current, stale: true } } : job));
   const top = splitNow(currentRuns, jobs, now);
   drawNow(top.items, select);
-  drawJobs(jobs.filter(job => !top.jobIds.has(job.id)));
-  drawList(top.runIds);
+  drawList(top.runIds, jobs);
 }
 
-function drawList(onTop) {
-  const visibleRuns = currentRuns.filter(run => !onTop.has(run.id) && (kindFilter === 'all' || run.kind === kindFilter));
+function drawList(onTop, jobs) {
+  const past = currentRuns.filter(run => !onTop.has(run.id));
+  const visibleRuns = past.filter(run => showMock || run.kind !== 'mock');
+  const mocks = past.filter(run => run.kind === 'mock').length;
+  view('show-mock').hidden = !mocks;
+  view('show-mock').textContent = showMock ? '시험 실행 숨기기' : `시험 실행 ${mocks}개 보기`;
+  view('show-mock').setAttribute('aria-pressed', String(showMock));
   const cards = visibleRuns.map(run => {
     const steps = stepsFor(run);
+    const facts = runFacts(run, jobs.find(job => job.runs.some(item => item.id === run.id)));
     const key = JSON.stringify([
-      run.id, run.name, run.kind, run.status, run.stale, run.startedAt, run.preview, run.conditions,
+      run.id, run.name, run.kind, run.status, run.stale, run.startedAt, run.preview, run.conditions, facts,
       steps.map(step => [step.label, step.status, step.progress?.percent]),
     ]);
-    return { run, steps, key };
+    return { run, steps, facts, key };
   });
-  const list = JSON.stringify([kindFilter, cards.map(({ key }) => key)]);
+  const list = JSON.stringify([showMock, cards.map(({ key }) => key)]);
   if (list === previousList) return;
   const focusedRun = document.activeElement?.dataset.openRun;
   const focusedThumbnail = document.activeElement?.dataset.thumbnail;
-  const items = cards.map(({ run, steps, key }) => {
+  const items = cards.map(({ run, steps, facts, key }) => {
     const previous = renderedCards.get(run.id);
     if (previous?.key === key) return previous.item;
     const item = element('li', '');
@@ -131,6 +135,11 @@ function drawList(onTop) {
     const meta = element('div', '');
     meta.className = 'card-meta';
     meta.append(started);
+    if (facts.length) {
+      const line = element('p', facts.join(' · '));
+      line.className = 'card-facts';
+      meta.append(line);
+    }
     const active = steps.findLast(step => step.status === 'running');
     if (run.stale || active) {
       const current = element('p', run.stale ? '수집기 연결 끊김' : `현재 · ${active.label}`);
@@ -170,11 +179,6 @@ function drawList(onTop) {
     view('runs').querySelector(`[data-thumbnail="${focusedThumbnail}"]`)?.focus({ preventScroll: true });
   }
   view('empty').hidden = items.length > 0;
-  view('empty-message').textContent = {
-    all: '표시할 실행 기록이 없습니다.',
-    render: '실제 렌더 기록이 없습니다.',
-    mock: '모의 실행 기록이 없습니다.',
-  }[kindFilter];
   view('counts').textContent = items.length ? Object.entries(statuses)
     .filter(([status]) => visibleRuns.some(run => run.status === status))
     .map(([status, label]) => `${label} ${visibleRuns.filter(run => run.status === status).length}`).join(' · ') : '';
@@ -291,15 +295,10 @@ async function refresh() {
   }
 }
 
-for (const button of view('run-filters').querySelectorAll('button')) {
-  button.addEventListener('click', () => {
-    kindFilter = button.dataset.kindFilter;
-    for (const option of view('run-filters').querySelectorAll('button')) {
-      option.setAttribute('aria-pressed', String(option === button));
-    }
-    drawPage();
-  });
-}
+view('show-mock').addEventListener('click', () => {
+  showMock = !showMock;
+  drawPage();
+});
 
 for (const button of view('log-views').querySelectorAll('button')) {
   button.addEventListener('click', () => {

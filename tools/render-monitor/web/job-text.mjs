@@ -30,6 +30,21 @@ export function formatFrameTime(ms) {
 }
 
 /** Axis labels: the same units, without a trailing .0 on whole seconds. */
+/** The time a finished run took and, for several frames, how many it made; `job` is the job it belongs to. */
+export function runFacts(run, job) {
+  const facts = [];
+  if (run.status !== 'running' && run.finishedAt) facts.push(formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt)));
+  if (!job || !isShown(job)) return facts;
+  const frames = job.runs.find(item => item.id === run.id)?.frames;
+  if (frames) facts.push(`${frames.done} / ${frames.total} 프레임`);
+  if (job.runs.length > 1) {
+    const { done, total } = job.frames;
+    facts.push(`${job.name} 전체 ${total === null ? `${done}장` : `${done} / ${total}`}`);
+  }
+  if (job.frameMs !== null) facts.push(`프레임당 ${formatFrameTime(job.frameMs)}`);
+  return facts;
+}
+
 export function formatTick(ms) {
   return formatFrameTime(ms).replace('.0초', '초');
 }

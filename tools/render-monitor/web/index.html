@@ -27,21 +27,11 @@
       </div>
       <div id="now-panels" class="now-panels" role="group" aria-labelledby="now-title"></div>
     </section>
-    <section id="jobs" class="jobs" aria-label="이전 작업" hidden>
-      <details id="job-history">
-        <summary id="job-history-title"></summary>
-        <ul id="job-rows" class="job-rows"></ul>
-      </details>
-    </section>
     <section class="gallery" aria-labelledby="gallery-title">
       <div class="gallery-heading">
         <h2 id="gallery-title">실행 기록</h2>
         <div class="gallery-actions">
-          <div class="segmented" id="run-filters" role="group" aria-label="렌더 유형 필터">
-            <button type="button" data-kind-filter="all" aria-pressed="true">전체</button>
-            <button type="button" data-kind-filter="render" aria-pressed="false">실제 렌더</button>
-            <button type="button" data-kind-filter="mock" aria-pressed="false">모의 실행</button>
-          </div>
+          <button type="button" id="show-mock" class="plain-button" aria-pressed="false" hidden></button>
           <p id="counts" class="muted"></p>
         </div>
       </div>

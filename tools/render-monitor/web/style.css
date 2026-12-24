@@ -77,12 +77,6 @@ main { padding: 30px 0 42px; }
 .job-table table { margin-top: 8px; border-collapse: collapse; font-size: 12px; }
 .job-table th, .job-table td { text-align: left; padding: 4px 24px 4px 0; border-bottom: 1px solid var(--stroke); }
 .job-table[open] { max-height: 260px; overflow-y: auto; }
-.job-rows { list-style: none; margin: 8px 0 0; padding: 0; }
-.job-rows li {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; padding: 9px 0;
-  border-bottom: 1px solid var(--stroke); font-size: 13px;
-}
-.job-rows strong { flex: 1 1 12rem; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
 .now-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-height: 32px; margin-bottom: 11px; }
 .machine { font-size: 13px; color: var(--muted); }
 .now-moves { display: flex; gap: 6px; margin-left: auto; }
@@ -181,6 +175,7 @@ main { padding: 30px 0 42px; }
   gap: 4px 8px; margin-top: 5px;
 }
 .card-time { color: var(--dim); font-size: 11px; }
+.card-facts { flex-basis: 100%; margin: 0; color: var(--muted); font-size: 12px; }
 .card-current {
   color: var(--running); font-size: 11px; font-weight: 650;
   overflow-wrap: anywhere;

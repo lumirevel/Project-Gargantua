@@ -20,7 +20,6 @@ test('a job stands for its run, which is not shown twice', () => {
   const top = splitNow([run('a', -10), run('c', -20)], [film()], NOW);
   assert.deepEqual(ids(top), ['job film', 'run a']);
   assert.deepEqual([...top.runIds], ['a', 'c']);
-  assert.deepEqual([...top.jobIds], ['film']);
 });
 
 test('a single image takes the GPU load from its unnamed job', () => {

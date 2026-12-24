@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from collector import NOT_DELIVERED
-from outputs import outputs
+from outputs import outputs, title
 from report import check_artifact, signatures, timestamp, verdict
 
 
@@ -306,7 +306,7 @@ def attach(command):
     requested_signal = catch_signals(signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
     cwd = Path.cwd()
     artifacts = outputs(command, cwd)
-    name = artifacts[0].name if artifacts else "렌더"
+    name = title(command, artifacts)
     args = SimpleNamespace(
         command=command, cwd=cwd, artifact=artifacts, name=name, kind="render", job=None, job_name=None,
         job_frames=None, port=int(os.environ.get("BH_RENDER_MONITOR_PORT") or DEFAULT_PORT),

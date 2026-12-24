@@ -20,6 +20,12 @@ def outputs(command, cwd):
     return []
 
 
+def title(command, files):
+    """What to call a render: its file, or the folder of its frames."""
+    folder = values(command, "--disk-time-sweep-dir")
+    return files[0].name if files else folder and Path(folder[0]).name or "렌더"
+
+
 def values(options, *flags):
     """Every value given to one of the flags, in order."""
     return [value for flag, value in zip(options, options[1:]) if flag in flags]
