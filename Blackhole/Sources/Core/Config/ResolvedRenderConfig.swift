@@ -393,6 +393,8 @@ struct ResolvedRenderConfig {
     /// `--look cinema-film` (doc 32): wide-latitude sensor and camera meter.
     var physicalCameraFilm = false
     var physicalCameraMist: Double = 0.10
+    /// Neutral density filter of `--exposure-mode photographic` (doc 33), stops.
+    var physicalCameraND: Double = 0
     var physicalCameraNoise = true
     var cameraFNumberArg: Float = 8.0
     var cameraISOArg: Float = 100.0

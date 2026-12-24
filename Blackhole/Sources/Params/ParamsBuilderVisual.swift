@@ -603,14 +603,19 @@ enum ParamsBuilderVisual {
             FileHandle.standardError.write(Data("warn: --camera-flare is only active for cinematic/photo camera profiles\n".utf8))
         }
 
+        // The cinema-film lens is an f/2 design; its other settings follow it.
+        let filmCamera = cinemaFilmLookSelected()
+        let manualExposure = ["photographic", "photo", "camera", "manual-camera"]
+            .contains(stringArg("--exposure-mode", default: "auto").lowercased())
         let lensFNumberDefault: Double = {
+            if filmCamera { return 2.0 }
             if let f = cameraCalibration.lensFNumber { return Double(f) }
             if cameraModelID == 2 || cameraProfileID == 2 { return 2.8 }
             if cameraProfileID == 3 { return 4.0 }
             return 8.0
         }()
         let lensFNumberArg = Float(max(0.7, doubleArg("--camera-f-number", default: lensFNumberDefault)))
-        let cameraISOArg = Float(max(1.0, min(409600.0, doubleArg("--camera-iso", default: 100.0))))
+        let cameraISOArg = Float(max(1.0, min(409600.0, doubleArg("--camera-iso", default: filmCamera ? (manualExposure ? 800.0 : 2400.0) : 100.0))))
         let cameraShutterSecondsArg = Float(max(1e-6, min(3600.0, Self.positiveSecondsArg("--camera-shutter", default: 1.0 / 60.0))))
         // Shutter-time temporal supersampling of the time-dependent source
         // emission (the disk-coordinate heating skin). 1 = off. Geodesics and
@@ -768,8 +773,18 @@ enum ParamsBuilderVisual {
                 * Double(cameraISOArg)
                 / (78.0 * max(0.49, Double(lensFNumberArg * lensFNumberArg)))
         let photometricSaturationLuminance = 1.0 / max(photometricExposurePerLuminance, 1e-30)
+        let cameraNDStopsArg = doubleArg("--camera-nd", default: 0.0)
         let photographicExposureScale: Float
-        if photographicCalibrationName == "legacy" {
+        if filmCamera {
+            // docs/realism/33: H = q L t / N^2 with q = 0.65 (ISO 2720; q holds
+            // pi/4), and an 18 % grey lands on 0.18 at H = 10 / S (ISO 12232).
+            photographicExposureScale = Float(
+                683.002 * cameraLuminanceScaleArg * isoQLens
+                    * Double(cameraShutterSecondsArg) / Double(lensFNumberArg * lensFNumberArg)
+                    * Double(cameraISOArg) * 0.18 / 10
+                    * pow(2.0, exposureEVArg - cameraNDStopsArg)
+            )
+        } else if photographicCalibrationName == "legacy" {
             photographicExposureScale = Float(max(
                 0.0,
                 100.0
@@ -819,6 +834,7 @@ enum ParamsBuilderVisual {
         switch photonNoiseName {
         case "auto":
             cameraPhotonNoiseEnabled = (exposureModeID == 2)
+                && !physicalCameraLookSelected()
                 && (photographicCalibrationName != "legacy")
                 && sensorDataAvailable
         case "on", "true", "1", "yes":
