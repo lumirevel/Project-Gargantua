@@ -1,0 +1,12 @@
+{
+  "scene": "thick-disk-1080p",
+  "contract": "docs/realism/32_cinema_film_look_v1.md",
+  "notes": "1080p still, 4 samples per pixel. At this mass the disk takes months per turn: a video at real speed (--disk-time-sweep-seconds) shows no motion, so it needs --disk-time-speed, and a fixed --exposure.",
+  "extends": "presets/thick-disk-hero.json",
+  "output": {
+    "width": 3840,
+    "height": 2160,
+    "downsample": 2,
+    "tile-size": 64
+  }
+}

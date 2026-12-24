@@ -27,6 +27,12 @@ Status: implemented on `refactor/scene-file`. Plan and inventory:
   - `scenes/w13_hero_1080p.json`, `scenes/w13_hero_4k.json`,
     `scenes/w13_hero_video_4k.json`: output variants.
 
+  - `scenes/presets/ks-thick-disk.json` (added 2026-12-25): the thick disk of
+    doc 32 `hero1`: 4e10 Msun, 0.1 Eddington, spin 0.9, Kerr-Schild volume
+    with eddy physics v2. Needs no data file.
+  - `scenes/presets/thick-disk-hero.json`: its camera and the `cinema-film`
+    look. `scenes/thick_disk_1080p.json`: the 1080p still.
+
 Renderer physics, interpreter and ABI are unchanged.
 
 ## File rules
@@ -78,3 +84,26 @@ interpreter section.
   a `--source-model` route default must state those flags itself.
 - `<image>.scene.json` is written before the render starts. A failed render
   leaves it beside a missing or stale image.
+
+## Thick-disk preset (2026-12-25)
+
+```bash
+tools/GargantuaLauncher/run_scene.sh -- --scene scenes/thick_disk_1080p.json \
+  --output /tmp/thick.bin --image-out /tmp/thick.png
+```
+
+- What: the 31 flags that were typed by hand for every thick-disk render are
+  now a scene; the launcher composer lists the disk as "Thick MRI disk".
+- Why: without a composer entry, opening such a scene in the launcher kept
+  the disk selected before, so it would have rendered the thin MRI surface
+  without a message. A scene whose disk the composer does not have is now
+  refused with a message; a scene saved by the composer (no `extends`) finds
+  its disk by its flags.
+- Validation: the scene expands to the same 31 flag/value pairs as the
+  hand-written command (none missing, extra or different besides the output
+  size), and so does the composer's command, which adds the default aperture
+  and ISO. A 640 x 360 render (4 samples per pixel) of both commands gives
+  byte-identical PNG and physics metadata, without `BH_MRI_V2_LIBRARY` set.
+- Risks: the look is validated (doc 32, hero1), the disk is not certified.
+  At 4e10 Msun a video at real speed shows no motion; the time-lapse factor
+  (`--disk-time-speed`) is a decision per video and is not in the preset.

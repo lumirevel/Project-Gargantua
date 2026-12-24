@@ -1,0 +1,16 @@
+{
+  "notes": "Thick disk seen from 4.8 degrees above its plane with the cinema-film camera (f/2, ISO 400, metered exposure). The hero1 framing of docs/realism/32_cinema_film_look_v1.md.",
+  "extends": "ks-thick-disk.json",
+  "observer": {
+    "camX": 60,
+    "camY": 0,
+    "camZ": 5,
+    "fov": 32,
+    "roll": -8,
+    "disk-time": 500
+  },
+  "interpreter": {
+    "presentation-mode": "cinema",
+    "look": "cinema-film"
+  }
+}

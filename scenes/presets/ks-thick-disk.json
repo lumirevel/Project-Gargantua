@@ -1,0 +1,27 @@
+{
+  "notes": "Thick, optically thick MRI disk around a 4e10 Msun Kerr hole at 0.1 Eddington: Kerr-Schild volume with eddy physics v2, so temperature, colour correction, thickness (max H/r 0.07) and the fading outer edge follow from mass, accretion rate and spin (docs/realism/mri_eddy_v2_science_ledger_v1.md). bh-mass is in kg. disk-cloud-optical-depth scales the alpha-disk column (1 = alpha 0.1). Analytic eddy field, no data file. Not certified.",
+  "physics": {
+    "realism-profile": "mri-eddy-thin-disk-v1",
+    "disk-volume-ks-v1": 1,
+    "mri-eddy-physics": "v2",
+    "thin-limb-law": "grey-eddington-mono-v1",
+    "metric": "kerr",
+    "kerr-chart": "ks",
+    "spin": 0.9,
+    "bh-mass": 7.95388e+40,
+    "disk-mdot-edd": 0.1,
+    "rcp": 150,
+    "disk-model": "flow",
+    "disk-mode": "thin",
+    "disk-turbulence": 0.8,
+    "disk-precision-texture": 0.0,
+    "disk-cloud-coverage": 0.0,
+    "disk-cloud-optical-depth": 1,
+    "disk-cloud-porosity": 0,
+    "disk-cloud-aspect": 1.5,
+    "disk-cloud-relief": 1.0,
+    "teff-model": "nt",
+    "fcol": 1.0,
+    "background": "off"
+  }
+}

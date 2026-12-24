@@ -334,6 +334,21 @@ final class LauncherModel: ObservableObject {
         objectWillChange.send()
     }
 
+    /// The source preset in the scene's extends chain. A scene saved by the
+    /// composer has no chain: there it is the preset whose flags it carries.
+    private func composerMatter(ofScene path: String, tokens: [String]) -> ComposerMatter? {
+        let chain = Composer.extendsChain(path)
+        if let named = composerMatters.first(where: { chain.contains(($0.presetPath as NSString).lastPathComponent) }) {
+            return named
+        }
+        let flags = Composer.flagValues(tokens)
+        return composerMatters.first { matter in
+            guard let preset = expandScene(absolute(matter.presetPath)).tokens else { return false }
+            return Composer.flagValues(Composer.notOwned(preset) + matter.extraFlags)
+                .allSatisfy { flags[$0.key] == $0.value }
+        }
+    }
+
     /// Fills the composer fields from a scene file's expanded flags.
     func loadComposerScene(_ repoPath: String) {
         let path = absolute(repoPath)
@@ -342,15 +357,16 @@ final class LauncherModel: ObservableObject {
             previewStatus = expanded.error ?? "scene expansion failed"
             return
         }
+        guard let matter = composerMatter(ofScene: path, tokens: tokens) else {
+            previewStatus = "\(repoPath) uses a disk the composer does not have; render it with run_scene.sh --scene"
+            return
+        }
         var s = ComposerState()
         s.baseScene = repoPath
         var v: [String: [String]] = [:]
         for g in Composer.groups(tokens) where v[g.flag] == nil { v[g.flag] = g.values }
         func one(_ f: String) -> String? { v[f]?.first }
-        // Matter: the source preset in the scene's extends chain.
-        let chain = Composer.extendsChain(path)
-        let matter = composerMatters.first { m in chain.contains((m.presetPath as NSString).lastPathComponent) }
-        s.matterID = matter?.id ?? composer.matterID
+        s.matterID = matter.id
         s.metric = one("--metric") ?? "kerr"
         s.spin = one("--spin").flatMap(Double.init) ?? s.spin
         s.rcp = one("--rcp") ?? ""
@@ -389,7 +405,7 @@ final class LauncherModel: ObservableObject {
         s.format = v["--disk-time-sweep"] != nil ? (composer.format.isVideo ? composer.format : .videoSDR)
             : (composer.format.isVideo ? .png8 : composer.format)
         // Scene flags that belong neither to the fields nor to the matter preset.
-        if let matter, let presetTokens = expandScene(absolute(matter.presetPath)).tokens {
+        if let presetTokens = expandScene(absolute(matter.presetPath)).tokens {
             let presetFlags = Set(Composer.groups(presetTokens).map(\.flag))
             s.sceneExtraFlags = Composer.groups(Composer.notOwned(tokens))
                 .filter { !presetFlags.contains($0.flag) }
@@ -2708,6 +2724,13 @@ struct ComposerMatter: Identifiable, Hashable {
                 summary: "Athena++ shearing-box time library (formal_time_v2) mapped onto a thin Kerr surface, realism profile 7. The library is built for spin 0.9, so spin is fixed.",
                 presetPath: "scenes/presets/mri-v2-surface.json", extraFlags: [],
                 lockedMetric: "kerr", lockedSpin: 0.9, needsLibrary: true
+            ),
+            ComposerMatter(
+                id: "ks-thick-disk", title: "Thick MRI disk (4e10 Msun)", group: .analytic,
+                status: "volume · not certified",
+                summary: "Optically thick Kerr-Schild volume at 0.1 Eddington. Colour, thickness and the fading outer edge follow from mass, accretion rate and spin. Months per turn at real speed: videos need a higher speed.",
+                presetPath: "scenes/presets/ks-thick-disk.json", extraFlags: [],
+                lockedMetric: "kerr", lockedSpin: nil, needsLibrary: false
             )
         ]
         let analytic = [
@@ -2850,6 +2873,12 @@ enum Composer {
 
     static func notOwned(_ tokens: [String]) -> [String] {
         groups(tokens).filter { !ownedFlags.contains($0.flag) }.flatMap { [$0.flag] + $0.values }
+    }
+
+    /// The first value of every flag, with numbers in one form ("1" = "1.0").
+    static func flagValues(_ tokens: [String]) -> [String: [String]] {
+        Dictionary(groups(tokens).map { ($0.flag, $0.values.map { v in Double(v).map { String($0) } ?? v }) },
+                   uniquingKeysWith: { first, _ in first })
     }
 
     static func fmt(_ v: Double) -> String {
