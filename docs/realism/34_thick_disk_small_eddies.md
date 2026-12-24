@@ -160,3 +160,11 @@ right (Lumi decides that).
 
 A separate test runs a radiation-pressure box for the strength. It is not part
 of this contract, and its result does not change these gates.
+
+### Scripts, hashed before the run (SHA-256)
+
+All three were rehearsed on settings that are not scored.
+
+- `field.py` (D2, D3): `217399e68c25717d3dfca47e538798452988a0ab42ad21c664521712c3b38f04`
+- `shape.py` (D4): `dab804ac97a344eca0d1274290e2b695347c55bfe8d976ccc789240f7c16fe40`
+- `render.py` (D1, D5 to D10): `370443ad518d20cae618161f3ef6647af95c0a8287502bc9c0a51d21af4df435`
