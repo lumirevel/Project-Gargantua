@@ -10,10 +10,12 @@ import json
 import os
 from pathlib import Path
 import select
+import subprocess
 import sys
 import time
 
 from gpu import GpuMeter
+from media import FrameSender, tool
 from report import EventReader, LineReader, Run, check_artifact, png_preview, publish
 
 
@@ -59,6 +61,7 @@ class Collector:
         # New files in the directory (started.json, exit.json) wake the loop.
         self.watch(os.open(directory, os.O_RDONLY), select.KQ_FILTER_VNODE, select.KQ_NOTE_WRITE)
         self.watch_process("launcher", self.meta["launcherPid"])
+        self.frames = FrameSender(self.meta, port)
 
     def watch(self, ident, kind, flags=0):
         self.queue.control([select.kevent(ident, kind, select.KQ_EV_ADD | select.KQ_EV_CLEAR, flags)], 0)
@@ -117,6 +120,8 @@ class Collector:
                 break
             # A restarted collector replays the log before it reports anything.
             caught_up = caught_up or not more
+            if caught_up:
+                self.frames.look(self.run.state["render"])
             now = time.monotonic()
             changed = sent_revision != self.run.progress_revision
             due = caught_up and now - sent_at >= (0.020 if changed else HEARTBEAT)
@@ -142,9 +147,17 @@ class Collector:
                 time.sleep(0.5)
             error = publish(self.port, self.run.id, payload)
             if error is None:
+                self.make_media()
                 return 0
         print(f"Could not report final state: {error}", file=sys.stderr)
         return NOT_DELIVERED
+
+    def make_media(self):
+        """Pictures and videos take longer than the launcher waits, so another process makes them."""
+        if tool("ffmpeg"):
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).with_name("media.py")), str(self.directory), str(self.port)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=sys.stderr, start_new_session=True)
 
 
 def main():

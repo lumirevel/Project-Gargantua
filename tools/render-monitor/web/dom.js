@@ -11,6 +11,19 @@ export function set(target, text) {
   if (target.textContent !== text) target.textContent = text;
 }
 
+/** Address of a run's newest frame or its video; null when there is none. */
+export const mediaUrl = (run, kind) => (run?.media?.[kind] ? `/api/runs/${run.id}/media/${kind}?v=${run.media[kind]}` : null);
+
+/** A video that plays again and again: a sweep can be shorter than a second. */
+export function player(run) {
+  const video = node('video');
+  Object.assign(video, { controls: true, loop: true, muted: true, playsInline: true, preload: 'none', src: mediaUrl(run, 'video') });
+  const poster = mediaUrl(run, 'frame');
+  if (poster) video.poster = poster;
+  video.setAttribute('aria-label', `${run.name} 영상`);
+  return video;
+}
+
 /** Labelled values, one line each; a line too long for its place is cut and has a tooltip. */
 export function conditionList(rows) {
   const list = node('dl', 'card-conditions');

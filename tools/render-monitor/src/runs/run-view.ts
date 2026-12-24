@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { RENDERERS, runConditions } from './conditions.js';
-import type { Preview, PreviewInfo, RunDetail, RunKind, RunRecord, RunSummary } from './run.types.js';
+import type { Preview, PreviewInfo, RunDetail, RunKind, RunMedia, RunRecord, RunSummary } from './run.types.js';
 
 const STALE_AFTER_MS = 5_000;
 
@@ -27,17 +27,20 @@ const reportedPhases = ({ render }: RunRecord): Pick<RunSummary, 'phase' | 'refi
 });
 
 /** What the dashboard's cards need. */
-export function summarizeRun(run: RunRecord, preview: Preview | undefined): RunSummary {
+export function summarizeRun(run: RunRecord, preview: Preview | undefined, media: RunMedia): RunSummary {
   const { id, name, status, startedAt, finishedAt, receivedAt, stages, progress, revision, command, artifacts } = run;
   return withConnection({
     id, name, status, startedAt, finishedAt, receivedAt, stages, progress, revision,
     kind: classify(run),
     preview: describePreview(preview),
+    media,
     conditions: runConditions(command, run.reported),
     ...reportedPhases(run),
     artifacts: artifacts.map(file => ({ status: file.status })),
   });
 }
 
-export const detailRun = (run: RunRecord, preview: Preview | undefined): RunDetail =>
-  ({ ...withConnection(run), preview: describePreview(preview), conditions: runConditions(run.command, run.reported), ...reportedPhases(run) });
+export const detailRun = (run: RunRecord, preview: Preview | undefined, media: RunMedia): RunDetail => ({
+  ...withConnection(run), preview: describePreview(preview), media,
+  conditions: runConditions(run.command, run.reported), ...reportedPhases(run),
+});

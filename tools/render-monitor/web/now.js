@@ -1,5 +1,5 @@
 import { conditionRows } from './condition-text.mjs';
-import { conditionList, node, set, syncPanels } from './dom.js';
+import { conditionList, mediaUrl, node, set, syncPanels } from './dom.js';
 import { formatBytes, formatDuration, formatPercent } from './job-text.mjs';
 import { JobPanel } from './jobs.js';
 import { machineLoad, phaseRemainingMs } from './now-text.mjs';
@@ -84,6 +84,12 @@ class NowPanel {
     this.open.dataset.openRun = '';
     this.open.setAttribute('aria-haspopup', 'dialog');
     this.open.addEventListener('click', () => select(this.runId));
+    this.frame = node('figure', 'now-frame');
+    this.image = node('img');
+    this.image.alt = '';
+    this.frame.append(this.image, node('figcaption', '', '완성된 프레임'));
+    this.frame.hidden = true;
+    this.root.firstElementChild.after(this.frame);
     this.root.append(this.open);
   }
 
@@ -98,6 +104,9 @@ class NowPanel {
       if (this.conditions) this.root.firstElementChild.after(this.conditions);
     }
     this.conditionKey = key;
+    const url = mediaUrl(item.run, 'frame');
+    this.frame.hidden = !url;
+    if (url && this.image.getAttribute('src') !== url) this.image.src = url;
     this.runId = item.run?.id;
     this.root.dataset.runs = this.runId ?? '';
     this.open.hidden = !this.runId;

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { mkdtemp, readdir, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -67,6 +67,33 @@ test('Nest serves the dashboard and rejects invalid snapshots', async () => {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{"status":"completed"}',
   });
   assert.equal(invalid.status, 400);
+});
+
+test('a frame and a video are kept with their run and served in parts', async () => {
+  const id = 'aaaaaaaa-0000-4000-8000-000000000001';
+  const url = `${base}/api/runs/${id}/media`;
+  const put = (kind, body) => fetch(`${url}/${kind}`, { method: 'PUT', body, headers: { 'Content-Type': 'application/octet-stream' } });
+  const video = Buffer.concat([Buffer.from('\0\0\0\x20ftypisom'), Buffer.alloc(100_000, 7)]);
+  assert.equal((await put('video', video)).status, 404);  // no such run
+  await fetch(`${base}/api/runs/${id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+    revision: 1, status: 'running', name: 'media', cwd: '/', command: ['Blackhole'], startedAt: new Date().toISOString(),
+    artifacts: [], stages: [{ name: 'Command', status: 'running' }], logs: [],
+  }) });
+  assert.equal((await fetch(`${url}/video`)).status, 404);
+  assert.equal((await put('video', 'no video at all')).status, 400);
+  assert.equal((await put('other', video)).status, 400);
+  assert.equal((await put('frame', Buffer.alloc(5 * 1024 * 1024, 0xff))).status, 400);
+  assert.deepEqual((await get(`/api/runs/${id}`)).media, {});
+  assert.equal((await put('video', video)).status, 200);
+  assert.ok((await get('/api/runs')).find(run => run.id === id).media.video > 0);
+  const part = await fetch(`${url}/video`, { headers: { Range: 'bytes=4-7' } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get('content-type'), 'video/mp4');
+  assert.equal(await part.text(), 'ftyp');
+  assert.deepEqual(await readdir(path.join(stateDirectory, 'media')), [`${id}.mp4`]);
+  const again = await start(0, stateDirectory);  // found again after a restart
+  assert.ok((await (await fetch(`${await again.getUrl()}/api/runs/${id}`)).json()).media.video > 0);
+  await again.close();
 });
 
 test('a launched run reports live stage/counts, both log streams, and verified output', async () => {

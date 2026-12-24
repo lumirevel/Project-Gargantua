@@ -44,10 +44,15 @@ export interface RunRecord extends Omit<RunSnapshot, 'preview' | 'kind'> {
 export interface Preview { artifact: number; bytes: Buffer; width: number; height: number }
 export type PreviewInfo = Omit<Preview, 'bytes'>;
 
+export type MediaKind = 'frame' | 'video';
+/** The files that exist, each with a number that changes with its content. */
+export type RunMedia = Partial<Record<MediaKind, number>>;
+
 export interface RunSummary extends Pick<RunRecord, 'id' | 'name' | 'status' | 'startedAt' | 'finishedAt' | 'receivedAt' | 'stages' | 'progress' | 'revision'> {
   stale: boolean;
   kind: RunKind | 'unknown';
   preview: PreviewInfo | null;
+  media: RunMedia;
   conditions: RunConditions | null;
   /** The phase the renderer reports for the batch it works on. */
   phase: RenderProgress['phase'];
@@ -59,6 +64,7 @@ export interface RunSummary extends Pick<RunRecord, 'id' | 'name' | 'status' | '
 export interface RunDetail extends RunRecord {
   stale: boolean;
   preview: PreviewInfo | null;
+  media: RunMedia;
   conditions: RunConditions | null;
   /** The phase the renderer reports for the batch it works on. */
   phase: RenderProgress['phase'];

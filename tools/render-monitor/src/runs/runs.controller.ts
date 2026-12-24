@@ -1,9 +1,14 @@
-import { Body, Controller, Get, Header, type MessageEvent, Param, Put, Req, Sse, StreamableFile } from '@nestjs/common';
-import type { Request } from 'express';
+import {
+  BadRequestException, Body, Controller, Get, Header, type MessageEvent, Param, ParseEnumPipe, Put, Req, Res, Sse, StreamableFile,
+} from '@nestjs/common';
+import type { Request, Response } from 'express';
 import type { Observable } from 'rxjs';
+import { InvalidMediaError } from '../storage/media.repository.js';
 import { RunIdPipe, RunSnapshotPipe } from './run-snapshot.js';
-import type { RunDetail, RunSnapshot, RunSummary } from './run.types.js';
+import type { MediaKind, RunDetail, RunSnapshot, RunSummary } from './run.types.js';
 import { RunsService, type UpdateResult } from './runs.service.js';
+
+const KIND = new ParseEnumPipe({ frame: 'frame', video: 'video' });
 
 @Controller('api/runs')
 export class RunsController {
@@ -27,6 +32,26 @@ export class RunsController {
   @Header('X-Content-Type-Options', 'nosniff')
   preview(@Param('id') id: string): StreamableFile {
     return new StreamableFile(this.runs.previewImage(id), { type: 'image/png' });
+  }
+
+  /** In parts when asked, which Safari needs to play a video. */
+  @Get(':id/media/:kind')
+  media(@Param('id', RunIdPipe) id: string, @Param('kind', KIND) kind: MediaKind, @Res() response: Response): void {
+    const file = this.runs.mediaFile(id, kind);
+    response.set({ 'Content-Type': file.type, 'X-Content-Type-Options': 'nosniff' });
+    response.sendFile(file.path, { dotfiles: 'allow' }, error => {
+      if (error && !response.headersSent) response.sendStatus(404);
+    });
+  }
+
+  @Put(':id/media/:kind')
+  async saveMedia(@Param('id', RunIdPipe) id: string, @Param('kind', KIND) kind: MediaKind, @Req() request: Request): Promise<void> {
+    try {
+      await this.runs.saveMedia(id, kind, request, Number(request.get('content-length')));
+    } catch (error) {
+      request.resume();  // the client reads the answer only after it has sent everything
+      throw error instanceof InvalidMediaError ? new BadRequestException(error.message) : error;
+    }
   }
 
   @Get(':id')

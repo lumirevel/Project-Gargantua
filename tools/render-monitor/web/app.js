@@ -1,6 +1,6 @@
 import { CardDialog } from './card-dialog.js';
 import { conditionGroups, conditionRows } from './condition-text.mjs';
-import { conditionList } from './dom.js';
+import { conditionList, mediaUrl, player } from './dom.js';
 import { formatDuration, runFacts } from './job-text.mjs';
 import { formatLogLine } from './log-text.mjs';
 import { drawNow } from './now.js';
@@ -29,6 +29,8 @@ const detail = new CardDialog(view('detail'), {
   onClose: () => {
     selected = null;
     displayedRun = null;
+    view('video').dataset.url = '';
+    view('video').replaceChildren();
   },
 });
 view('detail-close').addEventListener('click', () => detail.close());
@@ -37,28 +39,55 @@ function previewUrl(id) {
   return `/api/runs/${id}/preview`;
 }
 
-function thumbnailFor(run) {
+/** The picture of a run: the result itself when it is small, else a reduced one. */
+function pictureOf(run) {
+  if (run.preview) return { url: previewUrl(run.id), size: `${run.preview.width} × ${run.preview.height} · PNG` };
+  const url = mediaUrl(run, 'frame');
+  return url && { url, size: '축소한 이미지' };
+}
+
+function pictureButton(run, className, picture, mark, label) {
   const button = element('button', '');
   button.type = 'button';
-  button.className = 'card-thumbnail';
+  button.className = className;
   button.dataset.thumbnail = run.id;
-  button.setAttribute('aria-label', `${run.name} 결과 이미지 크게 보기`);
+  button.setAttribute('aria-label', label);
+  if (picture) {
+    const image = element('img', '');
+    image.alt = '';
+    image.loading = 'lazy';
+    image.decoding = 'async';
+    image.src = picture.url;
+    button.append(image);
+  }
+  const sign = element('span', mark);
+  sign.setAttribute('aria-hidden', 'true');
+  button.append(sign);
+  return button;
+}
+
+/** A finished run's video, played in its place, or its picture; null when it has neither. */
+function resultFor(run) {
+  if (run.media.video) {
+    const button = pictureButton(run, 'card-thumbnail card-play', pictureOf({ ...run, preview: null }), '▶', `${run.name} 영상 재생`);
+    button.addEventListener('click', () => {
+      const video = player(run);
+      video.className = 'card-video';
+      button.replaceWith(video);
+      video.focus();
+      video.play().catch(() => {});  // the controls are there
+    });
+    return button;
+  }
+  const picture = pictureOf(run);
+  if (!picture) return null;
+  const button = pictureButton(run, 'card-thumbnail', picture, '⤢', `${run.name} 결과 이미지 크게 보기`);
   button.setAttribute('aria-haspopup', 'dialog');
-  const image = element('img', '');
-  image.alt = '';
-  image.width = run.preview.width;
-  image.height = run.preview.height;
-  image.loading = 'lazy';
-  image.decoding = 'async';
-  image.src = previewUrl(run.id);
-  const zoom = element('span', '⤢');
-  zoom.setAttribute('aria-hidden', 'true');
-  button.append(image, zoom);
   button.addEventListener('click', () => {
     imageDialog.dataset.run = run.id;
     view('image-title').textContent = run.name;
-    view('image-size').textContent = `${run.preview.width} × ${run.preview.height} · PNG`;
-    view('large-preview').src = previewUrl(run.id);
+    view('image-size').textContent = picture.size;
+    view('large-preview').src = picture.url;
     imageDialog.showModal();
   });
   return button;
@@ -100,7 +129,7 @@ function drawList(onTop, jobs) {
     const steps = stepsFor(run);
     const facts = runFacts(run, jobs.find(job => job.runs.some(item => item.id === run.id)));
     const key = JSON.stringify([
-      run.id, run.name, run.kind, run.status, run.stale, run.startedAt, run.preview, run.conditions, facts,
+      run.id, run.name, run.kind, run.status, run.stale, run.startedAt, run.preview, run.media, run.conditions, facts,
       steps.map(step => [step.label, step.status, step.progress?.percent]),
     ]);
     return { run, steps, facts, key };
@@ -149,7 +178,8 @@ function drawList(onTop, jobs) {
     card.append(heading, meta);
     const conditions = conditionRows(run.conditions);
     if (conditions.length) card.append(conditionList(conditions));
-    if (run.status === 'completed' && run.preview) card.append(thumbnailFor(run));
+    const result = run.status === 'running' ? null : resultFor(run);
+    if (result) card.append(result);
     if (steps.length) {
       const rows = element('ol', '');
       rows.className = 'steps';
@@ -194,7 +224,8 @@ function drawLogs(run, switched = false) {
 }
 
 function drawRun(run) {
-  const changed = !displayedRun || displayedRun.id !== run.id || displayedRun.revision !== run.revision;
+  const changed = !displayedRun || displayedRun.id !== run.id || displayedRun.revision !== run.revision ||
+    JSON.stringify(displayedRun.media) !== JSON.stringify(run.media);
   const switched = !displayedRun || displayedRun.id !== run.id;
   displayedRun = run;
   document.querySelector('.detail-body').hidden = false;
@@ -232,14 +263,18 @@ function drawRun(run) {
     return li;
   }));
   if (!run.artifacts.length) view('artifacts').append(element('li', '명령에서 결과 파일을 알 수 없어 확인하지 않습니다.'));
-  const preview = run.preview;
-  view('preview').hidden = !preview;
-  if (preview) {
-    const url = previewUrl(run.id);
+  const videoUrl = run.status === 'running' ? null : mediaUrl(run, 'video');
+  if (view('video').dataset.url !== (videoUrl ?? '')) {
+    view('video').dataset.url = videoUrl ?? '';
+    view('video').replaceChildren(...videoUrl ? [player(run)] : []);
+  }
+  const picture = videoUrl ? null : pictureOf(run);
+  view('preview').hidden = !picture;
+  if (picture) {
     const image = view('preview-image');
-    if (image.getAttribute('src') !== url) image.src = url;
-    view('preview-link').href = url;
-    view('preview-size').textContent = `${preview.width} × ${preview.height} · PNG`;
+    if (image.getAttribute('src') !== picture.url) image.src = picture.url;
+    view('preview-link').href = picture.url;
+    view('preview-size').textContent = picture.size;
   } else {
     view('preview-image').removeAttribute('src');
     view('preview-link').removeAttribute('href');

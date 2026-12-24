@@ -20,6 +20,26 @@ def outputs(command, cwd):
     return []
 
 
+def render_root(command, cwd):
+    """The folder the renderer's relative paths start from."""
+    for argument in command:
+        if Path(argument).name == "run_scene.sh":
+            return (cwd / argument).resolve().parents[2]
+    return cwd
+
+
+def frame_folder(command, cwd):
+    """Where a sweep writes its numbered frames, None for other renders."""
+    folder = values(command, "--disk-time-sweep-dir")
+    return render_root(command, cwd) / folder[0] if folder else None
+
+
+def first_image(command, cwd):
+    """The image a sweep writes besides its video."""
+    images = [path for path in values(command, "--image-out", "--output") if not path.endswith(".bin")]
+    return render_root(command, cwd) / images[0] if images else None
+
+
 def title(command, files):
     """What to call a render: its file, or the folder of its frames."""
     folder = values(command, "--disk-time-sweep-dir")

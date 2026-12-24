@@ -1,13 +1,15 @@
 import {
   Injectable, type MessageEvent, NotFoundException, type OnModuleDestroy, type OnModuleInit, ServiceUnavailableException,
 } from '@nestjs/common';
+import type { Readable } from 'node:stream';
 import type { Observable } from 'rxjs';
 import { EventsService } from '../events/events.service.js';
 import { JobsService } from '../jobs/jobs.service.js';
+import { MediaRepository } from '../storage/media.repository.js';
 import { RunRepository } from '../storage/run.repository.js';
 import { parsePreview } from './preview.js';
 import { detailRun, summarizeRun } from './run-view.js';
-import type { RunDetail, RunRecord, RunSnapshot, RunSummary } from './run.types.js';
+import type { MediaKind, RunDetail, RunRecord, RunSnapshot, RunSummary } from './run.types.js';
 
 const MAX_RUNS = 50;
 
@@ -21,12 +23,14 @@ export class RunsService implements OnModuleInit, OnModuleDestroy {
 
   constructor(
     private readonly runs: RunRepository, private readonly jobs: JobsService, private readonly events: EventsService,
+    private readonly media: MediaRepository,
   ) {}
 
   /** A stop between two writes can leave a job behind its runs, or one run too many. */
   async onModuleInit(): Promise<void> {
     for (const run of this.runs.all()) await this.jobs.record(run);
-    while (this.runs.size > MAX_RUNS) await this.runs.evictOldest();
+    while (this.runs.size > MAX_RUNS) await this.evictOldest();
+    for (const id of this.media.ids()) if (!this.runs.get(id)) await this.media.remove(id);
   }
 
   async onModuleDestroy(): Promise<void> {
@@ -42,13 +46,28 @@ export class RunsService implements OnModuleInit, OnModuleDestroy {
   get(id: string): RunDetail {
     const run = this.runs.get(id);
     if (!run) throw new NotFoundException('Run not found');
-    return detailRun(run, this.runs.preview(id));
+    return detailRun(run, this.runs.preview(id), this.media.get(id));
   }
 
   previewImage(id: string): Buffer {
     const preview = this.runs.preview(id);
     if (!preview) throw new NotFoundException('PNG preview not found');
     return preview.bytes;
+  }
+
+  mediaFile(id: string, kind: MediaKind): { path: string; type: string } {
+    const file = this.media.file(id, kind);
+    if (!file) throw new NotFoundException(`No ${kind} of this run`);
+    return file;
+  }
+
+  async saveMedia(id: string, kind: MediaKind, content: Readable, bytes: number): Promise<void> {
+    this.assertOpen();
+    if (!this.runs.get(id)) throw new NotFoundException('Run not found');
+    await this.media.save(id, kind, content, bytes);
+    const run = this.runs.get(id);
+    if (!run) await this.media.remove(id);  // it was dropped while the file arrived
+    else if (this.events.watched) this.events.publish('run', { run: this.summarize(run), evicted: null });
   }
 
   /** Both lists first, then every change. */
@@ -77,7 +96,7 @@ export class RunsService implements OnModuleInit, OnModuleDestroy {
     };
     const preview = parsePreview(snapshot);
     await this.runs.write(record, preview);
-    const evicted = !previous && this.runs.size >= MAX_RUNS ? await this.runs.evictOldest() : null;
+    const evicted = !previous && this.runs.size >= MAX_RUNS ? await this.evictOldest() : null;
     this.runs.keep(record, preview);
     const job = await this.jobs.record(record);
     if (this.events.watched) {
@@ -88,7 +107,13 @@ export class RunsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private summarize(run: RunRecord): RunSummary {
-    return summarizeRun(run, this.runs.preview(run.id));
+    return summarizeRun(run, this.runs.preview(run.id), this.media.get(run.id));
+  }
+
+  private async evictOldest(): Promise<string> {
+    const id = await this.runs.evictOldest();
+    await this.media.remove(id);
+    return id;
   }
 
   private assertOpen(): void {
