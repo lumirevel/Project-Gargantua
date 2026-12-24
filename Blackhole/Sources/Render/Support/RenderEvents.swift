@@ -49,6 +49,17 @@ final class RenderEvents: @unchecked Sendable {
         frames = (first, 0, total)
     }
 
+    /// Conditions of the render; later calls add to or replace earlier values.
+    func conditions(_ values: [String: Any?]) {
+        lock.lock(); defer { lock.unlock() }
+        send("run.conditions", ["values": values.compactMapValues { $0 }])
+    }
+
+    /// A decimal with few digits, so that the line stays short; nil when not finite.
+    static func number(_ value: Double, digits: Int = 6) -> NSDecimalNumber? {
+        value.isFinite ? NSDecimalNumber(string: String(format: "%.\(digits)g", value)) : nil
+    }
+
     func beginBatch(first: Int, last: Int) {
         lock.lock(); defer { lock.unlock() }
         batch = (first, last, now())

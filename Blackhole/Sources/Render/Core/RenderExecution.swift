@@ -151,6 +151,7 @@ enum RenderExecution {
         let context = try makeFrameContext(config: config, params: inputParams, runtime: runtime, quiet: quiet)
         defer { context.close() }
         RenderEvents.shared?.beginRun(first: 0, total: 1)
+        RenderEvents.shared?.reportConditions(config)
         RenderEvents.shared?.beginBatch(first: 0, last: 0)
         try runFrame(context, config: config, params: inputParams, runtime: runtime, quiet: quiet)
         RenderEvents.shared?.frameCompleted(0, path: config.imageOutPath)
@@ -187,6 +188,7 @@ enum RenderExecution {
         let total = config.diskTimeSweepTimes.count
         // Every frame shares the one trace, so the sweep is a single batch.
         RenderEvents.shared?.beginRun(first: first, total: total - first)
+        RenderEvents.shared?.reportConditions(config)
         RenderEvents.shared?.beginBatch(first: first, last: total - 1)
         let traceStart = Date()
         let trace = try runFrame(context, config: config, params: inputParams, runtime: runtime)

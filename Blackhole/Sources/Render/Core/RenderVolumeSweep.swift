@@ -35,6 +35,7 @@ extension RenderExecution {
         print(String(format: "disk-time-sweep frames %d..%d of %d", first, times.count - 1, times.count))
         let sweepStart = Date()
         RenderEvents.shared?.beginRun(first: first, total: times.count - first)
+        RenderEvents.shared?.reportConditions(config)
 
         for batchStart in stride(from: first, to: times.count, by: batch) {
             // The CLI has no run loop, so without a per-batch pool every frame's

@@ -69,7 +69,9 @@ enum RenderPhysicalCamera {
             // What the meter says, in the settings of the manual mode (doc 33).
             let settings = String(format: "f/%g, 1/%g s, ISO %g", config.cameraFNumberArg, 1 / config.cameraShutterSecondsArg, config.cameraISOArg)
             if metered {
-                print(String(format: "camera meter: this exposure is %@, ND %.2f stops", settings, log2(config.photographicExposureScale / exposure)))
+                let nd = log2(config.photographicExposureScale / exposure)
+                print(String(format: "camera meter: this exposure is %@, ND %.2f stops", settings, nd))
+                RenderEvents.shared?.reportMeteredND(Double(nd))
             } else if config.exposureModeID == 2 {
                 let over = Double(log2(p95 / 3))
                 print(String(format: "camera meter: %@, ND %.2f stops is %+.2f stops from the metered exposure (ND %.2f)",
