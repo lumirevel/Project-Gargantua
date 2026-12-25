@@ -248,3 +248,23 @@ Both v1 frames repeated byte for byte. No try failed.
 
 Pieces of work lost on the GPU and done again: 2, 2 and 1 in the three frames with the
 option, 0 without it.
+
+## Relief strength: radiation-pressure box (2026-12-25, not a gate)
+
+Athena++ with implicit radiation, box 2 x 4 x 8 H, q = 1.5, electron scattering
+0.34 cm^2/g plus free-free. Standard deviation of ln rho in horizontal planes,
+at the height where the mean scattering depth from the surface is:
+
+| | 3 | 10 | 30 | 100 | 300 |
+|---|---|---|---|---|---|
+| 16 cells per H, orbits 5 to 8.5 | 0.90 | 0.71 | 0.49 | 0.37 | 0.36 |
+| 8 cells per H, orbits 5 to 10 | 0.82 | 0.73 | 0.42 | 0.33 | 0.26 |
+
+Our gas-pressure boxes give 0.10 to 0.15 at 1.5 to 2 H. So strong relief near
+the visible surface is supported, somewhat below the assumed 1.0, and it falls
+with depth, while the renderer uses one strength at every depth.
+
+Limits: the box is not in equilibrium. It cooled all the time, and at 16 cells it
+collapsed after orbit 9 (radiation energy 14.3 to 2.9, thickness halved); it was
+stopped at orbit 13 of 15 for that reason. One disk state, one seed, and at depth 3
+the density is close to the floor (1e-4).
