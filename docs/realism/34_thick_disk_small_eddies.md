@@ -1,8 +1,8 @@
 # 34. Small eddies in the thick disk (`--disk-cloud-detail`)
 
 Status: contract v1 run 2026-12-25, **not passed**: D7 has no valid third
-frame, so D6, D7 and D8 are open; D4 waits for its simulation. Contract v2 is a
-draft. Prototype on `physics/thick-disk-small-eddies`, opt-in, not validated and
+frame, so D6, D7 and D8 are open; D4 waits for its simulation. Contract v2,
+fixed the same day, runs those three again. Prototype on `physics/thick-disk-small-eddies`, opt-in, not validated and
 not a default.
 Physics only; no look, exposure or tone change. No packed ABI change.
 
@@ -197,7 +197,7 @@ Check afterwards, not scored: the 1280x720 D10 frame rendered three times. In
 two of them macOS threw away two tiles each; both are byte-identical to the
 clean frame in linear light.
 
-## Contract v2 (DRAFT, not confirmed, not run)
+## Contract v2 (fixed 2026-12-25, Lumi, before its run)
 
 Every threshold of v1 is unchanged. Same binaries. The v1 results of D1, D2, D3,
 D5, D9 and D10 stand, and D4 stays as written. D6, D7 and D8 are run again:
