@@ -2,9 +2,9 @@
 
 Status: contract v1 run 2026-12-25, **not passed**: D7 has no valid third
 frame, so D6, D7 and D8 are open; D4 waits for its simulation. Contract v2,
-fixed the same day, runs those three again. Prototype on `physics/thick-disk-small-eddies`, opt-in, not validated and
-not a default.
-Physics only; no look, exposure or tone change. No packed ABI change.
+fixed the same day and amended before any result, runs those three again.
+Prototype on `physics/thick-disk-small-eddies`, opt-in, not validated and not a
+default. Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
@@ -216,3 +216,23 @@ D5, D9 and D10 stand, and D4 stays as written. D6, D7 and D8 are run again:
 Script, rehearsed at 256x144 and t = 300 (one frame had two tiles traced again):
 
 - `render2.py`: `de92fc9daa0b3c905f2738ab2ef5ba56b33747f23e18de47260c704b2f17c821`
+
+### Amendment, 2026-12-25, before any v2 result
+
+The first v2 frame was lost to a GPU hang after eight minutes; no frame was
+finished and nothing was measured. Lumi asked for a renderer that does not lose
+such work. Changed: only the renderer build and the rerun rule.
+
+- **Build.** This branch plus `feat/render-survives-gpu-hang` (tiles that hung
+  or were discarded are traced again, finished tiles are kept on disk). Its
+  `default.metallib` is byte-identical to the v1 build (`d3fd6976...`), so the
+  GPU programs are the same. Executable `3545409f62cea989e16c71640b6a8bac5f6b4aeb1a97ec2605954fa31a65a8b8`.
+- **Check first.** The new build must repeat two v1 frames byte for byte, image
+  and linear light: D10 (option on) and the thick scene of D1 (option off).
+- **Rerun rule.** A frame may go on from its finished tiles, also in a new
+  process. The time of failed tries counts in D8. The frame without the option
+  must still have nothing lost.
+
+Views, times, settings and every threshold stay.
+
+- `render3.py` (replaces `render2.py`): `8cd8a5eeb60532f46e0033d3472472a9775ef8a64b38d601c565056a9b71856f`
