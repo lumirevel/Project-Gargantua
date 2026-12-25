@@ -262,9 +262,32 @@ at the height where the mean scattering depth from the surface is:
 
 Our gas-pressure boxes give 0.10 to 0.15 at 1.5 to 2 H. So strong relief near
 the visible surface is supported, somewhat below the assumed 1.0, and it falls
-with depth, while the renderer uses one strength at every depth.
+with depth. The renderer's strength falls too, but by height: 0 below 1 H, 1.0
+above 2 H. At r = 30 to 90 M that means 1.0 down to scattering depth 30 or 100,
+where the box gives 0.49 and 0.37. (An earlier text here said one strength at
+every depth; that was wrong.)
 
 Limits: the box is not in equilibrium. It cooled all the time, and at 16 cells it
 collapsed after orbit 9 (radiation energy 14.3 to 2.9, thickness halved); it was
 stopped at orbit 13 of 15 for that reason. One disk state, one seed, and at depth 3
 the density is close to the floor (1e-4).
+
+## Why the near side looks smooth (2026-12-25, not a gate)
+
+Hero view, unscored renders in linear light before the camera.
+
+- **The wave limit is not the cause, but it is real.** k <= 2048 is 0.23 H at
+  50 M and 0.38 H at 90 M, so beyond about 55 M the cut at 0.25 H is not
+  reached. A test build with k <= 8192 left the near side the same.
+- **The heating sets it.** Structure on the near side (about 40 px and smaller,
+  640x360) has sd 0.71 in ln light with heating alone and 0.18 with density
+  alone. Heating is smooth below 2 H by rule, and 2 H is 70 to 100 px there at
+  1280x720. Seen at 7 to 14 degrees, density hardly changes the brightness.
+- **The 2 H rule is too smooth.** In the radiation box the flux at scattering
+  depth 1 keeps 27 to 30 % of its ln variance at wavelengths below 0.5 box
+  units, about 0.9 H for the disk as it was then; the rule leaves under 1 %.
+  Contrast there is low: sd of ln flux 0.20 to 0.25 in all waves of the box.
+- **Strength against depth instead of height.** A test build with the box values
+  changed the hero view by -2 % in light and 6 % rms.
+
+The box limits above apply: not in equilibrium, one state, one seed.
