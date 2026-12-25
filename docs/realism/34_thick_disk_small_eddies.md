@@ -1,7 +1,9 @@
 # 34. Small eddies in the thick disk (`--disk-cloud-detail`)
 
-Status: contract v1 fixed 2026-12-25 (Lumi), before its run. Prototype on
-`physics/thick-disk-small-eddies`, opt-in, not validated and not a default.
+Status: contract v1 run 2026-12-25, **not passed**: D7 has no valid third
+frame, so D6, D7 and D8 are open; D4 waits for its simulation. Contract v2 is a
+draft. Prototype on `physics/thick-disk-small-eddies`, opt-in, not validated and
+not a default.
 Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
@@ -168,3 +170,49 @@ All three were rehearsed on settings that are not scored.
 - `field.py` (D2, D3): `217399e68c25717d3dfca47e538798452988a0ab42ad21c664521712c3b38f04`
 - `shape.py` (D4): `dab804ac97a344eca0d1274290e2b695347c55bfe8d976ccc789240f7c16fe40`
 - `render.py` (D1, D5 to D10): `370443ad518d20cae618161f3ef6647af95c0a8287502bc9c0a51d21af4df435`
+
+## Result v1 (2026-12-25)
+
+| Gate | Result |
+|---|---|
+| D1 | PASS, all eight comparisons byte-identical |
+| D2 | PASS, density rms 1.8e-3, 2.5e-3, 1.7e-3; p99 7.7e-3, 1.10e-2, 6.7e-3 |
+| D3 | PASS, variance 0.990 to 1.018, density 0.996 to 1.003, heating 0.999 to 1.003, seam <= 6e-13, step <= 0.0035 |
+| D4 | open, waits for `rel32_q1.9_s2` |
+| D5 | PASS, mean -0.01 % in both views; rms 0.56 % and 0.25 %; p99 2.2 % and 1.0 % |
+| D6 | **not passed**: the last try of the third D7 frame ended with exit code 3. The other 23 renders have 0 failed terminals and no non-finite pixel |
+| D7 | **not passed, nothing measured**: the third frame is incomplete (46 % of the disk pixels empty) |
+| D8 | not settled: 2.43 (1030 s against 423 s), but the frame with the option had cancelled tiles in all three tries. That can only raise the ratio |
+| D9 | PASS |
+| D10 | PASS, all three byte-identical to the render with typed options |
+
+The rerun rule failed here, not a measured property of the eddies. macOS threw
+away tiles in eight of the nine tries of the three D7 frames, at times while its
+own photo analysis restarted the GPU. The renderer traces such a tile again from
+the same inputs, and those eight tries ended with exit code 0. v1 counted them
+as failed. The third frame was complete twice, was rerun because of the rule,
+and the ninth try hung and replaced it.
+
+Check afterwards, not scored: the 1280x720 D10 frame rendered three times. In
+two of them macOS threw away two tiles each; both are byte-identical to the
+clean frame in linear light.
+
+## Contract v2 (DRAFT, not confirmed, not run)
+
+Every threshold of v1 is unchanged. Same binaries. The v1 results of D1, D2, D3,
+D5, D9 and D10 stand, and D4 stays as written. D6, D7 and D8 are run again:
+
+- **Rerun rule.** A tile that macOS threw away and the renderer traced again is
+  valid. A render counts when it ends with exit code 0 and an image. Any other
+  try is thrown away and repeated, at most six tries per frame. The number of
+  tiles traced again is reported.
+- **D7** uses three new frames starting at t = 1500, a moment not rendered so
+  far. The v1 frames are not reused.
+- **D8** compares the first of them with the same frame without the option. The
+  frame without the option must have no tile traced again, because that would
+  make the ratio look better. My other jobs are paused; macOS's own may run.
+- **D6** covers these four renders.
+
+Script, rehearsed at 256x144 and t = 300 (one frame had two tiles traced again):
+
+- `render2.py`: `de92fc9daa0b3c905f2738ab2ef5ba56b33747f23e18de47260c704b2f17c821`
