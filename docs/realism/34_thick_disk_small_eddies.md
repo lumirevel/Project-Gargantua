@@ -1,7 +1,8 @@
 # 34. Small eddies in the thick disk (`--disk-cloud-detail`)
 
-Status: every gate except D4 passed on 2026-12-25 (contract v1, with D6, D7 and
-D8 from v2); D4 waits for its simulation, so the option is **not validated yet**.
+Status: all ten gates passed on 2026-12-25 (contract v1, with D6, D7 and D8 from
+v2). That covers the shape and motion of the small eddies, not the relief
+strength (still an assumption) and not the look (Lumi decides).
 Prototype on `physics/thick-disk-small-eddies`, opt-in, not a default. Physics
 only; no look, exposure or tone change. No packed ABI change.
 
@@ -177,7 +178,7 @@ All three were rehearsed on settings that are not scored.
 | D1 | PASS, all eight comparisons byte-identical |
 | D2 | PASS, density rms 1.8e-3, 2.5e-3, 1.7e-3; p99 7.7e-3, 1.10e-2, 6.7e-3 |
 | D3 | PASS, variance 0.990 to 1.018, density 0.996 to 1.003, heating 0.999 to 1.003, seam <= 6e-13, step <= 0.0035 |
-| D4 | open, waits for `rel32_q1.9_s2` |
+| D4 | PASS, scored when its simulation ended, see "Result D4" |
 | D5 | PASS, mean -0.01 % in both views; rms 0.56 % and 0.25 %; p99 2.2 % and 1.0 % |
 | D6 | **not passed**: the last try of the third D7 frame ended with exit code 3. The other 23 renders have 0 failed terminals and no non-finite pixel |
 | D7 | **not passed, nothing measured**: the third frame is incomplete (46 % of the disk pixels empty) |
@@ -249,6 +250,23 @@ Both v1 frames repeated byte for byte. No try failed.
 Pieces of work lost on the GPU and done again: 2, 2 and 1 in the three frames with the
 option, 0 without it.
 
+## Result D4 (2026-12-25)
+
+`rel32_q1.9_s2` ran its 14 orbits without a restart. `shape.py` unchanged (same
+hash), five cubes at orbits 10 to 14, 128 model patches per radius. Box: power
+ratio 0.395, axis ratio 3.78, tilt 13.5 degrees.
+
+| r | power, model over box (0.5 to 2) | axis, model over box (0.55 to 1.5) | tilt difference (5 degrees) |
+|---|---|---|---|
+| 12 M | 1.08 | 0.73 | -0.4 |
+| 16 M | 1.06 | 0.84 | -2.2 |
+| 25 M | 0.94 | 0.86 | -2.0 |
+| 50 M | 0.84 | 1.11 | -1.8 |
+
+Control: with the option off the power is 0.004 to 0.015 of the box, so it fails
+as required. **D4 PASS.** One box and one shear rate (q = 1.9); five cubes is the
+minimum the contract allows.
+
 ## Relief strength: radiation-pressure box (2026-12-25, not a gate)
 
 Athena++ with implicit radiation, box 2 x 4 x 8 H, q = 1.5, electron scattering
@@ -291,3 +309,10 @@ Hero view, unscored renders in linear light before the camera.
   changed the hero view by -2 % in light and 6 % rms.
 
 The box limits above apply: not in equilibrium, one state, one seed.
+
+A test build with three changes together (strength against depth, k <= 8192, and
+small heating waves with sd 0.15 taken from the box) does make the near side
+finer: power at 2 to 4 px 0.013 to 0.020 and at 16 to 32 px 0.17 to 0.20, mean
+light +3.4 %, 162 s against 150 s. Magnified, it shows small, regular beads there;
+the cause is not known. Motion, 1080p cost and other views were not checked. Not on
+this branch, not covered by the gates above.
