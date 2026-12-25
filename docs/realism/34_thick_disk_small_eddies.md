@@ -1,10 +1,9 @@
 # 34. Small eddies in the thick disk (`--disk-cloud-detail`)
 
-Status: contract v1 run 2026-12-25, **not passed**: D7 has no valid third
-frame, so D6, D7 and D8 are open; D4 waits for its simulation. Contract v2,
-fixed the same day and amended before any result, runs those three again.
-Prototype on `physics/thick-disk-small-eddies`, opt-in, not validated and not a
-default. Physics only; no look, exposure or tone change. No packed ABI change.
+Status: every gate except D4 passed on 2026-12-25 (contract v1, with D6, D7 and
+D8 from v2); D4 waits for its simulation, so the option is **not validated yet**.
+Prototype on `physics/thick-disk-small-eddies`, opt-in, not a default. Physics
+only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
@@ -236,3 +235,16 @@ such work. Changed: only the renderer build and the rerun rule.
 Views, times, settings and every threshold stay.
 
 - `render3.py` (replaces `render2.py`): `8cd8a5eeb60532f46e0033d3472472a9775ef8a64b38d601c565056a9b71856f`
+
+## Result v2 (2026-12-25)
+
+Both v1 frames repeated byte for byte. No try failed.
+
+| Gate | Result |
+|---|---|
+| D6 | PASS, 0 failed terminals, no non-finite pixel in all four renders |
+| D7 | PASS, median change per frame 0.0066, second difference 0.00073 (0.11 of it, limit 0.3); above 0.1 in 0.14 % of the disk pixels (limit 0.3 %) |
+| D8 | PASS, 2.31 (980 s against 424 s, limit 3) |
+
+Pieces of work lost on the GPU and done again: 2, 2 and 1 in the three frames with the
+option, 0 without it.
