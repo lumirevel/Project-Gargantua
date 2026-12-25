@@ -72,37 +72,6 @@ enum RenderTraceSubmission {
         return 20
     }()
 
-    /// Wait before retry `attempt` (0-based): 0.25 s doubling, capped at 5 s.
-    static func gpuRecoveryDelay(attempt: Int) -> Double {
-        min(0.25 * pow(2.0, Double(min(attempt, 8))), 5.0)
-    }
-
-    /// IOGPU callback reasons that say the command buffer was thrown away by
-    /// the system, not that our kernel faulted:
-    /// 5 = innocent victim of another context's hang/recovery,
-    /// 14 = killed because the GPU was needed for UI interactivity
-    /// (e.g. WindowServer frames while the screen is being captured).
-    /// A hang blamed on our own buffer (3) or a page fault is not retried.
-    static func gpuRecoveryReason(_ error: Error?) -> String? {
-        guard let error = error as NSError? else { return nil }
-        if let underlying = error.userInfo[NSUnderlyingErrorKey] as? NSError,
-           underlying.domain == "IOGPUCommandQueueErrorDomain" {
-            switch underlying.code {
-            case 5: return "innocent-victim"
-            case 14: return "impacting-interactivity"
-            default: return nil
-            }
-        }
-        let text = error.localizedDescription
-        if text.contains("kIOGPUCommandBufferCallbackErrorInnocentVictim") {
-            return "innocent-victim"
-        }
-        if text.contains("kIOGPUCommandBufferCallbackErrorImpactingInteractivity") {
-            return "impacting-interactivity"
-        }
-        return nil
-    }
-
     /// Re-running a tile is only safe when its command buffer overwrites its
     /// outputs. Direct-linear, ray-bundle and observer-worldline traces
     /// accumulate GPU atomics (buffers 3/9) that a partially executed,
@@ -111,6 +80,17 @@ enum RenderTraceSubmission {
         !input.directLinearEnabled &&
             input.params.rayBundleSSAA == 0 &&
             !input.observerWorldlineEnabled
+    }
+
+    /// A hang blamed on our own tile is traced again in quarters: a shorter
+    /// buffer lets macOS take the GPU back in time.  Pixels do not depend on
+    /// how a tile is cut.
+    static func quarters(_ t: RenderTraceTile) -> [RenderTraceTile] {
+        guard t.width >= 16, t.height >= 16 else { return [t] }
+        let w = t.width / 2, h = t.height / 2
+        return [(0, 0, w, h), (w, 0, t.width - w, h), (0, h, w, t.height - h), (w, h, t.width - w, t.height - h)].map {
+            RenderTraceTile(originX: t.originX + $0.0, originY: t.originY + $0.1, width: $0.2, height: $0.3, ordinal: t.ordinal)
+        }
     }
 
     static func submit(
@@ -123,37 +103,30 @@ enum RenderTraceSubmission {
         traceDispatchGroup: DispatchGroup,
         ioQueue: DispatchQueue
     ) {
-        RenderTraceTileSupport.configureSlot(input: input, slot: slot, tile: tile)
-
         traceDispatchGroup.enter()
-        commitAttempt(
-            attempt: 0,
-            retryable: tileIsIdempotent(input),
-            input: input,
-            tile: tile,
-            slot: slot,
-            releaseSlot: releaseSlot,
-            runtime: runtime,
-            inFlightSemaphore: inFlightSemaphore,
-            traceDispatchGroup: traceDispatchGroup,
-            ioQueue: ioQueue
-        )
+        let done = {
+            releaseSlot()
+            inFlightSemaphore.signal()
+            traceDispatchGroup.leave()
+        }
+        commit([tile], attempt: 0, input: input, slot: slot, runtime: runtime,
+               inFlightSemaphore: inFlightSemaphore, ioQueue: ioQueue, done: done)
     }
 
-    private static func commitAttempt(
+    /// Traces `pieces` one after another in one slot.  The slot keeps the first
+    /// piece's params until it is finished, so a retry encodes the same work.
+    private static func commit(
+        _ pieces: [RenderTraceTile],
         attempt: Int,
-        retryable: Bool,
         input: RenderTracePhaseInput,
-        tile: RenderTraceTile,
         slot: InFlightTraceSlot,
-        releaseSlot: @escaping () -> Void,
         runtime: RenderTraceRuntime,
         inFlightSemaphore: DispatchSemaphore,
-        traceDispatchGroup: DispatchGroup,
-        ioQueue: DispatchQueue
+        ioQueue: DispatchQueue,
+        done: @escaping () -> Void
     ) {
-        // The slot keeps this tile's params until the semaphore is signalled,
-        // so a retry re-encodes exactly the same work.
+        let tile = pieces[0]
+        RenderTraceTileSupport.configureSlot(input: input, slot: slot, tile: tile)
         let cmd = RenderTraceTileSupport.makeCommandBuffer(input: input, slot: slot, tile: tile)
         cmd.addCompletedHandler { cmdBuf in
             if gpuTimingEnabled {
@@ -161,59 +134,54 @@ enum RenderTraceSubmission {
                 print(String(format: "gpu-timing tile=%d px=%d status=%d gpu_ms=%.2f", tile.ordinal, tile.pixelCount, cmdBuf.status.rawValue, ms))
             }
             ioQueue.async {
-                var finished = true
-                defer {
-                    if finished {
-                        releaseSlot()
-                        inFlightSemaphore.signal()
-                        traceDispatchGroup.leave()
+                if runtime.currentError() != nil { return done() }
+                func again(_ next: [RenderTraceTile], attempt: Int, after delay: Double) {
+                    ioQueue.asyncAfter(deadline: .now() + delay) {
+                        commit(next, attempt: attempt, input: input, slot: slot, runtime: runtime,
+                               inFlightSemaphore: inFlightSemaphore, ioQueue: ioQueue, done: done)
                     }
                 }
-                if runtime.currentError() != nil { return }
-                if cmdBuf.status != .completed {
-                    if retryable,
-                       attempt < maxGPURecoveryRetries,
-                       let reason = gpuRecoveryReason(cmdBuf.error) {
-                        finished = false
+                let simulated = RenderGPUFaults.shared?.error(for: String(tile.ordinal))
+                if cmdBuf.status != .completed || simulated != nil {
+                    let error = simulated ?? cmdBuf.error
+                    let retryable = tileIsIdempotent(input) && attempt < maxGPURecoveryRetries
+                    let delay = RenderGPURecovery.delay(attempt: attempt)
+                    switch RenderGPURecovery.classify(error) {
+                    case .discarded(let reason) where retryable:
                         runtime.inFlightBackoff?.engage(inFlightSemaphore)
-                        let delay = gpuRecoveryDelay(attempt: attempt)
                         RenderEvents.shared?.gpuRetry(attempt: attempt + 1, message: "tile \(tile.ordinal): \(reason)")
                         print("warn: trace tile \(tile.ordinal) discarded by GPU recovery (\(reason)); retry \(attempt + 1)/\(maxGPURecoveryRetries) in \(delay)s")
-                        ioQueue.asyncAfter(deadline: .now() + delay) {
-                            commitAttempt(
-                                attempt: attempt + 1,
-                                retryable: retryable,
-                                input: input,
-                                tile: tile,
-                                slot: slot,
-                                releaseSlot: releaseSlot,
-                                runtime: runtime,
-                                inFlightSemaphore: inFlightSemaphore,
-                                traceDispatchGroup: traceDispatchGroup,
-                                ioQueue: ioQueue
-                            )
-                        }
-                        return
-                    }
-                    runtime.storeErrorIfNeeded(
-                        cmdBuf.error ?? NSError(
-                            domain: "Blackhole",
-                            code: 70,
+                        return again(pieces, attempt: attempt + 1, after: delay)
+                    case .hang where retryable && runtime.spendHang():
+                        runtime.inFlightBackoff?.engage(inFlightSemaphore)
+                        let parts = quarters(tile)
+                        RenderEvents.shared?.gpuRetry(attempt: attempt + 1, message: "tile \(tile.ordinal): hang, \(tile.width)x\(tile.height)")
+                        print("warn: trace tile \(tile.ordinal) (\(tile.width)x\(tile.height)) hung the GPU; tracing it again in \(parts.count) part(s)")
+                        return again(parts + pieces.dropFirst(), attempt: attempt + 1, after: 1)
+                    default:
+                        RenderRelaunch.failedTile = tile.ordinal
+                        runtime.storeErrorIfNeeded(error ?? NSError(
+                            domain: "Blackhole", code: 70,
                             userInfo: [NSLocalizedDescriptionKey: "trace command buffer failed"]
-                        )
-                    )
-                    return
+                        ))
+                        return done()
+                    }
                 }
                 do {
                     let completion = try RenderTraceCompletion.processTile(input: input, slot: slot, tile: tile)
                     runtime.recordTileCompletion(completion, tile: tile)
+                    if let journal = input.journal, let linear = slot.linearTileBuf {
+                        journal.append(completion, piece: tile, linear: linear.contents(), stride: input.linearStride)
+                    }
                 } catch {
                     runtime.storeErrorIfNeeded(error)
-                    return
+                    return done()
                 }
                 runtime.emitTraceProgress(tile: tile, traceTileTotal: input.traceTileTotal)
                 // Adaptive SSAA traces in dense chunks; its tiled passes only copy.
                 if input.adaptive == nil { RenderEvents.shared?.advance(by: tile.pixelCount) }
+                if pieces.count > 1 { return again(Array(pieces.dropFirst()), attempt: 0, after: 0) }
+                done()
             }
         }
         cmd.commit()

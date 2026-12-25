@@ -88,6 +88,8 @@ struct RenderTracePhaseInput {
     /// Adaptive SSAA pass (docs/realism/28): binds renderBHClassicAdaptive's
     /// arguments, base records and refine list.
     var adaptive: RenderAdaptiveSSAABindingV1? = nil
+    /// Finished tiles on disk, for a one-shot single-pass render.
+    var journal: RenderTraceJournal? = nil
 }
 
 struct RenderTracePhaseResult {
@@ -166,7 +168,16 @@ enum RenderTracePhase {
             inFlightBackoff.restore(inFlightSemaphore)
         }
         let ioQueue = DispatchQueue(label: "blackhole.trace.io")
+        var tiles = RenderTraceTraversal.tiles(input)
+        if let journal = input.journal, !journal.isEmpty {
+            let pixels = journal.restore(into: runtime, tiles: tiles, cloudBins: input.linearCloudBins)
+            RenderEvents.shared?.advance(by: pixels)
+            let all = tiles.count
+            tiles.removeAll { journal.contains($0.ordinal) }
+            print("trace continues: \(all - tiles.count) of \(all) tiles were already finished")
+        }
         try RenderTraceTraversal.forEachTile(
+            tiles,
             input: input,
             runtime: runtime,
             inFlightSemaphore: inFlightSemaphore,

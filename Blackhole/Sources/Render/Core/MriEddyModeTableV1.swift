@@ -64,35 +64,45 @@ final class MriEddyModeTableV1 {
         return MriEddyModeTableV1(texture: texture, pipeline: pipeline)
     }
 
-    /// Encodes a refill on `queue` when the frame's inputs changed.  No CPU
-    /// wait: the trace command buffers on the same queue run after it, and a
+    /// Encodes a refill on `queue` when the frame's inputs changed.  With
+    /// `confirm` (final renders) it waits, and fills again if macOS discarded
+    /// the work.  Without (warm preview) no CPU wait: the trace command buffers on the same queue run after it, and a
     /// failed fill leaves a header that fails every ray closed.
-    func refresh(params: PackedParams, queue: MTLCommandQueue) {
+    func refresh(params: PackedParams, queue: MTLCommandQueue, confirm: Bool = false) throws {
         let key: [UInt32] = [
             params.diskFlowTime.bitPattern, params.spin.bitPattern,
             UInt32(bitPattern: params.metric), params.mriEddyPhysicsVersion
         ]
         if key == filledKey { return }
-        guard let cmd = queue.makeCommandBuffer(),
-              let enc = cmd.makeComputeCommandEncoder() else {
-            fail("failed to encode the mri-eddy mode table refill")
-        }
-        cmd.label = "mriEddyModeTable"
-        var p = params
-        enc.setComputePipelineState(pipeline)
-        enc.setBytes(&p, length: MemoryLayout<PackedParams>.stride, index: 0)
-        enc.setTexture(texture, index: 0)
-        enc.dispatchThreads(
-            MTLSize(width: Self.width, height: Self.height, depth: 1),
-            threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)
-        )
-        enc.endEncoding()
-        cmd.addCompletedHandler { done in
-            if let error = done.error {
-                print("[swift] error: mri-eddy mode table refill failed: \(error.localizedDescription)")
+        func encode(_ cmd: MTLCommandBuffer) {
+            guard let enc = cmd.makeComputeCommandEncoder() else {
+                fail("failed to encode the mri-eddy mode table refill")
             }
+            cmd.label = "mriEddyModeTable"
+            var p = params
+            enc.setComputePipelineState(pipeline)
+            enc.setBytes(&p, length: MemoryLayout<PackedParams>.stride, index: 0)
+            enc.setTexture(texture, index: 0)
+            enc.dispatchThreads(
+                MTLSize(width: Self.width, height: Self.height, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)
+            )
+            enc.endEncoding()
         }
-        cmd.commit()
+        if confirm {
+            try RenderGPURecovery.run(queue, "mode-table", encode: encode)
+        } else {
+            guard let cmd = queue.makeCommandBuffer() else {
+                fail("failed to encode the mri-eddy mode table refill")
+            }
+            encode(cmd)
+            cmd.addCompletedHandler { done in
+                if let error = done.error {
+                    print("[swift] error: mri-eddy mode table refill failed: \(error.localizedDescription)")
+                }
+            }
+            cmd.commit()
+        }
         filledKey = key
     }
 }

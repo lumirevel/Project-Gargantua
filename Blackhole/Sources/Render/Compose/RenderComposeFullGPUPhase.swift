@@ -467,7 +467,7 @@ enum RenderComposeFullGPUPhase {
             cloudSolveEnc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
             cloudSolveEnc.endEncoding()
             cloudCmd.commit()
-            cloudCmd.waitUntilCompleted()
+            try cloudCmd.finish("compose")
 
             let cloudResult = solveResultBuf.contents().bindMemory(to: ComposeSolveResult.self, capacity: 1).pointee
             globalCloudQ10 = cloudResult.cloudQ10
@@ -514,7 +514,7 @@ enum RenderComposeFullGPUPhase {
                 lumSolveEnc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
                 lumSolveEnc.endEncoding()
                 lumCmd.commit()
-                lumCmd.waitUntilCompleted()
+                try lumCmd.finish("compose")
             } else if let composeLinearTileBuf {
                 guard let lumTileParamBuf = device.makeBuffer(length: MemoryLayout<ComposeParams>.stride, options: .storageModeShared) else {
                     fail("failed to allocate tiled luminance prepass param buffer")
@@ -558,7 +558,7 @@ enum RenderComposeFullGPUPhase {
                     lumEnc.dispatchThreads(MTLSize(width: tileCount, height: 1, depth: 1), threadsPerThreadgroup: tgLumTile1D)
                     lumEnc.endEncoding()
                     tileCmd.commit()
-                    tileCmd.waitUntilCompleted()
+                    try tileCmd.finish("compose")
 
                     prepassPixels += tileCount
                     prepassTileIndex += 1
@@ -581,7 +581,7 @@ enum RenderComposeFullGPUPhase {
                 lumSolveEnc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
                 lumSolveEnc.endEncoding()
                 lumSolveCmd.commit()
-                lumSolveCmd.waitUntilCompleted()
+                try lumSolveCmd.finish("compose")
             } else {
                 let lumCmd = queue.makeCommandBuffer()!
                 let lumEnc = lumCmd.makeComputeCommandEncoder()!
@@ -601,7 +601,7 @@ enum RenderComposeFullGPUPhase {
                 lumSolveEnc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
                 lumSolveEnc.endEncoding()
                 lumCmd.commit()
-                lumCmd.waitUntilCompleted()
+                try lumCmd.finish("compose")
             }
 
             let lumResult = solveResultBuf.contents().bindMemory(to: ComposeSolveResult.self, capacity: 1).pointee
@@ -640,7 +640,7 @@ enum RenderComposeFullGPUPhase {
             linearEnc.dispatchThreads(MTLSize(width: count, height: 1, depth: 1), threadsPerThreadgroup: tgLinear1D)
             linearEnc.endEncoding()
             linearCmd.commit()
-            linearCmd.waitUntilCompleted()
+            try linearCmd.finish("compose")
         }
 
         let solvedComposeParams = composeParamBuf.contents().bindMemory(to: ComposeParams.self, capacity: 1).pointee
@@ -721,6 +721,7 @@ enum RenderComposeFullGPUPhase {
                 pyrLin: l, pyrBright: b, pyrGlow: g, diffractionFar: far
             )
             pyrCmd.commit()
+            try pyrCmd.finish("lens")
         } else if config.cameraFlareStrengthArg > 1e-6 || config.cameraDiffractionParams.x > 1e-6 {
             print("info: lens flare/diffraction use the legacy tap gather on this tiled compose route")
         }
@@ -759,7 +760,7 @@ enum RenderComposeFullGPUPhase {
             composeEnc.dispatchThreads(MTLSize(width: outWidth, height: outHeight, depth: 1), threadsPerThreadgroup: tg)
             composeEnc.endEncoding()
             composeCmd.commit()
-            composeCmd.waitUntilCompleted()
+            try composeCmd.finish("compose")
             let outPtr = fullComposeOutBuf.contents().bindMemory(to: UInt8.self, capacity: outWidth * outHeight * 4)
             var src = 0
             var dst = 0
@@ -853,7 +854,7 @@ enum RenderComposeFullGPUPhase {
                 composeEnc.dispatchThreads(MTLSize(width: outTileW, height: outTileH, depth: 1), threadsPerThreadgroup: tg)
                 composeEnc.endEncoding()
                 composeCmd.commit()
-                composeCmd.waitUntilCompleted()
+                try composeCmd.finish("compose")
 
                 let outPtr = composeTileOutBuf.contents().bindMemory(to: UInt8.self, capacity: outTileCount * 4)
                 for row in 0..<outTileH {

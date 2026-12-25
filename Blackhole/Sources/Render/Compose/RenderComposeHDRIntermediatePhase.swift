@@ -237,16 +237,19 @@ enum RenderComposeHDRIntermediatePhase {
                 composeParamsTemplate.exposure = resolvedComposeExposure
                 updateBuffer(composeParamBuf, with: &composeParamsTemplate)
 
-                let lumCmd = queue.makeCommandBuffer()!
-                let lumEnc = lumCmd.makeComputeCommandEncoder()!
-                lumEnc.setComputePipelineState(lumHistLinearTileCloudPipeline)
-                lumEnc.setBuffer(composeParamBuf, offset: 0, index: 0)
-                lumEnc.setBuffer(linearFullBuf, offset: (pty * width) * linearStride, index: 1)
-                lumEnc.setBuffer(lumHistBuf, offset: 0, index: 2)
-                lumEnc.dispatchThreads(MTLSize(width: tileCount, height: 1, depth: 1), threadsPerThreadgroup: lumTg)
-                lumEnc.endEncoding()
-                lumCmd.commit()
-                lumCmd.waitUntilCompleted()
+                // A partly executed buffer may have added to the histogram.
+                let histBefore = Data(bytes: lumHistBuf.contents(), count: lumHistBytes)
+                try RenderGPURecovery.run(queue, "exposure-histogram", reset: {
+                    histBefore.withUnsafeBytes { lumHistBuf.contents().copyMemory(from: $0.baseAddress!, byteCount: lumHistBytes) }
+                }, encode: { lumCmd in
+                    let lumEnc = lumCmd.makeComputeCommandEncoder()!
+                    lumEnc.setComputePipelineState(lumHistLinearTileCloudPipeline)
+                    lumEnc.setBuffer(composeParamBuf, offset: 0, index: 0)
+                    lumEnc.setBuffer(linearFullBuf, offset: (pty * width) * linearStride, index: 1)
+                    lumEnc.setBuffer(lumHistBuf, offset: 0, index: 2)
+                    lumEnc.dispatchThreads(MTLSize(width: tileCount, height: 1, depth: 1), threadsPerThreadgroup: lumTg)
+                    lumEnc.endEncoding()
+                })
 
                 prepassPixels += tileCount
                 prepassTileIndex += 1
@@ -261,17 +264,16 @@ enum RenderComposeHDRIntermediatePhase {
             }
 
             updateBuffer(composeParamBuf, with: &composeParamsTemplate)
-            let solveCmd = queue.makeCommandBuffer()!
-            let solveEnc = solveCmd.makeComputeCommandEncoder()!
-            solveEnc.setComputePipelineState(solveExposurePipeline)
-            solveEnc.setBuffer(solveParamBuf, offset: 0, index: 0)
-            solveEnc.setBuffer(lumHistBuf, offset: 0, index: 1)
-            solveEnc.setBuffer(composeParamBuf, offset: 0, index: 2)
-            solveEnc.setBuffer(solveResultBuf, offset: 0, index: 3)
-            solveEnc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
-            solveEnc.endEncoding()
-            solveCmd.commit()
-            solveCmd.waitUntilCompleted()
+            try RenderGPURecovery.run(queue, "exposure-solve") { solveCmd in
+                let solveEnc = solveCmd.makeComputeCommandEncoder()!
+                solveEnc.setComputePipelineState(solveExposurePipeline)
+                solveEnc.setBuffer(solveParamBuf, offset: 0, index: 0)
+                solveEnc.setBuffer(lumHistBuf, offset: 0, index: 1)
+                solveEnc.setBuffer(composeParamBuf, offset: 0, index: 2)
+                solveEnc.setBuffer(solveResultBuf, offset: 0, index: 3)
+                solveEnc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+                solveEnc.endEncoding()
+            }
 
             let solveResult = solveResultBuf.contents().bindMemory(to: ComposeSolveResult.self, capacity: 1).pointee
             resolvedComposeExposure = solveResult.exposure
@@ -331,8 +333,7 @@ enum RenderComposeHDRIntermediatePhase {
         let pyramidBytes = (config.physicalCameraEnabled ? 1 : max(pyramidLayout.totalTexels, 1)) * MemoryLayout<SIMD4<Float>>.stride
         guard let pyrLinBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate),
               let pyrBrightBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate),
-              let pyrGlowBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate),
-              let pyramidCmd = queue.makeCommandBuffer() else {
+              let pyrGlowBuf = device.makeBuffer(length: pyramidBytes, options: .storageModePrivate) else {
             fail("failed to allocate linear32 compose lens pyramid (\(3 * pyramidBytes) bytes)")
         }
         updateBuffer(composeParamBuf, with: &composeParamsTemplate)
@@ -341,15 +342,15 @@ enum RenderComposeHDRIntermediatePhase {
             active: config.cameraDiffractionParams.x > 1e-6 && !config.physicalCameraEnabled
         )
         if !config.physicalCameraEnabled {
-            RenderComposeFullGPUPhase.encodeComposePyramid(
-                runtime: runtime, command: pyramidCmd, layout: pyramidLayout,
-                composeParams: composeParamBuf, linear: linearFullBuf,
-                pyrLin: pyrLinBuf, pyrBright: pyrBrightBuf, pyrGlow: pyrGlowBuf,
-                diffractionFar: diffFar
-            )
+            try RenderGPURecovery.run(queue, "lens") { pyramidCmd in
+                RenderComposeFullGPUPhase.encodeComposePyramid(
+                    runtime: runtime, command: pyramidCmd, layout: pyramidLayout,
+                    composeParams: composeParamBuf, linear: linearFullBuf,
+                    pyrLin: pyrLinBuf, pyrBright: pyrBrightBuf, pyrGlow: pyrGlowBuf,
+                    diffractionFar: diffFar
+                )
+            }
         }
-        pyramidCmd.commit()
-        pyramidCmd.waitUntilCompleted()
 
         while cty < bandHeight {
             let tileH = min(bandRows, bandHeight - cty)
@@ -369,21 +370,20 @@ enum RenderComposeHDRIntermediatePhase {
             composeParamsTemplate.outOffsetY = UInt32(outOffsetY)
             updateBuffer(composeParamBuf, with: &composeParamsTemplate)
 
-            let cmd = queue.makeCommandBuffer()!
-            let enc = cmd.makeComputeCommandEncoder()!
-            enc.setComputePipelineState(composeBHLinearPipeline)
-            enc.setBuffer(composeParamBuf, offset: 0, index: 0)
-            enc.setBuffer(bandInput, offset: 0, index: 1)
-            enc.setBuffer(outBuf, offset: 0, index: 2)
-            enc.setBuffer(pyrLinBuf, offset: 0, index: 3)
-            enc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
-            enc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
-            enc.setBuffer(diffFar ?? pyrGlowBuf, offset: 0, index: 6)
-            RenderComposeFullGPUPhase.bindOut16(enc, device: device, buffer: nil)
-            enc.dispatchThreads(MTLSize(width: outTileW, height: outTileH, depth: 1), threadsPerThreadgroup: tg)
-            enc.endEncoding()
-            cmd.commit()
-            cmd.waitUntilCompleted()
+            try RenderGPURecovery.run(queue, "band") { cmd in
+                let enc = cmd.makeComputeCommandEncoder()!
+                enc.setComputePipelineState(composeBHLinearPipeline)
+                enc.setBuffer(composeParamBuf, offset: 0, index: 0)
+                enc.setBuffer(bandInput, offset: 0, index: 1)
+                enc.setBuffer(outBuf, offset: 0, index: 2)
+                enc.setBuffer(pyrLinBuf, offset: 0, index: 3)
+                enc.setBuffer(pyrBrightBuf, offset: 0, index: 4)
+                enc.setBuffer(pyrGlowBuf, offset: 0, index: 5)
+                enc.setBuffer(diffFar ?? pyrGlowBuf, offset: 0, index: 6)
+                RenderComposeFullGPUPhase.bindOut16(enc, device: device, buffer: nil)
+                enc.dispatchThreads(MTLSize(width: outTileW, height: outTileH, depth: 1), threadsPerThreadgroup: tg)
+                enc.endEncoding()
+            }
 
             let outPtr = outBuf.contents().bindMemory(to: UInt8.self, capacity: outTileCount * 4)
             for row in 0..<outTileH {

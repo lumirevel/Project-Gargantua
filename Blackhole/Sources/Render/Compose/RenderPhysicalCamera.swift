@@ -25,9 +25,7 @@ enum RenderPhysicalCamera {
         guard let pipeline = runtime.composeCameraExposePipeline,
               let exposed = runtime.device.makeBuffer(
                 length: width * height * MemoryLayout<SIMD4<Float>>.stride, options: .storageModeShared
-              ),
-              let command = runtime.queue.makeCommandBuffer(),
-              let encoder = command.makeComputeCommandEncoder() else {
+              ) else {
             fail("failed to set up the physical camera input pass")
         }
         // Film look with auto exposure: read plain radiance, so that metering
@@ -35,19 +33,15 @@ enum RenderPhysicalCamera {
         let metered = config.physicalCameraFilm && config.autoExposureEnabled
         var p = params
         if metered { p.exposure = 1 }
-        encoder.setComputePipelineState(pipeline)
-        encoder.setBytes(&p, length: MemoryLayout<ComposeParams>.stride, index: 0)
-        encoder.setBuffer(linear, offset: 0, index: 1)
-        encoder.setBuffer(exposed, offset: 0, index: 2)
-        encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
-                                threadsPerThreadgroup: RenderThreadgroups.twoDimensional(pipeline))
-        encoder.endEncoding()
-        command.commit()
-        command.waitUntilCompleted()
-        guard command.status == .completed else {
-            throw command.error ?? NSError(domain: "Blackhole", code: 159, userInfo: [
-                NSLocalizedDescriptionKey: "physical camera input pass failed",
-            ])
+        try RenderGPURecovery.run(runtime.queue, "camera") { command in
+            let encoder = command.makeComputeCommandEncoder()!
+            encoder.setComputePipelineState(pipeline)
+            encoder.setBytes(&p, length: MemoryLayout<ComposeParams>.stride, index: 0)
+            encoder.setBuffer(linear, offset: 0, index: 1)
+            encoder.setBuffer(exposed, offset: 0, index: 2)
+            encoder.dispatchThreads(MTLSize(width: width, height: height, depth: 1),
+                                    threadsPerThreadgroup: RenderThreadgroups.twoDimensional(pipeline))
+            encoder.endEncoding()
         }
 
         let pixels = exposed.contents().bindMemory(to: SIMD4<Float>.self, capacity: width * height)

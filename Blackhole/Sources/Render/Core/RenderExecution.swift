@@ -134,6 +134,7 @@ enum RenderExecution {
         let plan: RenderExecutionPlan
         let outHandle: FileHandle?
         let linearOutHandle: FileHandle?
+        let journal: RenderTraceJournal?
         let width: Int
         let height: Int
         func close() {
@@ -148,12 +149,18 @@ enum RenderExecution {
     /// final render's output byte-for-byte and log-for-log identical.
     static func execute(config: ResolvedRenderConfig, params inputParams: PackedParams, runtime: RenderRuntime, quiet: Bool = false) throws {
         try invalidateObserverSlowLightReadbackArtifacts(config: config)
-        let context = try makeFrameContext(config: config, params: inputParams, runtime: runtime, quiet: quiet)
+        let context = try makeFrameContext(config: config, params: inputParams, runtime: runtime, quiet: quiet, resumable: true)
         defer { context.close() }
         RenderEvents.shared?.beginRun(first: 0, total: 1)
         RenderEvents.shared?.reportConditions(config)
         RenderEvents.shared?.beginBatch(first: 0, last: 0)
-        try runFrame(context, config: config, params: inputParams, runtime: runtime, quiet: quiet)
+        do {
+            try runFrame(context, config: config, params: inputParams, runtime: runtime, quiet: quiet)
+        } catch {
+            if let journal = context.journal { RenderRelaunch.afterGPUFailure(error, tilesDone: journal.tilesDone) }
+            throw error
+        }
+        context.journal?.remove()
         RenderEvents.shared?.frameCompleted(0, path: config.imageOutPath)
         RenderEvents.shared?.endBatch()
     }
@@ -260,7 +267,7 @@ enum RenderExecution {
 
     /// Build the resolution-derived render context (policy, Metal resources, plan,
     /// output file handles). Invariant under camera-only changes.
-    static func makeFrameContext(config: ResolvedRenderConfig, params inputParams: PackedParams, runtime: RenderRuntime, quiet: Bool = false) throws -> RenderFrameContext {
+    static func makeFrameContext(config: ResolvedRenderConfig, params inputParams: PackedParams, runtime: RenderRuntime, quiet: Bool = false, resumable: Bool = false) throws -> RenderFrameContext {
         let device = runtime.device
         let params = inputParams
 
@@ -328,6 +335,13 @@ enum RenderExecution {
         }
 
         var linearOutHandle: FileHandle? = nil
+        let journal: RenderTraceJournal? =
+            resumable && plan.flags.effectiveUseLinear32Intermediate && !plan.directLinearEnabled &&
+            !plan.flags.effectiveUseInMemoryCollisions &&
+            config.scientificOutputTransaction == nil && config.taaSamplesArg == 1 && config.adaptiveSSAATau <= 0 &&
+            params.rayBundleSSAA == 0 && !config.observerWorldlineEnabled
+            ? RenderTraceJournal.open(linearURL: frameResources.linearOutputURL, linearBytes: policy.linearOutSize, width: config.width)
+            : nil
         if plan.flags.effectiveUseLinear32Intermediate {
             if let transaction = config.scientificOutputTransaction {
                 linearOutHandle = try transaction.openPrimaryArtifactExclusive(
@@ -335,10 +349,13 @@ enum RenderExecution {
                     expectedBytes: UInt64(policy.linearOutSize)
                 )
             } else {
-                _ = FileManager.default.createFile(
-                    atPath: frameResources.linearOutputURL.path,
-                    contents: nil
-                )
+                // With finished tiles the file stays as it is.
+                if journal?.isEmpty ?? true {
+                    _ = FileManager.default.createFile(
+                        atPath: frameResources.linearOutputURL.path,
+                        contents: nil
+                    )
+                }
                 linearOutHandle = try FileHandle(
                     forUpdating: frameResources.linearOutputURL
                 )
@@ -388,6 +405,7 @@ enum RenderExecution {
             plan: plan,
             outHandle: outHandle,
             linearOutHandle: linearOutHandle,
+            journal: journal,
             width: config.width,
             height: config.height
         )
@@ -488,7 +506,8 @@ enum RenderExecution {
             composeLinearTilePipeline: plan.activeComposeLinearTilePipeline,
             diskAtlasTex: runtime.diskAtlasTex,
             diskVol0Tex: runtime.diskVol0Tex,
-            diskVol1Tex: runtime.diskVol1Tex
+            diskVol1Tex: runtime.diskVol1Tex,
+            journal: context.journal
         )
     }
 
@@ -550,7 +569,7 @@ enum RenderExecution {
                   !plan.flags.effectiveUseInMemoryCollisions else {
                 fail("--adaptive-ssaa needs the tiled collision64 + HDR intermediate route; this render uses trace path=\(plan.tracePathSummary)", code: 2)
             }
-            runtime.mriEddyModeTable?.refresh(params: params, queue: queue)
+            try runtime.mriEddyModeTable?.refresh(params: params, queue: queue, confirm: !quiet)
             traceResult = try RenderAdaptiveSSAA.run(
                 tau: config.adaptiveSSAATau,
                 params: params,
@@ -565,7 +584,7 @@ enum RenderExecution {
             )
         } else if config.taaSamplesArg > 1 && plan.flags.effectiveUseLinear32Intermediate {
             if !quiet { print("taa: temporal anti-aliasing enabled, samples=\(config.taaSamplesArg) (sub-pixel jitter, linear-HDR accumulation)") }
-            runtime.mriEddyModeTable?.refresh(params: params, queue: queue)
+            try runtime.mriEddyModeTable?.refresh(params: params, queue: queue, confirm: !quiet)
             RenderEvents.shared?.beginPhase(.trace, total: config.width * config.height * config.taaSamplesArg)
             traceResult = try RenderTAAAccumulation.run(
                 samples: config.taaSamplesArg,
@@ -581,7 +600,7 @@ enum RenderExecution {
             if config.taaSamplesArg > 1 && !quiet {
                 print("warn: --taa-samples \(config.taaSamplesArg) ignored (requires the HDR intermediate compose path); rendering a single pass")
             }
-            runtime.mriEddyModeTable?.refresh(params: params, queue: queue)
+            try runtime.mriEddyModeTable?.refresh(params: params, queue: queue, confirm: !quiet)
             RenderEvents.shared?.beginPhase(.trace, total: config.width * config.height)
             traceResult = try RenderTracePhase.execute(makeTraceInput(params))
         }

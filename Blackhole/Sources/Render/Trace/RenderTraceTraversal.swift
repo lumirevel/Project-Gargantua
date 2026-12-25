@@ -27,52 +27,49 @@ final class TraceSlotPool {
 }
 
 enum RenderTraceTraversal {
+    static func tiles(_ input: RenderTracePhaseInput) -> [RenderTraceTile] {
+        let rowEnd = input.bandHeight > 0
+            ? min(input.bandOriginY + input.bandHeight, input.height) : input.height
+        var tiles: [RenderTraceTile] = []
+        for y in stride(from: input.bandHeight > 0 ? input.bandOriginY : 0, to: rowEnd, by: input.effectiveTile) {
+            for x in stride(from: 0, to: input.width, by: input.effectiveTile) {
+                tiles.append(RenderTraceTile(
+                    originX: x, originY: y,
+                    width: min(input.effectiveTile, input.width - x),
+                    height: min(input.effectiveTile, rowEnd - y),
+                    ordinal: tiles.count + 1
+                ))
+            }
+        }
+        return tiles
+    }
+
     static func forEachTile(
+        _ tiles: [RenderTraceTile],
         input: RenderTracePhaseInput,
         runtime: RenderTraceRuntime,
         inFlightSemaphore: DispatchSemaphore,
         traceDispatchGroup: DispatchGroup,
         ioQueue: DispatchQueue
     ) throws {
-        var traceTileIndex = 0
         let slotPool = TraceSlotPool(count: input.maxInFlight)
-        let rowEnd = input.bandHeight > 0
-            ? min(input.bandOriginY + input.bandHeight, input.height) : input.height
-        var ty = input.bandHeight > 0 ? input.bandOriginY : 0
-        while ty < rowEnd {
-            var tx = 0
-            while tx < input.width {
-                let tile = RenderTraceTile(
-                    originX: tx,
-                    originY: ty,
-                    width: min(input.effectiveTile, input.width - tx),
-                    height: min(input.effectiveTile, rowEnd - ty),
-                    ordinal: traceTileIndex + 1
-                )
-                traceTileIndex += 1
-
-                inFlightSemaphore.wait()
-                if let error = runtime.currentError() {
-                    inFlightSemaphore.signal()
-                    throw error
-                }
-
-                let slotIndex = slotPool.acquire()
-                let slot = input.traceSlots[slotIndex]
-                RenderTraceSubmission.submit(
-                    input: input,
-                    tile: tile,
-                    slot: slot,
-                    releaseSlot: { slotPool.release(slotIndex) },
-                    runtime: runtime,
-                    inFlightSemaphore: inFlightSemaphore,
-                    traceDispatchGroup: traceDispatchGroup,
-                    ioQueue: ioQueue
-                )
-
-                tx += tile.width
+        for tile in tiles {
+            inFlightSemaphore.wait()
+            if let error = runtime.currentError() {
+                inFlightSemaphore.signal()
+                throw error
             }
-            ty += min(input.effectiveTile, rowEnd - ty)
+            let slotIndex = slotPool.acquire()
+            RenderTraceSubmission.submit(
+                input: input,
+                tile: tile,
+                slot: input.traceSlots[slotIndex],
+                releaseSlot: { slotPool.release(slotIndex) },
+                runtime: runtime,
+                inFlightSemaphore: inFlightSemaphore,
+                traceDispatchGroup: traceDispatchGroup,
+                ioQueue: ioQueue
+            )
         }
     }
 }

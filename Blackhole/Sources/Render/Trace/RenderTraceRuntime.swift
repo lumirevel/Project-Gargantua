@@ -14,6 +14,13 @@ final class RenderTraceRuntime {
     /// after a GPU recovery discard.
     var inFlightBackoff: TraceInFlightBackoff?
 
+    private var hangs = 0
+    /// Called on the trace I/O queue.  False when it hung too often in a row.
+    func spendHang() -> Bool {
+        hangs += 1
+        return hangs <= RenderGPURecovery.maxHangs
+    }
+
     private(set) var linearCloudHistGlobal: [UInt32]
     private(set) var linearCloudSampleCount: UInt64 = 0
     private(set) var hitCount = 0
@@ -60,6 +67,7 @@ final class RenderTraceRuntime {
         _ completion: RenderTraceCompletionResult,
         tile: RenderTraceTile
     ) {
+        hangs = 0
         hitCount += completion.localHits
         for index in terminalCounts.indices {
             let (sum, overflow) = terminalCounts[index].addingReportingOverflow(

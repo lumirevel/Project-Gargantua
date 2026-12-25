@@ -4,6 +4,7 @@ import Foundation
 let arguments: [String]
 do {
     arguments = try SceneFile.expand(CommandLine.arguments)
+    RenderTraceJournal.arguments = arguments
 } catch {
     FileHandle.standardError.write(Data("error: \(error)\n".utf8))
     exit(2)

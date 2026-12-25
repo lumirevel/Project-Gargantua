@@ -169,7 +169,7 @@ enum RenderAdaptiveSSAA {
         linearStride: Int,
         device: MTLDevice,
         cache: VolumePathCacheV1?,
-        refreshModeTable: (PackedParams) -> Void
+        refreshModeTable: (PackedParams) throws -> Void
     ) throws -> [RenderTracePhaseResult] {
         guard !frames.isEmpty else { return [] }
         guard linearStride == MemoryLayout<SIMD4<Float>>.stride else {
@@ -219,7 +219,7 @@ enum RenderAdaptiveSSAA {
                 let bandEnd = min(bandStart + cache.bandRows, blocks)
                 cache.resetPool()
                 for j in 0..<n {
-                    refreshModeTable(frames[j].params)
+                    try refreshModeTable(frames[j].params)
                     try dense(template: templates[j], mode: 1, range: bandStart..<bandEnd,
                               baseWidth: bw, base: bases[j], list: orderBuf, refine: refineDummy,
                               pathCache: cache.binding(mode: j == 0 ? .record : .replay,
@@ -232,7 +232,7 @@ enum RenderAdaptiveSSAA {
             }
         } else {
             for j in 0..<n {
-                refreshModeTable(frames[j].params)
+                try refreshModeTable(frames[j].params)
                 try dense(template: templates[j], mode: 1, range: 0..<blocks, baseWidth: bw,
                           base: bases[j], list: orderBuf, refine: refineDummy,
                           pathCache: cacheOff, subset: refineNone)
@@ -244,7 +244,7 @@ enum RenderAdaptiveSSAA {
             guard let handle = frames[j].linearOutHandle else {
                 fail("--adaptive-ssaa needs the HDR intermediate (linear32) path", code: 2)
             }
-            refreshModeTable(frames[j].params)
+            try refreshModeTable(frames[j].params)
             var input = frames[j].makeTraceInput(frames[j].params)
             input.adaptive = RenderAdaptiveSSAABindingV1(
                 baseWidth: bw, base: bases[j], blockRefine: refineNone, refine: refineDummy
@@ -311,7 +311,7 @@ enum RenderAdaptiveSSAA {
                 let bandEnd = min(bandStart + cache.bandRows, slots)
                 cache.resetPool()
                 for j in 0..<n {
-                    refreshModeTable(frames[j].params)
+                    try refreshModeTable(frames[j].params)
                     let binding = cache.binding(mode: j == 0 ? .record : .replay,
                                                 bandOriginY: bandStart, bandHeight: bandEnd - bandStart)
                     if j == 0 {
@@ -334,7 +334,7 @@ enum RenderAdaptiveSSAA {
             }
         } else {
             for j in 0..<n {
-                refreshModeTable(frames[j].params)
+                try refreshModeTable(frames[j].params)
                 try dense(template: templates[j], mode: 4, range: 0..<(4 * subsets[j].count),
                           baseWidth: bw, base: bases[j], list: unionBuf, refine: refines[j],
                           pathCache: cacheOff, subset: subsetBufs[j])
@@ -342,7 +342,7 @@ enum RenderAdaptiveSSAA {
         }
         var results: [RenderTracePhaseResult] = []
         for j in 0..<n {
-            refreshModeTable(frames[j].params)
+            try refreshModeTable(frames[j].params)
             var input = frames[j].makeTraceInput(frames[j].params)
             input.adaptive = RenderAdaptiveSSAABindingV1(
                 baseWidth: bw, base: bases[j], blockRefine: blockRefineBufs[j], refine: refines[j]
@@ -438,8 +438,8 @@ enum RenderAdaptiveSSAA {
 
     /// Trace `count` rays of a dense mode in chunks, two command buffers in
     /// flight, and wait for all of them.  A failed command buffer is retried
-    /// up to three times (its rays write disjoint records, so a retry is
-    /// idempotent); then the render fails.
+    /// (its rays write disjoint records, so a retry is idempotent): up to 20
+    /// times when macOS discarded it, else three; then the render fails.
     private static func dense(
         template: RenderTracePhaseInput, mode: UInt32, range: Range<Int>, baseWidth: Int,
         base: MTLBuffer, list: MTLBuffer, refine: MTLBuffer,
@@ -504,11 +504,15 @@ enum RenderAdaptiveSSAA {
                     FileHandle.standardError.write(Data(
                         "adaptive-ssaa: chunk at ray \(start) attempt \(attempt) error: \(done.error.map { "\($0)" } ?? "unknown")\n".utf8
                     ))
-                    if attempt < 3 {
+                    let discarded: Bool
+                    if case .discarded = RenderGPURecovery.classify(done.error) { discarded = true } else { discarded = false }
+                    if attempt < (discarded ? 20 : 3) {
                         RenderEvents.shared?.gpuRetry(
                             attempt: attempt + 1, message: done.error?.localizedDescription ?? "unknown GPU error"
                         )
-                        submit(start, attempt: attempt + 1)
+                        DispatchQueue.global().asyncAfter(deadline: .now() + RenderGPURecovery.delay(attempt: attempt)) {
+                            submit(start, attempt: attempt + 1)
+                        }
                         return
                     }
                     lock.lock()

@@ -517,7 +517,7 @@ enum RenderComposeLegacyPhase {
                 cloudEnc.dispatchThreads(MTLSize(width: tileCount, height: 1, depth: 1), threadsPerThreadgroup: histTg)
                 cloudEnc.endEncoding()
                 cloudCmd.commit()
-                cloudCmd.waitUntilCompleted()
+                try cloudCmd.finish("compose")
                 let cp = cloudHistBuf.contents().bindMemory(to: UInt32.self, capacity: cloudBins)
                 for i in 0..<cloudBins { cloudHistGlobal[i] = cloudHistGlobal[i] &+ cp[i] }
                 pty += tileH
@@ -563,7 +563,7 @@ enum RenderComposeLegacyPhase {
                 lumEnc.dispatchThreads(MTLSize(width: tileCount, height: 1, depth: 1), threadsPerThreadgroup: lumTg)
                 lumEnc.endEncoding()
                 lumCmd.commit()
-                lumCmd.waitUntilCompleted()
+                try lumCmd.finish("compose")
                 let lp = lumHistBuf.contents().bindMemory(to: UInt32.self, capacity: lumBins)
                 for i in 0..<lumBins { lumHistGlobal[i] = lumHistGlobal[i] &+ lp[i] }
                 pty += tileH
@@ -653,7 +653,7 @@ enum RenderComposeLegacyPhase {
             enc.setBuffer(tileInBuf, offset: 0, index: 2)
             enc.setBuffer(outBuf, offset: 0, index: 3)
             enc.dispatchThreads(MTLSize(width: outTileW, height: outTileH, depth: 1), threadsPerThreadgroup: tg)
-            enc.endEncoding(); cmd.commit(); cmd.waitUntilCompleted()
+            enc.endEncoding(); cmd.commit(); try cmd.finish("compose")
             let outPtr = outBuf.contents().bindMemory(to: UInt8.self, capacity: outTileCount * 4)
             for row in 0..<outTileH {
                 var dst = ((outOffsetY + row) * outWidth) * 3

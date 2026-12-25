@@ -106,7 +106,7 @@ extension RenderExecution {
                         linearStride: contexts[0].policy.linearStride,
                         device: runtime.device, cache: cache,
                         refreshModeTable: { p in
-                            runtime.mriEddyModeTable?.refresh(params: p, queue: runtime.queue)
+                            try runtime.mriEddyModeTable?.refresh(params: p, queue: runtime.queue)
                         }
                     )
                     for j in frames.indices { results[j] = [batchResults[j]] }
@@ -120,7 +120,7 @@ extension RenderExecution {
                     let bandHeight = min(bandRows, config.height - bandY)
                     cache?.resetPool()
                     for j in frames.indices {
-                        runtime.mriEddyModeTable?.refresh(params: frameParams[j], queue: runtime.queue)
+                        try runtime.mriEddyModeTable?.refresh(params: frameParams[j], queue: runtime.queue)
                         var input = traceInput(
                             contexts[j], config: configs[j], runtime: runtime,
                             traceParams: frameParams[j]

@@ -128,10 +128,12 @@ $(SRCROOT)/Blackhole/Sources/Render/Support/Progress.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/RenderEventConditions.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/RenderEvents.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/RenderEyePhotometric.swift
+$(SRCROOT)/Blackhole/Sources/Render/Support/RenderGPURecovery.swift
 $(SRCROOT)/Blackhole/Sources/Render/Support/Renderer.swift
 $(SRCROOT)/Blackhole/Sources/Render/Trace/RenderAdaptiveSSAA.swift
 $(SRCROOT)/Blackhole/Sources/Render/Trace/RenderTAAAccumulation.swift
 $(SRCROOT)/Blackhole/Sources/Render/Trace/RenderTraceCompletion.swift
+$(SRCROOT)/Blackhole/Sources/Render/Trace/RenderTraceJournal.swift
 $(SRCROOT)/Blackhole/Sources/Render/Trace/RenderTracePhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Trace/RenderTraceRuntime.swift
 $(SRCROOT)/Blackhole/Sources/Render/Trace/RenderTraceSubmission.swift

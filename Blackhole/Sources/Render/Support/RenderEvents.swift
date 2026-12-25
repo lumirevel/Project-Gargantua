@@ -22,7 +22,7 @@ final class RenderEvents: @unchecked Sendable {
 
     private let lock = NSLock()
     private var fd: Int32
-    private var sequence = 0
+    private var sequence = Int(ProcessInfo.processInfo.environment["BH_RENDER_EVENT_SEQUENCE"] ?? "") ?? 0
     private var frames: (first: Int, done: Int, total: Int)?
     private var batch: (first: Int, last: Int, start: UInt64)?
     private var phase: (name: Phase, done: Int, total: Int, start: UInt64)?
@@ -102,6 +102,15 @@ final class RenderEvents: @unchecked Sendable {
             "phaseMs": Dictionary(uniqueKeysWithValues: phaseNanos.map { ($0.key.rawValue, Int($0.value / 1_000_000)) }),
         ])
         batch = nil
+    }
+
+    /// The process replaces itself (RenderRelaunch): the pipe stays open and the
+    /// numbering goes on.
+    func keepAcrossRelaunch() {
+        lock.lock(); defer { lock.unlock() }
+        guard fd >= 0 else { return }
+        _ = fcntl(fd, F_SETFD, 0)
+        setenv("BH_RENDER_EVENT_SEQUENCE", String(sequence), 1)
     }
 
     func gpuRetry(attempt: Int, message: String) {
