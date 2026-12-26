@@ -1,7 +1,7 @@
 # 35. Small eddies that change with height (`--disk-cloud-detail`, version 3)
 
-Status: DRAFT. Prototype on `physics/thick-disk-3d-eddies`, not scored, not
-merged. Physics only; no look, exposure or tone change. No packed ABI change.
+Status: contract v1 in force since 2026-12-26, not scored yet. Prototype on
+`physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
@@ -73,7 +73,7 @@ Look, for Lumi to judge: the near side gains fine irregular grain without beads
 or hatching. Seen whole, the difference is small, and the right side of the disk
 looks more streaked and less clumpy than in the merged version.
 
-## Contract v1 (draft; not in force until Lumi confirms it)
+## Contract v1 (fixed 2026-12-26, Lumi, before its run)
 
 Parent: `12e1c2e`. Relief 1.0, L = 0.25 unless stated. No radius, view or
 radiation run scored below was used above. The gas box `s2` was already scored
