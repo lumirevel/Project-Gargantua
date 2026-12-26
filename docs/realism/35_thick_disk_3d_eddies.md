@@ -1,7 +1,7 @@
 # 35. Small eddies that change with height (`--disk-cloud-detail`, version 3)
 
-Status: contract v1 failed on 2026-12-26 (D2). Contract v2 is in force,
-not scored yet. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
+Status: contract v1 failed on 2026-12-26 (D2), contract v2 the same day (D4);
+the other nine gates of v2 passed. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
@@ -155,3 +155,41 @@ No limit changes. The code changed, so every gate runs on the new build.
 - **D1 and D4 to D10** as in v1. Their data are still unseen.
 
 New hash: `field3.py` e7d216f9dfc37c82. The other scripts are unchanged.
+
+## Result of v2: failed (D4)
+
+D4, model over box, half-decorrelation height (limits 1/3 to 3 and 1/2 to 2):
+
+| r | density 1 to 1/2 H | density 1/2 to 1/4 H | heating 1 to 1/2 H | heating 1/2 to 1/4 H |
+|---|---|---|---|---|
+| 12 | 2.58 | 2.08 | 0.91 | 0.72 |
+| 16 | **3.48** | 2.66 | 1.60 | 0.90 |
+| 25 | 2.77 | 2.24 | 1.02 | 0.75 |
+| 50 | **3.77** | **3.02** | 1.07 | 0.79 |
+
+The rest of D4 passed: power ratio 0.89 to 1.01 of the box, axis 0.78 to 0.89,
+tilt within 2.5 degrees, spread of small ln F 0.163, and the control fails as it
+must.
+
+Cause: the density patterns really change too slowly with height, at every
+radius, not only at the two that failed. With three times as many patches, seven
+radii (8 to 50 M) give 2.7 to 3.3 for waves of 1 to 1/2 H, with and without a
+window. The model sat on the limit. The rehearsal had read 2.2 to 2.5 because it
+averaged too few patches; between groups of patches the value moves by about
+0.5. Shear explains the size of the miss: a wave's vertical wavenumber is tied
+to its horizontal one at birth, and shear then shortens the horizontal waves.
+
+| Gate | Result |
+|---|---|
+| D1 | byte-identical in all four scenes |
+| D2 | density rms at most 1.5e-3, p99 6.7e-3; heating rms 2.8e-3, p99 1.07e-2 |
+| D3 | mean density within 0.5 %, mean heating within 1.35 % |
+| D4 | **failed**, above |
+| D5 | mean 0.009 % and -0.002 %, rms 1.26 and 0.31 %, p99 5.0 and 1.2 % |
+| D6 | no failed ray, no non-finite value |
+| D7 | second difference 0.19 of the change; above 0.1 in 0.15 % |
+| D8 | 2.88 times the option off (1248 s against 433 s) |
+| D9 | five refusals, metadata complete |
+| D10 | byte-identical by four routes |
+
+The GPU restarted during nine renders; the lost tiles were computed again.
