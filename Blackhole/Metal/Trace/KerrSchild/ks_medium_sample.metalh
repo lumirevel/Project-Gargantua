@@ -228,7 +228,7 @@ static inline float kerr_ks_volume_relief_column_v2(float gN, float sigma,
 // scattering depth T above the point, from a radiation-pressure box, orbits 5 to 8.5.
 // Constant above T = 3 (not measured there) and below T = 300.
 constant float kSmallHeatSigma = 0.15;
-constant float kPixelLumpDepth = 0.7;   // between those limits; from flat-patch tests
+constant float kPixelLumpDepth = 0.7;   // pixel filter, see s.tauZ below; between its limits 0 and 1, from flat-patch tests
 constant float kReliefBox[5] = {0.90, 0.71, 0.49, 0.37, 0.36};
 static inline float kerr_ks_volume_relief_s_v3(float u, float sigma, float tw) {
     float x = clamp(2.0 * log10(max(tw * kerr_ks_volume_erfc_v1(u * 0.7071067812), 1e-20) / 3.0) , 0.0, 3.9999);
@@ -238,7 +238,7 @@ static inline float kerr_ks_volume_relief_s_v3(float u, float sigma, float tw) {
 }
 static inline float kerr_ks_volume_relief_f_v3(float gN, float u, float sigma, float tw, float kept) {
     float sg = kerr_ks_volume_relief_s_v3(u, sigma, tw);
-    return exp(sg * gN - 0.5 * sg * sg * kept);
+    return exp(sg * gN - 0.5 * kept * sg * sg);
 }
 static inline float kerr_ks_volume_relief_column_v3(float gN, float sigma, float tw, float u, float uMax, float kept) {
     float d = 1.0 / max(u, 1.0), sum = 0.0, lo = u;
@@ -415,7 +415,7 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
     // Light leaves the denser lumps, which lie deeper and are hotter than the mean gas.
     // Where the pixel filter has smoothed lumps away, that is put back as a deeper column:
     // exp(v) for lumps much thinner than a mean free path, 1 for much thicker ones.
-    if (medium.detail > 0.0 && field.keptDensity < 1.0) {
+    if (FC_PIXEL_FILTER && medium.detail > 0.0 && field.keptDensity < 1.0) {
         float sg = kerr_ks_volume_relief_s_v3(u, medium.reliefSigma, tw);
         s.tauZ *= exp(kPixelLumpDepth * sg * sg * (1.0 - field.keptDensity));
     }
@@ -427,7 +427,7 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
     // Small heating waves: sd 0.15 in ln F, from the flux at scattering depth 1 of the
     // same box; mean 1.
     if (medium.detail > 0.0 && field.valid != 0u) {
-        F *= exp(kSmallHeatSigma * field.gHeat - 0.5 * kSmallHeatSigma * kSmallHeatSigma * field.keptHeat);
+        F *= exp(kSmallHeatSigma * field.gHeat - 0.5 * field.keptHeat * kSmallHeatSigma * kSmallHeatSigma);
     }
     s.fluxFactor = F;
     s.tEff = field.tNT * sqrt(sqrt(F));
@@ -449,7 +449,7 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
     // F^p, p = x / 4 / (1 - e^-x), x = h nu / k T_obs at 560 nm, so the mean over the lost
     // log-normal variance v is larger by exp(p (p - 5/4) v / 2) (second order, Wien): put
     // that back as a change of ln F.
-    if (field.valid != 0u && (field.lostVn > 0.0 || field.keptHeat < 1.0)) {
+    if (FC_PIXEL_FILTER && field.valid != 0u && (field.lostVn > 0.0 || field.keptHeat < 1.0)) {
         float v = medium.sigmaTurb * medium.sigmaTurb * field.lostVn
                 + kSmallHeatSigma * kSmallHeatSigma * max(1.0 - field.keptHeat, 0.0);
         float x = 25692.0 / max(g * s.fcol * s.temperature, 1.0);

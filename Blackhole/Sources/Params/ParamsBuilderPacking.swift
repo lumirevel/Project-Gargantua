@@ -174,7 +174,9 @@ extension ParamsBuilder {
                 Float(config.pcdSeedArg)
             ),
             pcdSourceB: SIMD4<Float>(
-                Float(config.pcdStructureScaleArg),
+                // Profile 6 only elsewhere; the KS volume route carries
+                // --disk-detail-filter here.
+                Float(config.ksVolumeAspect > 0.0 ? config.ksVolumeDetailFilter : config.pcdStructureScaleArg),
                 Float(config.pcdSpiralAmpArg),
                 Float(config.pcdSpiralPitchArg),
                 Float(config.pcdClumpContrastArg)

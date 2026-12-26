@@ -63,18 +63,16 @@ static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
     return m;
 }
 
-#ifndef BH_PIXEL_FILTER_SIGMA
-#define BH_PIXEL_FILTER_SIGMA 0.29   // prototype: rms radius of a square pixel, in ray spacings
-#endif
 // Footprint of one ray on a surface of constant height, as (d ln r, d phi) of its two
-// axes: w across the line of sight and w / sin(grazing angle) along it, w = ray spacing
-// (rad) times the straight distance to the camera.  Lensing is not in it: light bent
-// around the hole travels farther, so the filter is then too weak, never too strong there.
+// axes: w across the line of sight and w / sin(grazing angle) along it, w = pcdSourceB.x
+// (--disk-detail-filter: rms pixel radius in ray spacings) times ray spacing (rad) times
+// the straight distance to the camera.  Lensing is not in it: light bent around the hole
+// travels farther, so the filter is then too weak, never too strong there.
 static inline float4 kerr_ks_volume_footprint_v1(float r, float phi, float3 x, float3 v, constant Params& P) {
     float3 cam = P.camPos * (2.0 / max(P.rs, 1e-6));
     float rho = sqrt(max(r * r - x.z * x.z, 0.0));
     float dist = length(float3(rho * cos(phi), rho * sin(phi), x.z) - cam);
-    float w = BH_PIXEL_FILTER_SIGMA * dist * length(P.planeX) / P.d;
+    float w = P.pcdSourceB.x * dist * length(P.planeX) / P.d;
     float vh = length(v.xy), rx = length(x.xy);
     if (!(vh > 0.0) || !(rx > 0.0) || !isfinite(w)) return float4(0.0);
     float2 n = float2(dot(v.xy, x.xy), x.x * v.y - x.y * v.x) / (vh * rx);   // radial, azimuthal
@@ -247,7 +245,7 @@ static inline bool trace_kerr_ks_volume_march_v1(
                     float phiBL = fmod(bl.phi, 2.0 * M_PI);
                     if (phiBL < 0.0) phiBL += 2.0 * M_PI;
                     float dn = 0.0, vn = 1.0, gd = 0.0, gh = 0.0;
-                    float4 foot = (medium.detail > 0.0) ? kerr_ks_volume_footprint_v1(bl.r, bl.phi, st.X.yzw, vs, P) : float4(0.0);
+                    float4 foot = (FC_PIXEL_FILTER && medium.detail > 0.0 && P.pcdSourceB.x > 0.0) ? kerr_ks_volume_footprint_v1(bl.r, bl.phi, st.X.yzw, vs, P) : float4(0.0);
                     if (disk_mri_eddy_field_table_v1(bl.r, phiBL, bl.t - observerT,
                                                      P, dn, vn, modeTable, tableTex,
                                                      medium.detail, st.X.w / bl.r, gd, gh,

@@ -1316,6 +1316,18 @@ enum ParamsBuilder {
             fail("--disk-cloud-detail needs the KS volume with --disk-cloud-relief", code: 2)
         }
     }
+    // EXPERIMENTAL: --disk-detail-filter 1 averages the --disk-cloud-detail
+    // waves over the pixel before the light is computed (like a mipmap), so one
+    // ray per pixel does not flicker.  Mean light is corrected.  0 = off.
+    let ksVolumeDetailFilterArg = intArg("--disk-detail-filter", default: 0)
+    if cliArguments.contains("--disk-detail-filter") {
+        if ksVolumeDetailFilterArg != 0 && ksVolumeDetailFilterArg != 1 {
+            fail("--disk-detail-filter must be 0 (off) or 1 (on)", code: 2)
+        }
+        if ksVolumeDetailFilterArg == 1 && !(ksVolumeDetailArg > 0.0) {
+            fail("--disk-detail-filter 1 needs --disk-cloud-detail", code: 2)
+        }
+    }
     let ksVolumeTau0 = doubleArg("--disk-cloud-optical-depth", default: 0.0)
     if ksVolumeEnabled {
         if realismProfileID != 8 {
@@ -1564,6 +1576,7 @@ enum ParamsBuilder {
         config.ksVolumeTau0 = ksVolumeEnabled ? ksVolumeTau0 : 0.0
         config.ksVolumeRelief = ksVolumeEnabled ? ksVolumeReliefArg : 0.0
         config.ksVolumeDetail = ksVolumeDetailArg
+        config.ksVolumeDetailFilter = ksVolumeDetailFilterArg == 1 ? 0.29 : 0.0   // rms radius of a square pixel
         config.mriEddyPhysicsVersion = mriEddyPhysicsVersion
         config.thinLimbLawMode = thinLimbLawMode
         config.spectralEncoding = spectralEncoding

@@ -19,6 +19,11 @@ constant uint FC_TRACE_ROUTE [[function_constant(7)]];
 constant uint FC_KERR_CHART_SET [[function_constant(8)]];
 constant uint FC_KERR_CHART =
     is_function_constant_defined(FC_KERR_CHART_SET) ? FC_KERR_CHART_SET : 0u;
+// 1 = --disk-detail-filter 1.  Unset or 0 compiles the filter out, so a render
+// without it is bit-identical to a build that never had it.
+constant uint FC_PIXEL_FILTER_SET [[function_constant(9)]];
+constant bool FC_PIXEL_FILTER =
+    is_function_constant_defined(FC_PIXEL_FILTER_SET) ? FC_PIXEL_FILTER_SET != 0u : false;
 
 // Hot-path helper: keep algebraically equivalent x^(3/2) while avoiding generic pow().
 static inline float pow_1p5(float x) {
@@ -177,7 +182,7 @@ struct Params {
     float  grmhdCloudEmissionScale; // structured thermal cloud gain
     uint   grmhdSmoothWeightMode; // 0=constant, 1=state, 2=body-source, 3=state+body-source, 4=plasma body+skin, 5=positive-emissive plasma, 6..9=hot-skin variants, 10..13=hybrid visible disk, 14..15=visible reference body + GRMHD skin
     float4 pcdSourceA; // x=densityExp, y=emissivityScale, z=opacityScale, w=seed
-    float4 pcdSourceB; // x=structureScale, y=spiralAmp, z=spiralPitch, w=clumpContrast
+    float4 pcdSourceB; // x=structureScale (KS volume: pixel filter radius in ray spacings, 0 = off), y=spiralAmp, z=spiralPitch, w=clumpContrast
     float4 pcdSourceC; // x=hotCrescent (KS volume: relief sigma), y=debugField, z=kappa_c, w=tau0*w
     // x=sample count (1=off), y=shutter span in diskFlowTime units, zw reserved.
     // Span maps physical shutter seconds through t_flow = t_phys * c / (sqrt(2) * rs),

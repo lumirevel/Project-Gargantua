@@ -454,6 +454,9 @@ enum RenderAdaptiveSSAA {
         p.fullHeight = UInt32(template.height)
         p.offsetX = 0
         p.offsetY = 0
+        // A base ray stands for a whole output pixel, two raw rays wide, so its
+        // --disk-detail-filter radius doubles; a refine ray keeps the raw one.
+        if mode == 1, p.pcdSourceC.z > 0 { p.pcdSourceB.x *= 2 }
         guard let paramBuf = withUnsafeBytes(of: &p, { raw in
             template.queue.device.makeBuffer(bytes: raw.baseAddress!, length: raw.count,
                                              options: .storageModeShared)

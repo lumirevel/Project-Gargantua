@@ -76,6 +76,10 @@ struct MriEddyVolumeLedgerV2: Codable {
             physical.append(Entry(name: "reliefFollowsScatteringDepth", value: 1.0,
                                   basis: "with --disk-cloud-detail surfaceRelief multiplies sd(ln rho) = 0.90, 0.71, 0.49, 0.37, 0.36 at vertical scattering depth 3, 10, 30, 100, 300, instead of the 1-2H ramp; one radiation-pressure box, not in equilibrium, one state, one seed (docs/realism/34, 35)"))
         }
+        if config.ksVolumeDetailFilter > 0 {
+            science.append(Entry(name: "pixelFilterRadiusInRaySpacings", value: config.ksVolumeDetailFilter,
+                                 basis: "--disk-detail-filter 1: numerical, not physics; waves are averaged over the pixel before the light is computed, with the lost mean light put back (column exponent 0.7 chosen from flat-patch tests); prototype, not validated"))
+        }
         var look: [Entry] = []
 #if BH_MRI_EDDY_NO_M_ATTEN
         look.append(Entry(name: "lowAzimuthalModeAttenuation", value: 0.0,

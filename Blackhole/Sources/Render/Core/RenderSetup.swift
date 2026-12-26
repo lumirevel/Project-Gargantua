@@ -20,6 +20,7 @@ struct RenderRuntime {
     let metalFunctionConstantVisibleEmissionMode: UInt32
     let metalFunctionConstantCovariantGRMHDRT: UInt32
     let metalFunctionConstantKerrChart: UInt32
+    let metalFunctionConstantPixelFilter: UInt32
     let mriPreviewEyeCompose: Bool
     let collisionTraceKernelName: String
     let linearTraceKernelName: String
@@ -264,6 +265,10 @@ enum RenderSetup {
     static let kerrChartRuntimeOverride =
         ProcessInfo.processInfo.environment["BH_KERR_CHART_FC"] == "runtime"
 
+    private static func pixelFilterSpecialization(_ config: ResolvedRenderConfig) -> UInt32 {
+        config.ksVolumeAspect > 0 && config.ksVolumeDetailFilter > 0 ? 1 : 0
+    }
+
     private static func kerrChartSpecialization(_ config: ResolvedRenderConfig) -> UInt32 {
         guard !kerrChartRuntimeOverride,
               !config.ksPrimaryCandidateEnabled,
@@ -449,6 +454,7 @@ enum RenderSetup {
             covariantGRMHDRTSpecialization(config) ==
                 runtime.metalFunctionConstantCovariantGRMHDRT &&
             kerrChartSpecialization(config) == runtime.metalFunctionConstantKerrChart &&
+            pixelFilterSpecialization(config) == runtime.metalFunctionConstantPixelFilter &&
             config.rayBundleActive == runtime.rayBundleActive &&
             mriPreviewEyeComposeContract(config) == runtime.mriPreviewEyeCompose &&
             config.diskVolumeFormatArg == runtime.diskVolumeFormat &&
@@ -854,6 +860,7 @@ enum RenderSetup {
             visibleEmissionMode: visibleEmissionModeFC,
             covariantGRMHDRT: covariantGRMHDRTFC,
             kerrChart: kerrChartFC,
+            pixelFilter: pixelFilterSpecialization(config),
             scientificLinearCompose: scientificLinearCompose,
             mriPreviewEyeCompose: mriPreviewEyeCompose,
             normalizedCollisionDiagnosticCompose:
@@ -886,6 +893,7 @@ enum RenderSetup {
             metalFunctionConstantVisibleEmissionMode: visibleEmissionModeFC,
             metalFunctionConstantCovariantGRMHDRT: covariantGRMHDRTFC,
             metalFunctionConstantKerrChart: kerrChartFC,
+            metalFunctionConstantPixelFilter: pixelFilterSpecialization(config),
             mriPreviewEyeCompose: mriPreviewEyeCompose,
             collisionTraceKernelName: traceKernelName,
             linearTraceKernelName: linearTraceKernelName,

@@ -80,7 +80,8 @@ enum MetalPipelines {
         grmhdWeightMode: UInt32,
         visibleEmissionMode: UInt32,
         covariantGRMHDRT: UInt32,
-        kerrChart: UInt32
+        kerrChart: UInt32,
+        pixelFilter: UInt32
     ) -> MTLFunctionConstantValues {
         let fc = MTLFunctionConstantValues()
         var m = metric
@@ -101,6 +102,8 @@ enum MetalPipelines {
         fc.setConstantValue(&r, type: .uint, index: 7)
         var k = kerrChart
         fc.setConstantValue(&k, type: .uint, index: 8)
+        var f = pixelFilter
+        fc.setConstantValue(&f, type: .uint, index: 9)
         return fc
     }
 
@@ -135,6 +138,7 @@ enum MetalPipelines {
         visibleEmissionMode: UInt32,
         covariantGRMHDRT: UInt32,
         kerrChart: UInt32 = 0,
+        pixelFilter: UInt32 = 0,
         scientificLinearCompose: Bool = false,
         mriPreviewEyeCompose: Bool = false,
         normalizedCollisionDiagnosticCompose: Bool = false,
@@ -154,6 +158,7 @@ enum MetalPipelines {
             + "w\(grmhdWeightMode)e\(visibleEmissionMode)c\(covariantGRMHDRT)"
             + (traceRoute != 0 ? "r\(traceRoute)" : "")
             + (kerrChart != 0 ? "k\(kerrChart)" : "")
+            + (pixelFilter != 0 ? "f\(pixelFilter)" : "")
 
         // Kernels to compile for this configuration. Disabled compose variants fall
         // back to an already-compiled pipeline below, so they are not listed here.
@@ -240,7 +245,8 @@ enum MetalPipelines {
                 grmhdWeightMode: grmhdWeightMode,
                 visibleEmissionMode: visibleEmissionMode,
                 covariantGRMHDRT: covariantGRMHDRT,
-                kerrChart: kerrChart
+                kerrChart: kerrChart,
+                pixelFilter: pixelFilter
             )
             let function = try library.makeFunction(
                 name: name,

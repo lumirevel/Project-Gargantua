@@ -51,6 +51,10 @@ static __attribute__((noinline)) bool trace_single_ray_path_cache_v1(
         return false;
     }
     info.direct_world = float4(-normalize(dir), 0.0);
+    if (!FC_PIXEL_FILTER && P.pcdSourceC.z > 0.0 && P.pcdSourceB.x > 0.0) {
+        info.terminalStatus = RayTerminalStatusInvalidState;   // Params want a filter this pipeline lacks
+        return false;
+    }
     if (FC_KERR_CHART != 0u &&
         (FC_METRIC == 0 || P.spin == 0.0f ||
          P.kerrChartMode != FC_KERR_CHART - 1u)) {
