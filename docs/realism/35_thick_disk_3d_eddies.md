@@ -1,8 +1,8 @@
 # 35. Small eddies that change with height (`--disk-cloud-detail`, version 3)
 
 Status: contract v1 failed on 2026-12-26 (D2), contract v2 the same day (D4);
-the other nine gates of v2 passed. The vertical rate was then corrected; contract v3 below is
-in force, not scored yet. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
+the other nine gates of v2 passed. The vertical rate was then corrected, and **contract v3 passed
+all ten gates on 2026-12-26**. On `physics/thick-disk-3d-eddies`, not merged; Lumi decides the look. Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
@@ -37,7 +37,7 @@ height: density waves of 1/2 to 1 H are half decorrelated after 0.11 H (gas box)
 | Small heating strength 0.15 | same box (measured 0.158) |
 | Depth above a point | assumes the smooth column, not the clumpy one |
 | Shape of the small heating waves | **known miss**: axis ratio 3.3 to 3.7, box 1.7. About twice too long |
-| Density waves of 1 to 2 H | **known miss**: they change with height 2.5 to 3 times too slowly (3 to 5 until v2) |
+| Density waves of 1 to 2 H | **known miss**: they change with height 2.8 to 3.7 times too slowly in the v3 run (no gate covers them) |
 | Number of waves | numerical. 16 left parallel hatching near the camera; shape statistics do not depend on it |
 
 ## Characterization (not scored)
@@ -238,3 +238,39 @@ Order: D2, D3 and D4 first, about 8 minutes; the renders start only if they pass
 Hashes: `field5.py` 8e14c2530f2a7dfd, `probe3.metal` 223b10e89a4caf83,
 `vert4.py` 132a64a5fe389725, `render5.py` dab68fd16847135e, `shape.py`
 dab804ac97a344ec.
+
+## Result of v3: all ten gates pass
+
+D4, model over box, half-decorrelation height (limits 1/3 to 3 and 1/2 to 2):
+
+| r | density 1 to 1/2 H | density 1/2 to 1/4 H | heating 1 to 1/2 H | heating 1/2 to 1/4 H |
+|---|---|---|---|---|
+| 14 | 1.49 | 1.13 | 1.21 | 0.78 |
+| 22 | 1.37 | 1.05 | 1.00 | 0.70 |
+| 35 | 1.55 | 1.15 | 1.05 | 0.72 |
+| 60 | 1.61 | 1.47 | 1.04 | 0.76 |
+
+| Gate | Result |
+|---|---|
+| D1 | byte-identical in all four scenes |
+| D2 | density rms at most 0.92e-3, p99 3.2e-3; heating rms 1.9e-3, p99 6.0e-3 |
+| D3 | mean density within 0.4 %, mean heating within 1.1 % |
+| D4 | above; power ratio 0.90 to 1.09 of the box, axis 0.80 to 0.89, tilt within 2.6 degrees, spread of small ln F 0.163, control fails as it must |
+| D5 | mean -0.045 and -0.032 %, rms 1.31 and 0.68 %, p99 5.4 and 2.6 % |
+| D6 | no failed ray, no non-finite value |
+| D7 | second difference 0.18 of the change; above 0.1 in 0.21 % |
+| D8 | 2.87 times the option off (1246 s against 435 s) |
+| D9 | five refusals, metadata complete |
+| D10 | byte-identical by four routes |
+
+The GPU restarted during seven renders; the lost tiles were computed again.
+
+What remains uncertain:
+
+- D4 used boxes already seen in v2. The rate was not chosen from them, but this
+  is weaker evidence than an unseen box.
+- Waves of 1 to 2 H change with height 2.8 (r = 14) to 3.7 times (r = 35) too
+  slowly. Small heating waves are about twice too long.
+- Relief strength comes from one radiation box that is not in equilibrium, and
+  every box is a local patch, not a global disk.
+- Mean light of the 1080p hero view is 4.3 % below the option off.
