@@ -1,7 +1,7 @@
 # 35. Small eddies that change with height (`--disk-cloud-detail`, version 3)
 
-Status: contract v1 in force since 2026-12-26, not scored yet. Prototype on
-`physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
+Status: contract v1 failed on 2026-12-26 (D2). Contract v2 is a draft, not in
+force. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
@@ -120,3 +120,38 @@ Scripts, SHA-256 (first 16 digits):
 
 A miss fails the version. A changed limit needs a new contract version, written
 before its run and confirmed by Lumi. Passing does not decide the look.
+
+## Result of v1: failed (D2)
+
+| Setting | density rms (limit 4e-3) | p99 (1.6e-2) | heating rms (1e-2) | p99 (4e-2) |
+|---|---|---|---|---|
+| spin 0.4, 0.07 Edd, L 0.4 | 2.7e-3 | 1.14e-2 | 7.8e-3 | 2.83e-2 |
+| spin 0.6, 0.15 Edd, L 0.25 | 2.6e-3 | 0.95e-2 | 5.1e-3 | 1.72e-2 |
+| spin 0.97, 0.04 Edd, L 0.2 | **6.2e-3** | **2.06e-2** | **1.33e-2** | **4.48e-2** |
+
+D3 passed. The render run was stopped before any gate was scored, and D4 was not
+run. The rehearsal had used only easier settings.
+
+Two causes, both in how the small waves are computed, not in the model:
+
+- **Clock.** A 32-bit time near 5000 M is off by about 2e-4 M. For the finest
+  waves near the hole that is 0.1 rad. Their age is now an exact difference of
+  64-bit integers.
+- **Rounding ties.** The number of waves around the disk is rounded to an
+  integer. In 8 of 100 000 waves the GPU and the port picked different integers.
+  A wave within 1/32 of a tie now fades to zero strength at the tie, in both.
+
+Unscored after the fix: the failed setting gives density rms 0.9e-3 and heating
+rms 2.0e-3; eight harder settings (spin 0 to 0.998, 0.02 to 0.3 Eddington, L 0.1
+to 1) at most 1.4e-3 and 2.7e-3, p99 at most 5.6e-3 and 1.02e-2.
+
+## Contract v2 (draft; not in force until Lumi confirms it)
+
+No limit changes. The code changed, so every gate runs on the new build.
+
+- **D2** as in v1, in three new settings: spin 0.35, 0.65, 0.96; 0.06, 0.12,
+  0.045 Eddington; L = 0.3, 0.2, 0.2; new points.
+- **D3** as in v1, at r = 7, 18, 33, 70 M.
+- **D1 and D4 to D10** as in v1. Their data are still unseen.
+
+New hash: `field3.py` e7d216f9dfc37c82. The other scripts are unchanged.
