@@ -78,7 +78,10 @@ looks more streaked and less clumpy than in the merged version.
 Parent: `12e1c2e`. Relief 1.0, L = 0.25 unless stated. No radius, view or
 radiation run scored below was used above. The gas box `s2` was already scored
 for doc 34, so its horizontal numbers are known; nothing here was tuned to it.
-Scripts are hashed before the run.
+Scripts, SHA-256 (first 16 digits):
+`field3.py` cfdcd6f23a470300, `probe3.metal` 223b10e89a4caf83,
+`vert3.py` 4a911d34f0f3083d, `render4.py` 7762e605ba5090a8,
+`shape.py` dab804ac97a344ec. All ran through on unscored settings at small size.
 
 - **D1 off is unchanged.** Image and linear light byte-identical to the parent
   without the option and with 0, in the four scenes of doc 34 D1.
