@@ -65,6 +65,7 @@ kernel void kerrKSVolumeSampleProbeV1(
     field.hRatio = 1.0;
     field.keptDensity = 1.0;
     field.keptHeat = 1.0;
+    field.lostVn = 0.0;
     KerrRayConstants ray = {input.ray.x, input.ray.y, input.ray.z, 1.0};
     KerrKSVolumeSampleV1 s = kerr_ks_volume_sample_v1(
         input.xyz.xyz, medium, field, ray);

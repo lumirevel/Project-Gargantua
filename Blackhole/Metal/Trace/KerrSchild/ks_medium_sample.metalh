@@ -64,6 +64,7 @@ struct KerrKSVolumeFieldV1 {
     float gDensity;  // unit-variance density field; dn / sqrt(vn) without --disk-cloud-detail
     float keptDensity;   // share of its variance the pixel filter keeps; 1 without the filter
     float keptHeat;
+    float lostVn;        // variance of dn the pixel filter removed; 0 without it
 };
 
 constant uint KerrKSVolumeSampleInsideV1 = 0u;
@@ -227,6 +228,7 @@ static inline float kerr_ks_volume_relief_column_v2(float gN, float sigma,
 // scattering depth T above the point, from a radiation-pressure box, orbits 5 to 8.5.
 // Constant above T = 3 (not measured there) and below T = 300.
 constant float kSmallHeatSigma = 0.15;
+constant float kPixelLumpDepth = 0.7;   // between those limits; from flat-patch tests
 constant float kReliefBox[5] = {0.90, 0.71, 0.49, 0.37, 0.36};
 static inline float kerr_ks_volume_relief_s_v3(float u, float sigma, float tw) {
     float x = clamp(2.0 * log10(max(tw * kerr_ks_volume_erfc_v1(u * 0.7071067812), 1e-20) / 3.0) , 0.0, 3.9999);
@@ -410,6 +412,13 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
     s.densityRel = medium.columnNorm * clump * gauss;
     s.alpha = tw * clump * kKerrKSVolumeGaussNorm * gauss / H;
     s.tauZ = tw * max(column, 0.0);
+    // Light leaves the denser lumps, which lie deeper and are hotter than the mean gas.
+    // Where the pixel filter has smoothed lumps away, that is put back as a deeper column:
+    // exp(v) for lumps much thinner than a mean free path, 1 for much thicker ones.
+    if (medium.detail > 0.0 && field.keptDensity < 1.0) {
+        float sg = kerr_ks_volume_relief_s_v3(u, medium.reliefSigma, tw);
+        s.tauZ *= exp(kPixelLumpDepth * sg * sg * (1.0 - field.keptDensity));
+    }
 
     // Eddington grey atmosphere on the column.
     float F = kerr_ks_volume_flux_factor_v1(field.dn, field.vn,
@@ -436,6 +445,17 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
     s.uT = uT;
     s.qFluid = qFluid;
     s.g = g;
+    // The pixel filter averages ln F before the light is computed.  Visible light goes as
+    // F^p, p = x / 4 / (1 - e^-x), x = h nu / k T_obs at 560 nm, so the mean over the lost
+    // log-normal variance v is larger by exp(p (p - 5/4) v / 2) (second order, Wien): put
+    // that back as a change of ln F.
+    if (field.valid != 0u && (field.lostVn > 0.0 || field.keptHeat < 1.0)) {
+        float v = medium.sigmaTurb * medium.sigmaTurb * field.lostVn
+                + kSmallHeatSigma * kSmallHeatSigma * max(1.0 - field.keptHeat, 0.0);
+        float x = 25692.0 / max(g * s.fcol * s.temperature, 1.0);
+        float p = 0.25 * x / (1.0 - exp(-x));
+        s.temperature *= exp(0.125 * clamp(p - 1.25, -1.0, 4.0) * v);
+    }
     if (!(qFluid > 0.0) || !isfinite(qFluid) || !(g > 0.0) || !isfinite(g) ||
         !isfinite(s.alpha) || !isfinite(s.tauZ) || !isfinite(s.temperature)) {
         return s;

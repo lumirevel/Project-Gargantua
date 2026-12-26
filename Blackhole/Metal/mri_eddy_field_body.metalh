@@ -57,7 +57,7 @@ static inline bool disk_mri_eddy_field_table_v1(float rM, float phi, float tSlow
                                                 bool useTable,
                                                 texture2d<float, access::sample> modeTex,
                                                 float detail, float zOverR, thread float& gDensity, thread float& gHeat,
-                                                float4 foot, thread float& keptDensity, thread float& keptHeat) {
+                                                float4 foot, thread float& keptDensity, thread float& keptHeat, thread float& lostVn) {
 #else
 static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                                           constant Params& P,
@@ -131,7 +131,7 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
     // ray's footprint is multiplied by exp(-(p1^2 + p2^2) / 2), the mean over a Gaussian
     // pixel.  foot holds (d ln r, d phi) of both axes; 0 leaves every wave as it is.
     bool filter = any(foot != 0.0);
-    float keptD = 0.0, keptH = 0.0;
+    float keptD = 0.0, keptH = 0.0, varFull = 0.0;
     if (fine) {
         kCut = clamp(3.14159265 / hOverR, 8.0, 8192.0);
         kCutD = clamp(twoPi / (detail * hOverR), 8.0, 8192.0);
@@ -184,8 +184,13 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                 float damp = fast::exp(-0.5 * kEff2 / (kCut * kCut));
                 float amp = env * w;
 #if MRI_EDDY_FIELD_TABLE
-                float pix = 1.0;
-                if (filter) { float2 p = float2(krEff * foot.x + m * foot.y, krEff * foot.z + m * foot.w); pix = fast::exp(-0.5 * dot(p, p)); }
+                float pix = 1.0, pixD = 1.0;
+                if (filter) {
+                    float2 p = float2(krEff * foot.x + m * foot.y, krEff * foot.z + m * foot.w);
+                    pix = fast::exp(-0.5 * dot(p, p));
+                    p.y *= kMriEddyPixelDensityLength;
+                    pixD = fast::exp(-0.5 * dot(p, p));
+                }
 #else
                 constexpr float pix = 1.0;
 #endif
@@ -207,10 +212,11 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                 if (fine) {
                     float ad = amp * BH_EDDY_EXP(-0.5 * kEff2 / (kCutD * kCutD));
                     float pz = disk_mri_eddy_kz_v3(gen, key, n * 4u + 3u, length(float2(kr, m))) * zOverR;
-                    dDensity += ad * pix * BH_EDDY_SIN(phase + pz);
+                    dDensity += ad * pixD * BH_EDDY_SIN(phase + pz);
                     varDensity += 0.5 * ad * ad;
                     dHeat += (ad - amp * damp) * pix * BH_EDDY_SIN(phase + kSmallHeatKz * pz);
-                    keptD += 0.5 * ad * ad * pix * pix;
+                    varFull += 0.5 * amp * amp * damp * damp;
+                    keptD += 0.5 * ad * ad * pixD * pixD;
                     keptH += 0.5 * (ad - amp * damp) * (ad - amp * damp) * pix * pix;
                     varHeat += 0.5 * (ad - amp * damp) * (ad - amp * damp);
                 }
@@ -250,23 +256,27 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                 float ad = amp * BH_EDDY_EXP(-cutArg);
                 varDensity += 0.5 * ad * ad;
                 varHeat += 0.5 * (ad - ah) * (ad - ah);
+                varFull += 0.5 * ah * ah;
+                float as = ad - ah;                // the small heating
                 if (filter) {
                     float2 p = float2(krEff * foot.x + md.y * foot.y, krEff * foot.z + md.y * foot.w);
-                    float arg = 0.5 * dot(p, p);
-                    if (arg > 5.0) continue;   // below 0.7 % of its strength in this pixel
+                    float2 pd = float2(p.x, kMriEddyPixelDensityLength * p.y);
+                    float arg = 0.5 * dot(p, p), argD = 0.5 * dot(pd, pd);
+                    if (argD > 5.0) continue;   // below 0.7 % of its strength in this pixel
                     float pix = BH_EDDY_EXP(-arg);
                     ah *= pix;
-                    ad *= pix;
+                    as *= pix;
+                    ad *= BH_EDDY_EXP(-argD);
                 }
                 keptD += 0.5 * ad * ad;
-                keptH += 0.5 * (ad - ah) * (ad - ah);
+                keptH += 0.5 * as * as;
                 float ph1 = twoPi * md.w + md.x * lnr + md.y * (phi - omega * ageF);
                 float s1 = BH_EDDY_SIN(ph1);
                 float pz = disk_mri_eddy_kz_v3(genF2, key, (24u + n) * 4u + 3u, length(md.xy)) * zOverR;
                 delta += ah * s1;
                 varDamped += 0.5 * ah * ah;
                 dDensity += ad * BH_EDDY_SIN(ph1 + pz);
-                dHeat += (ad - ah) * BH_EDDY_SIN(ph1 + kSmallHeatKz * pz);
+                dHeat += as * BH_EDDY_SIN(ph1 + kSmallHeatKz * pz);
             }
 #endif
         }
@@ -275,6 +285,7 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
     dn = delta / sqrt(varRef);
     vn = varDamped / varRef;
 #if MRI_EDDY_FIELD_TABLE
+    lostVn = filter ? max((varFull - varDamped) / varRef, 0.0) : 0.0;
     if (filter) vn = max(vn, 1e-12);
     keptDensity = (filter && varDensity > 1e-12) ? keptD / varDensity : 1.0;
     keptHeat = (filter && varHeat > 1e-12) ? keptH / varHeat : 1.0;
