@@ -13,6 +13,8 @@ export interface RunSnapshot {
   revision: number;
   name: string;
   kind?: RunKind | null;
+  /** A timed render: it sends no progress while it runs. */
+  timing?: boolean | null;
   cwd: string;
   command: string[];
   status: RunStatus;
@@ -49,6 +51,7 @@ export type MediaKind = 'frame' | 'video';
 export type RunMedia = Partial<Record<MediaKind, number>>;
 
 export interface RunSummary extends Pick<RunRecord, 'id' | 'name' | 'status' | 'startedAt' | 'finishedAt' | 'receivedAt' | 'stages' | 'progress' | 'revision'> {
+  timing: boolean;
   stale: boolean;
   kind: RunKind | 'unknown';
   preview: PreviewInfo | null;

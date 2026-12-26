@@ -32,6 +32,7 @@ export function summarizeRun(run: RunRecord, preview: Preview | undefined, media
   return withConnection({
     id, name, status, startedAt, finishedAt, receivedAt, stages, progress, revision,
     kind: classify(run),
+    timing: run.timing ?? false,
     preview: describePreview(preview),
     media,
     conditions: runConditions(command, run.reported),

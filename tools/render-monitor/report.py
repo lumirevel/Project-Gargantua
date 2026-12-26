@@ -65,6 +65,7 @@ class Run:
         self.state = {
             "name": meta["name"],
             "kind": meta["kind"],
+            "timing": bool(meta.get("timing")),
             "cwd": meta["cwd"],
             "command": meta["command"],
             "status": "running",

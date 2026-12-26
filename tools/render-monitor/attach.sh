@@ -1,7 +1,8 @@
 # shellcheck shell=bash
 # Sourced by run_pipeline.sh and run_scene.sh. When the render monitor is
 # running, the script starts itself again through attach.py, so that the monitor
-# shows the render. Otherwise nothing changes. BH_RENDER_MONITOR=0 turns this off.
+# shows the render. Otherwise nothing changes. BH_RENDER_MONITOR=0 turns this off;
+# =timing shows only that a timed render runs, so that nothing is sent meanwhile.
 render_monitor_attach() {  # SCRIPT [ARG ...]
   # Already shown (launch.py sets the event pipe), or no render at all.
   [[ "${BH_RENDER_MONITOR:-1}" != 0 && -z "${BH_RENDER_EVENT_FD:-}" ]] || return 0

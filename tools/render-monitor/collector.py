@@ -23,6 +23,7 @@ NOT_DELIVERED = 3
 CHUNK = 65536
 CHUNKS_PER_TURN = 16
 HEARTBEAT = 0.75
+TIMING_HEARTBEAT = 2.0  # the page calls a run lost after 5 s
 ORPHANED = "The launcher stopped before the render ended; its exit status is unknown."
 
 
@@ -39,6 +40,9 @@ class Collector:
         self.port = port
         self.meta = load(directory / "run.json")
         self.run = Run(self.meta)
+        # A timed render is left alone: its log is read once, at the end.
+        self.timing = self.run.state["timing"]
+        self.heartbeat = TIMING_HEARTBEAT if self.timing else HEARTBEAT
         self.sources = {}
         self.queue = select.kqueue()
         self.gone = set()
@@ -46,7 +50,8 @@ class Collector:
         for stream in ("stdout", "stderr"):
             descriptor = os.open(directory / f"{stream}.log", os.O_RDONLY)
             self.sources[descriptor] = LineReader(self.run, stream)
-            self.watch(descriptor, select.KQ_FILTER_VNODE, select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND)
+            if not self.timing:
+                self.watch(descriptor, select.KQ_FILTER_VNODE, select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND)
         # The pipe can be read once, so every event is kept in the run directory
         # before it is used; a new collector starts from there.
         self.events = EventReader(self.run)
@@ -115,7 +120,7 @@ class Collector:
         while True:
             # Look for the end first, so the drain below covers everything written before it.
             outcome = self.outcome()
-            more = self.drain()
+            more = self.drain() if outcome or not self.timing else False
             if outcome and not more:
                 break
             # A restarted collector replays the log before it reports anything.
@@ -124,13 +129,13 @@ class Collector:
                 self.frames.look(self.run.state["render"])
             now = time.monotonic()
             changed = sent_revision != self.run.progress_revision
-            due = caught_up and now - sent_at >= (0.020 if changed else HEARTBEAT)
+            due = caught_up and now - sent_at >= (0.020 if changed else self.heartbeat)
             if due and (task is None or task.done()):
                 task = reporter.submit(publish, self.port, self.run.id, self.run.snapshot())
                 sent_revision = self.run.progress_revision
                 sent_at = now
             pending = sent_revision != self.run.progress_revision
-            timeout = 0 if more else 0.015 if pending else HEARTBEAT
+            timeout = 0 if more else 0.015 if pending else self.heartbeat
             for event in self.queue.control(None, 16, timeout):
                 if event.filter == select.KQ_FILTER_PROC:
                     self.gone.add(self.watched[event.ident])
@@ -170,7 +175,7 @@ def main():
     port = args.port or load(directory / "run.json")["port"]
     collector = Collector(directory, port, args.event_fd)
     meter = GpuMeter(collector.run, lambda: (load(directory / "started.json") or {}).get("pid"))
-    if load(directory / "exit.json") is None:
+    if load(directory / "exit.json") is None and not collector.timing:
         meter.start()
     with ThreadPoolExecutor(max_workers=1) as reporter:
         collector.follow(reporter)

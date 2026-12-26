@@ -143,6 +143,29 @@ class AttachTest(unittest.TestCase):
             self.run_script(*arguments, code="", **extra)
         self.assertFalse(self.state.exists())
 
+    def test_a_timed_render_only_says_that_it_runs(self):
+        code = """
+import os, sys, time
+print("== Stage 1/1 - Swift ==")
+print("ETA_PROGRESS 14 80 swift_trace task=trace tile=2/8", file=sys.stderr)
+print(os.environ.get("BH_RENDER_EVENT_FD"), os.environ.get("BH_RENDER_MONITOR"), flush=True)
+time.sleep(2.5)
+open("timed.png", "wb").write(b"image")
+"""
+        alone = self.run_script("--output", "timed.png", code=code, BH_RENDER_MONITOR="0")
+        shown = self.run_script("--output", "timed.png", code=code, BH_RENDER_MONITOR="timing")
+        self.assertEqual((shown.returncode, shown.stdout), (0, alone.stdout))
+        self.assertIn(b"None 0", shown.stdout)
+        final = self.final()
+        live = [state for state in next(iter(self.api.states.values())) if state["status"] == "running"]
+        self.assertGreaterEqual(len(live), 2)
+        for state in live:
+            self.assertTrue(state["timing"])
+            self.assertEqual((state["logs"], state["progress"], state["render"], state["gpu"]), ([], None, None, None))
+        self.assertEqual((final["status"], final["timing"]), ("completed", True))
+        self.assertEqual(final["stages"][-1]["phases"][0]["progress"]["percent"], 25)
+        self.assertTrue(final["logs"])
+
     def test_events_give_the_progress_a_quiet_log_lacks(self):
         code = """
 import json, os, time

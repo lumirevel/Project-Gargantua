@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ORIGINAL_CLI_ARGS=("$@")
 SCRIPT_DIR="$ROOT_DIR/Blackhole/scripts"
 
-# Shows this render in the render monitor when that is running (BH_RENDER_MONITOR=0: never).
+# Shows this render in the render monitor when that is running (BH_RENDER_MONITOR=0: never, =timing: without progress).
 if [[ -r "$ROOT_DIR/tools/render-monitor/attach.sh" ]]; then
   source "$ROOT_DIR/tools/render-monitor/attach.sh"
   render_monitor_attach "${BASH_SOURCE[0]}" "$@"

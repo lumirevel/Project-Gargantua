@@ -47,3 +47,9 @@ test('a failed render shows where it stopped', () => {
   assert.equal(states(written), 'completed completed skipped completed failed');
   assert.equal(states(run('completed', [], { artifacts: [] })), 'completed completed skipped completed skipped');
 });
+
+test('a timed render has no steps until it ends', () => {
+  const timed = { timing: true, stages: [{ name: 'Command', status: 'running' }], artifacts: [] };
+  assert.deepEqual(stepsFor({ ...timed, status: 'running' }), []);
+  assert.equal(stepsFor({ ...timed, status: 'completed' }).length, 5);
+});

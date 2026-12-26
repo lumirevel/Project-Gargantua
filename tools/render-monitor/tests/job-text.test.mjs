@@ -55,6 +55,7 @@ test('a card tells the time a run took and the frames it made', () => {
   const part = { id: 'a', frames: { first: 0, done: 6, total: 6 } };
   const job = { id: 'video', name: '영상', frames: { done: 6, total: 300 }, frameMs: 11900, runs: [part] };
   assert.deepEqual(runFacts(run, undefined), ['1분 12초']);
+  assert.deepEqual(runFacts({ ...run, timing: true }, undefined), ['1분 12초', '속도 측정']);
   assert.deepEqual(runFacts(run, job), ['1분 12초', '6 / 6 프레임', '프레임당 11.9초']);
   assert.deepEqual(runFacts(run, { ...job, runs: [part, { id: 'b' }] })[2], '영상 전체 6 / 300');
   assert.deepEqual(runFacts({ ...run, status: 'running', finishedAt: null }, undefined), []);
