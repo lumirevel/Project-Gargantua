@@ -37,6 +37,16 @@ static inline float bh_sin_cw_v2(float x) {
 }
 #endif
 
+#ifndef BH_EDDY_SIN
+#if BH_MRI_EDDY_FAST
+#define BH_EDDY_SIN bh_sin_cw_v2
+#define BH_EDDY_EXP fast::exp
+#else
+#define BH_EDDY_SIN sin
+#define BH_EDDY_EXP exp
+#endif
+#endif
+
 // dn: field / sqrt(undamped variance); vn: damped / undamped variance, so
 // dn / sqrt(vn) ~ N(0, 1).  Returns false where the field is undefined
 // (inside r_in, or a degenerate basis); callers then use the unmodulated disk.
@@ -46,7 +56,7 @@ static inline bool disk_mri_eddy_field_table_v1(float rM, float phi, float tSlow
                                                 thread float& dn, thread float& vn,
                                                 bool useTable,
                                                 texture2d<float, access::sample> modeTex,
-                                                float detail, thread float& gDensity) {
+                                                float detail, float zOverR, thread float& gDensity, thread float& gHeat) {
 #else
 static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                                           constant Params& P,
@@ -115,10 +125,10 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
     // not physics: it is 5 H at r = 60 M).  Diffusion smooths temperature, not
     // density: the density field keeps structure down to L scale heights.
     bool fine = detail > 0.0;
-    float kCutD = 1.0, dDensity = 0.0, varDensity = 0.0;
+    float kCutD = 1.0, dDensity = 0.0, varDensity = 0.0, dHeat = 0.0, varHeat = 0.0;
     if (fine) {
-        kCut = clamp(3.14159265 / hOverR, 8.0, 2048.0);
-        kCutD = clamp(twoPi / (detail * hOverR), 8.0, 2048.0);
+        kCut = clamp(3.14159265 / hOverR, 8.0, 8192.0);
+        kCutD = clamp(twoPi / (detail * hOverR), 8.0, 8192.0);
     }
 #endif
     // Mode wavenumbers (disk_mri_eddy_mode_v1) must not depend on r: m = round(k sin(theta)) would
@@ -179,9 +189,12 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
                 varRef += 0.5 * amp * amp;
 #if MRI_EDDY_FIELD_TABLE
                 if (fine) {
-                    float ad = amp * exp(-0.5 * kEff2 / (kCutD * kCutD));
-                    dDensity += ad * sin(phase);
+                    float ad = amp * BH_EDDY_EXP(-0.5 * kEff2 / (kCutD * kCutD));
+                    float pz = disk_mri_eddy_kz_v3(gen, key, n * 4u + 3u, length(float2(kr, m))) * zOverR;
+                    dDensity += ad * BH_EDDY_SIN(phase + pz);
                     varDensity += 0.5 * ad * ad;
+                    dHeat += (ad - amp * damp) * BH_EDDY_SIN(phase + kSmallHeatKz * pz);
+                    varHeat += 0.5 * (ad - amp * damp) * (ad - amp * damp);
                 }
 #endif
             }
@@ -194,19 +207,34 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
             float envF = sin(3.14159265 * (sF - floor(sF))) * bandW;
             float ageF = (sF - floor(sF)) * tauF;
             uint genF2 = as_type<uint>(int(floor(sF)));
+            // Waves only up to 2.6 times the density cut at the band centre: k_phi is at
+            // most half of k, so waves along the flow survive up to twice the cut.
+            // Constant over the band, so no radial seam.
+            float lnSpan = 1.0;
+            if (fine) {
+                float hB = 1.5 * (max(P.diskMdotEdd, 0.0) / eta) * max(1.0 - sqrt(rInM / max(rBand, 1.02 * rInM)), 0.0) / max(rBand, 1.02 * rInM);
+                if (physV2) hB *= disk_mri_eddy_h_ratio_v2(max(rBand, 1.02 * rInM), rInM, a);
+                lnSpan = clamp(log(2.6 * twoPi / (detail * clamp(hB, 0.005, 0.3)) / 128.0), 0.6931472, 4.1588831);
+            }
             for (uint n = 0u; fine && n < kMriEddyFineModes; ++n) {
-                float4 md = disk_mri_eddy_fine_mode_v1(genF2, key, n, mOuter);
+                float4 md = disk_mri_eddy_fine_mode_v1(genF2, key, n, mOuter, lnSpan);
                 float krEff = md.x + md.y * ageF * shearRate;
                 float kEff2 = krEff * krEff + md.y * md.y;
                 float amp = envF * md.z;
-                float s1 = sin(twoPi * md.w + md.x * lnr + md.y * (phi - omega * ageF));
-                float ah = amp * exp(-0.5 * kEff2 / (kCut * kCut));
-                float ad = amp * exp(-0.5 * kEff2 / (kCutD * kCutD));
+                varRef += 0.5 * amp * amp;
+                float cutArg = 0.5 * kEff2 / (kCutD * kCutD);
+                if (cutArg > 12.0) continue;   // wound up by shear: below 6e-6 of its strength
+                float ph1 = twoPi * md.w + md.x * lnr + md.y * (phi - omega * ageF);
+                float s1 = BH_EDDY_SIN(ph1);
+                float pz = disk_mri_eddy_kz_v3(genF2, key, (24u + n) * 4u + 3u, length(md.xy)) * zOverR;
+                float ah = amp * BH_EDDY_EXP(-0.5 * kEff2 / (kCut * kCut));
+                float ad = amp * BH_EDDY_EXP(-cutArg);
                 delta += ah * s1;
                 varDamped += 0.5 * ah * ah;
-                varRef += 0.5 * amp * amp;
-                dDensity += ad * s1;
+                dDensity += ad * BH_EDDY_SIN(ph1 + pz);
                 varDensity += 0.5 * ad * ad;
+                dHeat += (ad - ah) * BH_EDDY_SIN(ph1 + kSmallHeatKz * pz);
+                varHeat += 0.5 * (ad - ah) * (ad - ah);
             }
 #endif
         }
@@ -215,6 +243,8 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
     dn = delta / sqrt(varRef);
     vn = varDamped / varRef;
 #if MRI_EDDY_FIELD_TABLE
+    // Unit-variance sum of what the 2 H filter removes from the heating but L keeps.
+    gHeat = (fine && varHeat > 1e-12) ? dHeat / sqrt(varHeat) : 0.0;
     gDensity = (fine && varDensity > 1e-12) ? dDensity / sqrt(varDensity) : dn / sqrt(vn);
 #endif
     return isfinite(dn) && isfinite(vn) && vn > 0.0;

@@ -216,6 +216,7 @@ static inline bool trace_kerr_ks_volume_march_v1(
                 fld.vn = 1.0;
                 fld.valid = 0u;
                 fld.gDensity = 0.0;
+                fld.gHeat = 0.0;
                 fld.tNT = disk_thin_surface_teff(bl.r * massLen, P);
                 fld.hRatio = ((medium.physV2 & 1u) != 0u)
                     ? disk_mri_eddy_h_ratio_v2(bl.r, medium.slab.rInH, medium.slab.a)
@@ -223,13 +224,14 @@ static inline bool trace_kerr_ks_volume_march_v1(
                 if (field) {
                     float phiBL = fmod(bl.phi, 2.0 * M_PI);
                     if (phiBL < 0.0) phiBL += 2.0 * M_PI;
-                    float dn = 0.0, vn = 1.0, gd = 0.0;
+                    float dn = 0.0, vn = 1.0, gd = 0.0, gh = 0.0;
                     if (disk_mri_eddy_field_table_v1(bl.r, phiBL, bl.t - observerT,
                                                      P, dn, vn, modeTable, tableTex,
-                                                     medium.detail, gd)) {
+                                                     medium.detail, st.X.w / bl.r, gd, gh)) {
                         fld.dn = dn;
                         fld.vn = vn;
                         fld.gDensity = gd;
+                        fld.gHeat = gh;
                         fld.valid = 1u;
                     }
                 }

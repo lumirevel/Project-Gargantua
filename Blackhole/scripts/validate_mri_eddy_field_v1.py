@@ -48,15 +48,15 @@ def hash01(x, y, salt):
 
 def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
                 physics="v1", life_orbits=None, k_phi_scale=None, m_outer=4.0,
-                detail=None, fine_life=0.5, fine_k_phi=0.5):
+                detail=None, fine_life=0.5, fine_k_phi=0.5, z_over_r=0.0):
     """Vectorized port; returns (F, delta_normalized, damped_variance).
 
     physics "v1" mirrors the default shader field; "v2" the calibrated field
     of --mri-eddy-physics v2 (lifetime 2 orbits, k_phi scale 0.2,
     relativistic H, H/r floor 0.005).  life_orbits / k_phi_scale override
     the version's value (measurement scans only).  detail (--disk-cloud-detail,
-    scale heights) adds the 16 fine modes and a fourth return value, the
-    unit-variance density field."""
+    scale heights) adds the 40 fine modes at height z_over_r and two return
+    values, the unit-variance density and small-heating fields."""
     v2 = physics == "v2"
     if life_orbits is None:
         life_orbits = 2.0 if v2 else 0.5
@@ -78,9 +78,17 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
     k_cut = np.clip(np.pi / h_over_r, 8.0, 80.0)
     fine = bool(detail)
     if fine:
-        k_cut = np.clip(np.pi / h_over_r, 8.0, 2048.0)
-        k_cut_d = np.clip(2.0 * np.pi / (detail * h_over_r), 8.0, 2048.0)
+        k_cut = np.clip(np.pi / h_over_r, 8.0, 8192.0)
+        k_cut_d = np.clip(2.0 * np.pi / (detail * h_over_r), 8.0, 8192.0)
         dens, var_dens = np.zeros_like(rM), np.zeros_like(rM)
+        heat, var_heat = np.zeros_like(rM), np.zeros_like(rM)
+        b0_min = int(np.floor(np.log(rM.min()) / band_width))
+        bands = np.arange(b0_min, int(np.floor(np.log(rM.max()) / band_width)) + 2)
+        r_b = np.maximum(np.exp(bands * band_width), 1.02 * rInM)
+        h_b = 1.5 * (max(mdot, 0.0) / max(eta, 0.03)) * (1.0 - np.sqrt(rInM / r_b)) / r_b
+        if v2:
+            h_b = h_b * _h_ratio(r_b, rInM, a)
+        spans = np.clip(np.log(5.2 * np.pi / (detail * np.clip(h_b, 0.005, 0.3)) / 128.0), np.log(2.0), np.log(64.0))
     log_span = np.log(128.0 / k_lo)
     u = lnr / band_width
     b0 = np.floor(u)
@@ -108,7 +116,7 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
             key = ((band_i.astype(np.uint64) & M32) * np.uint64(2654435761)
                    + np.uint64(layer * 0x632BE5AB)) & M32
             key = key.astype(np.int64)
-            for n in range(mode_count + (16 if fine else 0)):
+            for n in range(mode_count + (40 if fine else 0)):
                 if n == mode_count:      # fine modes: their own, shorter clock
                     tau_f = fine_life * 2.0 * np.pi / omega_band
                     s = tM / tau_f + offset + 0.5 * layer
@@ -120,13 +128,15 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
                 hk = hash01(gen, key, n * 4)
                 ha = hash01(gen, key, n * 4 + 1)
                 hp = hash01(gen, key, n * 4 + 2)
-                k = k_lo * np.exp(hk * log_span) if n < mode_count else 128.0 * np.exp(hk * np.log(16.0))
+                span = None if n < mode_count else spans[band_i - b0_min]
+                k = k_lo * np.exp(hk * log_span) if n < mode_count else 128.0 * np.exp(hk * span)
                 ang = 2.0 * np.pi * ha
                 kr = k * np.cos(ang)
                 k_phi = k_phi_scale if v2 else 1.0
                 m = np.floor((k_phi * k if v2 else k) * np.sin(ang) + 0.5)
                 m = np.where(np.abs(m) < 1.0, np.where(np.sin(ang) >= 0.0, 1.0, -1.0), m)
-                roll = k * k / (k * k + k_lo * k_lo) if n < mode_count else 1.0
+                # fine: same power per octave as the 24 modes over 6 octaves
+                roll = k * k / (k * k + k_lo * k_lo) if n < mode_count else np.sqrt(span * 4.0 / np.log(2.0) / 40.0)
                 w = k ** (-1.0 / 3.0) * roll * (m * m / (m * m + m_outer ** 2))
                 kr_eff = kr + m * age * shear
                 damp = np.exp(-0.5 * (kr_eff ** 2 + m * m) / k_cut ** 2)
@@ -137,13 +147,17 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
                 var_r += 0.5 * amp * amp
                 if fine:
                     ad = amp * np.exp(-0.5 * (kr_eff ** 2 + m * m) / k_cut_d ** 2)
-                    dens += ad * np.sin(phase)
+                    pz = np.hypot(kr, m) * (2.0 * hash01(gen, key, n * 4 + 3) - 1.0) * 2.0 * z_over_r
+                    dens += ad * np.sin(phase + pz)
                     var_dens += 0.5 * ad * ad
+                    ah = ad - amp * damp
+                    heat += ah * np.sin(phase + 0.5 * pz)
+                    var_heat += 0.5 * ah * ah
     dn = delta / np.sqrt(var_r)
     vn = var_d / var_r
     lnF = np.clip(sigma * dn - 0.5 * sigma * sigma * vn, -6.0, 6.0)
     if fine:
-        return np.exp(lnF), dn, vn, dens / np.sqrt(var_dens)
+        return np.exp(lnF), dn, vn, dens / np.sqrt(var_dens), heat / np.sqrt(np.maximum(var_heat, 1e-12))
     return np.exp(lnF), dn, vn
 
 

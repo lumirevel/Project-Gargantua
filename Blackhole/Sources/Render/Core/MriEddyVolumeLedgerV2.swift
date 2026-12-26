@@ -66,11 +66,15 @@ struct MriEddyVolumeLedgerV2: Codable {
             physical.append(Entry(name: "smallestDensityStructureInH", value: config.ksVolumeDetail,
                                   basis: "--disk-cloud-detail: radiative diffusion smooths temperature, not density; stratified MRI boxes (32 cells/H, q = 1.9) keep ~95 % of the density variance below 2H and resolve waves to ~H/4; the cut is the resolution limit of those boxes"))
             physical.append(Entry(name: "smallEddyLifetimeOrbits", value: 0.5,
-                                  basis: "waves above k = 128 per radian; tuned with smallEddyAzimuthalScale to the tilt and axis ratio of one MRI box (docs/realism/34)"))
+                                  basis: "waves above k = 128 per radian; tuned with smallEddyAzimuthalScale to the tilt and axis ratio of one MRI box (docs/realism/34); the small heating waves share it and are about twice as elongated as the flux in the radiation-pressure box (docs/realism/35)"))
             physical.append(Entry(name: "smallEddyAzimuthalScale", value: 0.5,
                                   basis: "see smallEddyLifetimeOrbits"))
-            physical.append(Entry(name: "reliefStrengthIsAssumed", value: 1.0,
-                                  basis: "the strength (surfaceRelief) is not validated: gas-pressure MRI boxes give 0.10-0.15 in ln rho, and no radiation-pressure run has been measured here"))
+            physical.append(Entry(name: "smallEddyVerticalWavenumber", value: 2.0,
+                                  basis: "kz uniform within +- twice the birth horizontal wavenumber for the density, half of that for the heating; waves of 1/2-1 H are half decorrelated after 0.25 H and 0.42 H, boxes 0.11-0.18 H (density) and 0.38 H (flux) (docs/realism/35)"))
+            physical.append(Entry(name: "smallHeatingSd", value: 0.15,
+                                  basis: "sd of ln flux in the waves the photospheric filter removes and L keeps; flux at scattering depth 1 in one radiation-pressure box (docs/realism/35)"))
+            physical.append(Entry(name: "reliefFollowsScatteringDepth", value: 1.0,
+                                  basis: "with --disk-cloud-detail surfaceRelief multiplies sd(ln rho) = 0.90, 0.71, 0.49, 0.37, 0.36 at vertical scattering depth 3, 10, 30, 100, 300, instead of the 1-2H ramp; one radiation-pressure box, not in equilibrium, one state, one seed (docs/realism/34, 35)"))
         }
         var look: [Entry] = []
 #if BH_MRI_EDDY_NO_M_ATTEN

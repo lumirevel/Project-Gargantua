@@ -1304,8 +1304,9 @@ enum ParamsBuilder {
     // which cuts holes instead.
     let ksVolumeReliefArg = doubleArg("--disk-cloud-relief", default: 0.0)
     // EXPERIMENTAL: --disk-cloud-detail L adds the turbulence below the basis
-    // limit (k = 80 per radian): heating down to the photospheric filter (2 H),
-    // density relief down to L scale heights.  0 = off.
+    // limit (k = 80 per radian) down to L scale heights, changing with height:
+    // full density relief, and heating with sd 0.15 below the photospheric
+    // filter (2 H).  Relief then follows the scattering depth.  0 = off.
     let ksVolumeDetailArg = doubleArg("--disk-cloud-detail", default: 0.0)
     if cliArguments.contains("--disk-cloud-detail") {
         if !(ksVolumeDetailArg == 0.0 || (0.1...2.0).contains(ksVolumeDetailArg)) {

@@ -60,6 +60,7 @@ struct KerrKSVolumeFieldV1 {
     uint valid;    // 0: field undefined there (smooth, F = 1)
     float tNT;     // T_NT(r) in K (disk_thin_surface_teff)
     float hRatio;  // H / H_N (disk_mri_eddy_h_ratio_v2); 1 when physV2 & 1 is off
+    float gHeat;     // waves the 2 H heating filter removes, unit variance (--disk-cloud-detail)
     float gDensity;  // unit-variance density field; dn / sqrt(vn) without --disk-cloud-detail
 };
 
@@ -220,6 +221,39 @@ static inline float kerr_ks_volume_relief_column_v2(float gN, float sigma,
     return sum;
 }
 
+// --disk-cloud-detail (docs/realism/35): sd of ln rho against the smooth vertical
+// scattering depth T above the point, from a radiation-pressure box, orbits 5 to 8.5.
+// Constant above T = 3 (not measured there) and below T = 300.
+constant float kSmallHeatSigma = 0.15;
+constant float kReliefBox[5] = {0.90, 0.71, 0.49, 0.37, 0.36};
+static inline float kerr_ks_volume_relief_s_v3(float u, float sigma, float tw) {
+    float x = clamp(2.0 * log10(max(tw * kerr_ks_volume_erfc_v1(u * 0.7071067812), 1e-20) / 3.0) , 0.0, 3.9999);
+    // knots 3, 10, 30, 100, 300 are half a decade apart within 5 %
+    uint i = uint(x);
+    return sigma * mix(kReliefBox[i], kReliefBox[i + 1u], x - float(i));
+}
+static inline float kerr_ks_volume_relief_f_v3(float gN, float u, float sigma, float tw) {
+    float sg = kerr_ks_volume_relief_s_v3(u, sigma, tw);
+    return exp(sg * gN - 0.5 * sg * sg);
+}
+static inline float kerr_ks_volume_relief_column_v3(float gN, float sigma, float tw, float u, float uMax) {
+    float d = 1.0 / max(u, 1.0), sum = 0.0, lo = u;
+    float ends[3] = {u + d, u + 2.5 * d, u + 6.0 * d};
+    for (uint p = 0u; p < 3u; ++p) {
+        float hi = min(ends[p], uMax);
+        if (!(hi > lo)) break;
+        float c = 0.5 * (lo + hi), h = 0.5 * (hi - lo);
+        for (uint i = 0u; i < 3u; ++i) {
+            float du = h * kKerrKSVolumeGLX[i], um = c - du, up = c + du;
+            sum += h * kKerrKSVolumeGLW[i] * (
+                kerr_ks_volume_relief_f_v3(gN, um, sigma, tw) * exp(-0.5 * um * um) +
+                kerr_ks_volume_relief_f_v3(gN, up, sigma, tw) * exp(-0.5 * up * up));
+        }
+        lo = hi;
+    }
+    return kKerrKSVolumeGaussNorm * sum;
+}
+
 // Twin of comp_mri_eddy_flux_factor_v1 (Compose/helpers.metalh) for an
 // already evaluated field.  The two must stay identical; KS-VOL-4 makes the
 // compose helper call this one (under the G7 byte-identity check).
@@ -326,27 +360,6 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
         s.status = KerrKSVolumeSampleOutsideV1;
         return s;
     }
-    bool clumpy = medium.porosity > 1e-4 && medium.sigmaTurb > 1e-4 &&
-                  field.valid != 0u;
-    if (field.valid != 0u && medium.sigmaTurb > 1e-4 &&
-        (!isfinite(field.dn) || !(field.vn > 0.0) || !isfinite(field.vn))) {
-        return s;
-    }
-    float clump = 1.0;
-    float column = 0.0;
-    if (clumpy) {
-        float gN = field.dn / sqrt(field.vn);
-        float zp = disk_std_normal_quantile(medium.porosity);
-        clump = kerr_ks_volume_clump_v1(gN, zp, u, medium.aspect);
-        column = kerr_ks_volume_clump_column_v1(gN, zp, medium.aspect, u, uMax);
-    } else if (medium.reliefSigma > 1e-4 && field.valid != 0u &&
-               field.vn > 0.0 && isfinite(field.vn) && isfinite(field.dn)) {
-        float gN = field.gDensity;
-        clump = kerr_ks_volume_relief_f_v2(gN, u, medium.reliefSigma);
-        column = kerr_ks_volume_relief_column_v2(gN, medium.reliefSigma, u, uMax);
-    } else {
-        column = kerr_ks_volume_column_v1(u, uMax);
-    }
     float tw = medium.tau0 * medium.columnNorm;
     if ((medium.physV2 & 2u) != 0u) {
         // Electron-scattering column of a radiation-dominated alpha-disk,
@@ -364,6 +377,32 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
                       / (kKerrKSVolumeAlphaViscV2 * H * H);
         tw *= max(tauPhys, 0.0);
     }
+    bool clumpy = medium.porosity > 1e-4 && medium.sigmaTurb > 1e-4 &&
+                  field.valid != 0u;
+    if (field.valid != 0u && medium.sigmaTurb > 1e-4 &&
+        (!isfinite(field.dn) || !(field.vn > 0.0) || !isfinite(field.vn))) {
+        return s;
+    }
+    float clump = 1.0;
+    float column = 0.0;
+    if (clumpy) {
+        float gN = field.dn / sqrt(field.vn);
+        float zp = disk_std_normal_quantile(medium.porosity);
+        clump = kerr_ks_volume_clump_v1(gN, zp, u, medium.aspect);
+        column = kerr_ks_volume_clump_column_v1(gN, zp, medium.aspect, u, uMax);
+    } else if (medium.reliefSigma > 1e-4 && field.valid != 0u &&
+               field.vn > 0.0 && isfinite(field.vn) && isfinite(field.dn)) {
+        float gN = field.gDensity;
+        if (medium.detail > 0.0) {
+            clump = kerr_ks_volume_relief_f_v3(gN, u, medium.reliefSigma, tw);
+            column = kerr_ks_volume_relief_column_v3(gN, medium.reliefSigma, tw, u, uMax);
+        } else {
+            clump = kerr_ks_volume_relief_f_v2(gN, u, medium.reliefSigma);
+            column = kerr_ks_volume_relief_column_v2(gN, medium.reliefSigma, u, uMax);
+        }
+    } else {
+        column = kerr_ks_volume_column_v1(u, uMax);
+    }
     float gauss = exp(-0.5 * u * u);
     s.clump = clump;
     s.densityRel = medium.columnNorm * clump * gauss;
@@ -374,6 +413,11 @@ static inline KerrKSVolumeSampleV1 kerr_ks_volume_sample_v1(
     float F = kerr_ks_volume_flux_factor_v1(field.dn, field.vn,
                                             field.valid != 0u,
                                             medium.sigmaTurb, medium.porosity);
+    // Small heating waves: sd 0.15 in ln F, from the flux at scattering depth 1 of the
+    // same box; mean 1.
+    if (medium.detail > 0.0 && field.valid != 0u) {
+        F *= exp(kSmallHeatSigma * field.gHeat - 0.5 * kSmallHeatSigma * kSmallHeatSigma);
+    }
     s.fluxFactor = F;
     s.tEff = field.tNT * sqrt(sqrt(F));
     s.temperature = s.tEff * sqrt(sqrt(0.75 * (s.tauZ + 2.0 / 3.0)));

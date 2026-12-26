@@ -2000,20 +2000,31 @@ static inline float4 disk_mri_eddy_mode_v1(uint gen, uint key, uint n, bool phys
     return float4(kr, m, w, hP);
 }
 
-// The same spectrum continued from k = 128 to 2048, at the same number of modes
-// per octave (--disk-cloud-detail).  Not in the mode table.
-constant uint kMriEddyFineModes = 16u;
+// The same spectrum continued above k = 128, up to the waves the density cut
+// still keeps at that radius: lnSpan is ln(k_max / 128) (--disk-cloud-detail).  Not in the mode table.
+constant uint kMriEddyFineModes = 40u;   // 16 leave parallel hatching up close (docs/realism/35)
 constant float kMriEddyFineLife = 0.5;       // orbits
 constant float kMriEddyFineKPhiScale = 0.5;
 static inline float4 disk_mri_eddy_fine_mode_v1(uint gen, uint key, uint n,
-                                                float mOuter) {
+                                                float mOuter, float lnSpan) {
     uint i = (24u + n) * 4u;
-    float k = 128.0 * exp(disk_mri_eddy_hash01(gen, key, i) * 2.7725887222);  // ln 16
-    float ang = 6.283185307179586 * disk_mri_eddy_hash01(gen, key, i + 1u);
-    float m = floor(kMriEddyFineKPhiScale * k * sin(ang) + 0.5);
-    if (abs(m) < 1.0) m = (sin(ang) >= 0.0) ? 1.0 : -1.0;
-    float w = pow(k, -0.3333333) * (m * m / (m * m + mOuter * mOuter));
-    return float4(k * cos(ang), m, w, disk_mri_eddy_hash01(gen, key, i + 2u));
+    float lnk = disk_mri_eddy_hash01(gen, key, i) * lnSpan;
+    float k = 128.0 * exp(lnk);
+    float cosA, sinA = sincos(6.283185307179586 * disk_mri_eddy_hash01(gen, key, i + 1u), cosA);
+    float m = floor(kMriEddyFineKPhiScale * k * sinA + 0.5);
+    if (abs(m) < 1.0) m = (sinA >= 0.0) ? 1.0 : -1.0;
+    // same power per octave as the 24 table modes over 6 octaves
+    float w = 0.1984251315 * exp(-0.3333333 * lnk) * sqrt(lnSpan * (4.0 / 0.6931471806 / float(kMriEddyFineModes)))
+            * (m * m / (m * m + mOuter * mOuter));
+    return float4(k * cosA, m, w, disk_mri_eddy_hash01(gen, key, i + 2u));
+}
+
+// Vertical wavenumber of an eddy: uniform within +- twice its horizontal one at birth for the
+// density, half of that for the heating.  Waves of 1/2 to 1 H are then half decorrelated
+// after 0.25 H and 0.42 H (boxes: 0.11 to 0.18 H and 0.38 H; docs/realism/35).
+constant float kSmallHeatKz = 0.5;
+static inline float disk_mri_eddy_kz_v3(uint gen, uint key, uint i, float k) {
+    return 2.0 * k * (2.0 * disk_mri_eddy_hash01(gen, key, i) - 1.0);
 }
 
 // Per-frame mode table (texture, rgba32f, kMriEddyModeTableWidth x

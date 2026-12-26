@@ -32,7 +32,7 @@ struct KerrKSVolumeAccumV1 {
 constant float KerrKSVolumeTauTargetV1 = 0.25;
 constant float KerrKSVolumeAbsorbedV1 = 1.0e-4;
 constant uint KerrKSVolumeStepSampleCapV1 = 512u;
-constant uint KerrKSVolumeRaySampleCapV1 = 16384u;
+constant uint KerrKSVolumeRaySampleCapV1 = 65536u;   // 16384 was close with small eddies (docs/realism/35)
 
 // Observed blackbody XYZ, SI radiance integrated over 380-750 nm (the same
 // units and CMF table as comp_visible_blackbody_rgb_from_observed_temp).
