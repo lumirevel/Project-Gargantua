@@ -63,6 +63,25 @@ static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
     return m;
 }
 
+#ifndef BH_PIXEL_FILTER_SIGMA
+#define BH_PIXEL_FILTER_SIGMA 0.29   // prototype: rms radius of a square pixel, in ray spacings
+#endif
+// Footprint of one ray on a surface of constant height, as (d ln r, d phi) of its two
+// axes: w across the line of sight and w / sin(grazing angle) along it, w = ray spacing
+// (rad) times the straight distance to the camera.  Lensing is not in it: light bent
+// around the hole travels farther, so the filter is then too weak, never too strong there.
+static inline float4 kerr_ks_volume_footprint_v1(float r, float phi, float3 x, float3 v, constant Params& P) {
+    float3 cam = P.camPos * (2.0 / max(P.rs, 1e-6));
+    float rho = sqrt(max(r * r - x.z * x.z, 0.0));
+    float dist = length(float3(rho * cos(phi), rho * sin(phi), x.z) - cam);
+    float w = BH_PIXEL_FILTER_SIGMA * dist * length(P.planeX) / P.d;
+    float vh = length(v.xy), rx = length(x.xy);
+    if (!(vh > 0.0) || !(rx > 0.0) || !isfinite(w)) return float4(0.0);
+    float2 n = float2(dot(v.xy, x.xy), x.x * v.y - x.y * v.x) / (vh * rx);   // radial, azimuthal
+    float l = w / clamp(abs(v.z) / length(v), 0.02, 1.0);
+    return float4(-n.y * w, n.x * w, n.x * l, n.y * l) / r;
+}
+
 // Returns false when the step must be retried at half size (event
 // enumeration not certified, sub-step cap, a DP5 sub-state failed).  Sets
 // invalid for a physics failure that no step size can fix (fail closed).
@@ -217,6 +236,8 @@ static inline bool trace_kerr_ks_volume_march_v1(
                 fld.valid = 0u;
                 fld.gDensity = 0.0;
                 fld.gHeat = 0.0;
+                fld.keptDensity = 1.0;
+                fld.keptHeat = 1.0;
                 fld.tNT = disk_thin_surface_teff(bl.r * massLen, P);
                 fld.hRatio = ((medium.physV2 & 1u) != 0u)
                     ? disk_mri_eddy_h_ratio_v2(bl.r, medium.slab.rInH, medium.slab.a)
@@ -225,9 +246,11 @@ static inline bool trace_kerr_ks_volume_march_v1(
                     float phiBL = fmod(bl.phi, 2.0 * M_PI);
                     if (phiBL < 0.0) phiBL += 2.0 * M_PI;
                     float dn = 0.0, vn = 1.0, gd = 0.0, gh = 0.0;
+                    float4 foot = (medium.detail > 0.0) ? kerr_ks_volume_footprint_v1(bl.r, bl.phi, st.X.yzw, vs, P) : float4(0.0);
                     if (disk_mri_eddy_field_table_v1(bl.r, phiBL, bl.t - observerT,
                                                      P, dn, vn, modeTable, tableTex,
-                                                     medium.detail, st.X.w / bl.r, gd, gh)) {
+                                                     medium.detail, st.X.w / bl.r, gd, gh,
+                                                     foot, fld.keptDensity, fld.keptHeat)) {
                         fld.dn = dn;
                         fld.vn = vn;
                         fld.gDensity = gd;
