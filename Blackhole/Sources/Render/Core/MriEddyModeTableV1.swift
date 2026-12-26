@@ -32,6 +32,7 @@ final class MriEddyModeTableV1 {
     static func applies(to params: PackedParams) -> Bool {
         params.metric == 1 &&
             params.pcdSourceC.z > 0 &&
+            params.pcdSourceB.y == 0 &&   // --disk-box-light uses the slot and no waves
             params.mriEddyPhysicsVersion != 3 &&
             params.diskAtlasWidth <= 1 &&
             params.diskAtlasHeight <= 1

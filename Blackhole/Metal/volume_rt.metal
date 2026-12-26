@@ -67,6 +67,7 @@
 #include "Trace/KerrSchild/ks_fractional_state.metalh"
 
 #include "Trace/KerrSchild/ks_volume_transfer.metalh"
+#include "Trace/KerrSchild/ks_box_light.metalh"
 
 #include "Trace/KerrSchild/ks_radiation_table.metalh"
 

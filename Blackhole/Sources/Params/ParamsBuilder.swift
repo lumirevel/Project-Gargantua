@@ -1328,6 +1328,29 @@ enum ParamsBuilder {
             fail("--disk-detail-filter 1 needs --disk-cloud-detail", code: 2)
         }
     }
+    // EXPERIMENTAL: --disk-box-light FILE lays the surface light of a
+    // radiation-pressure shearing box over the smooth layer, instead of the
+    // wave patterns.  --disk-box-large-waves 1 adds ASSUMED structure above
+    // the size of that box.
+    let boxLightPathArg = stringArg("--disk-box-light", default: "")
+    let boxLargeWavesArg = intArg("--disk-box-large-waves", default: 0)
+    var boxLight: BoxLightV1? = nil
+    if boxLargeWavesArg != 0 && (boxLargeWavesArg != 1 || boxLightPathArg.isEmpty) {
+        fail("--disk-box-large-waves must be 0 or 1 and needs --disk-box-light", code: 2)
+    }
+    if !boxLightPathArg.isEmpty {
+        if !ksVolumeEnabled || mriEddyPhysicsVersion != 2 {
+            fail("--disk-box-light needs --source-model mri-eddy-volume-v1 with --mri-eddy-physics v2", code: 2)
+        }
+        if ksVolumeDetailArg > 0.0 || diskCloudPorosityArg > 1e-4 {
+            fail("--disk-box-light replaces the wave patterns; set --disk-cloud-detail 0 and --disk-cloud-porosity 0", code: 2)
+        }
+        do {
+            boxLight = try BoxLightV1.load(path: boxLightPathArg, largeWaves: boxLargeWavesArg == 1)
+        } catch {
+            fail(error.localizedDescription, code: 2)
+        }
+    }
     let ksVolumeTau0 = doubleArg("--disk-cloud-optical-depth", default: 0.0)
     if ksVolumeEnabled {
         if realismProfileID != 8 {
@@ -1576,7 +1599,8 @@ enum ParamsBuilder {
         config.ksVolumeTau0 = ksVolumeEnabled ? ksVolumeTau0 : 0.0
         config.ksVolumeRelief = ksVolumeEnabled ? ksVolumeReliefArg : 0.0
         config.ksVolumeDetail = ksVolumeDetailArg
-        config.ksVolumeDetailFilter = ksVolumeDetailFilterArg == 1 ? 0.29 : 0.0   // rms radius of a square pixel
+        config.boxLight = boxLight
+        config.ksVolumeDetailFilter = ksVolumeDetailFilterArg == 1 || boxLight != nil ? 0.29 : 0.0   // rms radius of a square pixel
         config.mriEddyPhysicsVersion = mriEddyPhysicsVersion
         config.thinLimbLawMode = thinLimbLawMode
         config.spectralEncoding = spectralEncoding

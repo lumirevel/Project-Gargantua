@@ -177,7 +177,8 @@ extension ParamsBuilder {
                 // Profile 6 only elsewhere; the KS volume route carries
                 // --disk-detail-filter here.
                 Float(config.ksVolumeAspect > 0.0 ? config.ksVolumeDetailFilter : config.pcdStructureScaleArg),
-                Float(config.pcdSpiralAmpArg),
+                // KS volume route: --disk-box-light (1, or 2 with large waves).
+                Float(config.ksVolumeAspect > 0.0 ? (config.boxLight?.mode ?? 0) : config.pcdSpiralAmpArg),
                 Float(config.pcdSpiralPitchArg),
                 Float(config.pcdClumpContrastArg)
             ),

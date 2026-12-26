@@ -24,6 +24,10 @@ constant uint FC_KERR_CHART =
 constant uint FC_PIXEL_FILTER_SET [[function_constant(9)]];
 constant bool FC_PIXEL_FILTER =
     is_function_constant_defined(FC_PIXEL_FILTER_SET) ? FC_PIXEL_FILTER_SET != 0u : false;
+// 1 = --disk-box-light FILE (ks_box_light.metalh).  Unset or 0 compiles it out.
+constant uint FC_BOX_LIGHT_SET [[function_constant(10)]];
+constant bool FC_BOX_LIGHT =
+    is_function_constant_defined(FC_BOX_LIGHT_SET) ? FC_BOX_LIGHT_SET != 0u : false;
 
 // Hot-path helper: keep algebraically equivalent x^(3/2) while avoiding generic pow().
 static inline float pow_1p5(float x) {
@@ -182,7 +186,7 @@ struct Params {
     float  grmhdCloudEmissionScale; // structured thermal cloud gain
     uint   grmhdSmoothWeightMode; // 0=constant, 1=state, 2=body-source, 3=state+body-source, 4=plasma body+skin, 5=positive-emissive plasma, 6..9=hot-skin variants, 10..13=hybrid visible disk, 14..15=visible reference body + GRMHD skin
     float4 pcdSourceA; // x=densityExp, y=emissivityScale, z=opacityScale, w=seed
-    float4 pcdSourceB; // x=structureScale (KS volume: pixel filter radius in ray spacings, 0 = off), y=spiralAmp, z=spiralPitch, w=clumpContrast
+    float4 pcdSourceB; // x=structureScale (KS volume: pixel filter radius in ray spacings, 0 = off), y=spiralAmp (KS volume: box light 0 off, 1 on, 2 with assumed large waves), z=spiralPitch, w=clumpContrast
     float4 pcdSourceC; // x=hotCrescent (KS volume: relief sigma), y=debugField, z=kappa_c, w=tau0*w
     // x=sample count (1=off), y=shutter span in diskFlowTime units, zw reserved.
     // Span maps physical shutter seconds through t_flow = t_phys * c / (sqrt(2) * rs),

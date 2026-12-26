@@ -1,0 +1,191 @@
+// ---------------------------------------------------------------------------
+// EXPERIMENTAL: --disk-box-light FILE.  Surface light of a radiation-pressure
+// shearing box laid over the smooth volume layer.
+//
+// The file holds ln F_eff(x, y) of the light that LEAVES the box (ray integral
+// through its own density and radiation energy), for 16 surfaces, 5 heights of
+// view and 8 directions, so the smearing along a slanted ray is already in it.
+// It is applied once per slab crossing, after the smooth transfer: the light of
+// the crossing is changed as if its temperature were T F_eff^(1/4), at the
+// transfer-weighted mean place and in the frame of the gas there.
+//
+// The surface is a set of rigid patches 3 H wide in rings.  Each ring turns at
+// its own orbital speed, so the shear never stretches a patch; patches live
+// 0.7 orbit in two cross-faded phases.  Blending is variance-preserving.
+//
+// Texture (atlas slot), rgba32f, built by BoxLightV1.swift:
+//   rows 0..299   tile (e, half) at x = 64 (2 e + half), y = 60 inc:
+//                 rows 32 (x, radial), 16, 8, 4 = mip levels, columns y / 2^l,
+//                 texel = 4 directions
+//   row 300       (magic, surfaces, ln r0, ln r1), (spin, mdot, eta, X max),
+//                 then (dx, dy, shift, 0) per surface
+//   row 301       variance of ln F_eff at (inc 4 + level)
+//   row 302       (X, H) at uniform ln r;  row 303: (r, H) at uniform X,
+//                 X = int dr / H
+constant uint kBoxLightWidth = 2048u;
+constant uint kBoxLightHeight = 304u;
+constant float kBoxLightMagic = 20261227.0;
+constant float kBoxLightCell = 3.0;    // patch width in H
+constant float kBoxLightLife = 0.7;    // orbits
+constant uint kBoxLightTapsMax = 6u;
+
+static inline bool kerr_ks_box_light_header_v1(texture2d<float, access::sample> tex, constant Params& P) {
+    if (tex.get_width() != kBoxLightWidth || tex.get_height() != kBoxLightHeight) return false;
+    float4 a = tex.read(uint2(0u, 300u)), b = tex.read(uint2(1u, 300u));
+    return a.x == kBoxLightMagic && b.x == P.spin && b.y == P.diskMdotEdd && b.z == P.diskRadiativeEfficiency;
+}
+
+// Direction of the light (k = -q) in the frame of the circular orbit:
+// (radial, prograde, polar) unit vector.
+static inline float3 kerr_ks_box_light_direction_v1(KerrState s, float a, KerrRayConstants ray, float omega, float qFluid) {
+    float st = sin(s.theta), ct = cos(s.theta), r2 = s.r * s.r;
+    float sigma = r2 + a * a * ct * ct, delta = r2 - 2.0 * s.r + a * a;
+    float A = (r2 + a * a) * (r2 + a * a) - delta * a * a * st * st;
+    float w = 2.0 * a * s.r / A, varpi = sqrt(A / sigma) * abs(st), alpha = sqrt(max(sigma * delta / A, 1e-12));
+    float v = clamp(varpi * (omega - w) / alpha, -0.999, 0.999);
+    float eZ = (ray.qT + w * ray.qPhi) / alpha;
+    float kP = (-ray.qPhi / varpi - v * eZ) / sqrt(1.0 - v * v);
+    float3 n = float3(-s.pr * sqrt(max(delta, 0.0) / sigma), kP, -s.ptheta / sqrt(sigma)) / qFluid;
+    return n / max(length(n), 1e-6);
+}
+
+static inline float4 kerr_ks_box_light_row_v1(texture2d<float, access::sample> tex, uint row, float f) {
+    float x = clamp(f, 0.0, 1.0) * float(kBoxLightWidth - 1u);
+    uint i = min(uint(x), kBoxLightWidth - 2u);
+    return mix(tex.read(uint2(i, row)), tex.read(uint2(i + 1u, row)), x - float(i));
+}
+
+// ln F_eff of surface e at (u, v) level-0 cells, bilinear, periodic in v and
+// shear-periodic in u; dirW holds the weights of the 8 directions.
+static inline float kerr_ks_box_light_read_v1(texture2d<float, access::sample> tex, uint e, uint inc, uint level,
+                                              float u, float v, float shift, float4 dirA, float4 dirB) {
+    float sc = 1.0 / float(1u << level);
+    int nx = 32 >> level, ny = 64 >> level;
+    uint y0 = 60u * inc + 64u - (64u >> level);   // 0, 32, 48, 56
+    float x = u * sc - 0.5, fx = x - floor(x), sum = 0.0;
+    for (int d = 0; d < 2; ++d) {
+        int xi = int(floor(x)) + d;
+        int n = int(floor(float(xi) / float(nx)));
+        float y = (v - float(n) * shift) * sc - 0.5;
+        int yi = int(floor(y));
+        float fy = y - floor(y), wx = d == 0 ? 1.0 - fx : fx;
+        uint row = y0 + uint(xi - n * nx);
+        for (int c = 0; c < 2; ++c) {
+            uint col = uint((((yi + c) % ny) + ny) % ny);
+            float val = dot(tex.read(uint2(128u * e + col, row)), dirA) + dot(tex.read(uint2(128u * e + 64u + col, row)), dirB);
+            sum += val * wx * (c == 0 ? 1.0 - fy : fy);
+        }
+    }
+    return sum;
+}
+
+// Mean over the pixel of F_eff at (r, phi, t), patches scaled by `scale`.
+static inline float kerr_ks_box_light_factor_v1(texture2d<float, access::sample> tex, float r, float phi, float tM, float a,
+                                                float elevation, float2 dir, float4 foot, float scale, uint seed) {
+    float4 h0 = tex.read(uint2(0u, 300u)), h1 = tex.read(uint2(1u, 300u));
+    uint nE = uint(h0.y);
+    float2 XH = kerr_ks_box_light_row_v1(tex, 302u, (log(r) - h0.z) / (h0.w - h0.z)).xy;
+    // Height of view: linear in ln(angle) between 6, 12, 22, 42 and 90 deg.
+    const float inc[5] = {6.0, 12.0, 22.0, 42.0, 90.0};
+    float deg = clamp(elevation, 6.0, 90.0), incF = 0.0;
+    uint i0 = 0u;
+    for (uint k = 0u; k < 4u; ++k) if (deg >= inc[k]) i0 = k;
+    incF = clamp(log(deg / inc[i0]) / log(inc[i0 + 1u] / inc[i0]), 0.0, 1.0);
+    float psi = atan2(dir.y, dir.x) * (4.0 / M_PI_F);   // 0 outward, 2 prograde
+    psi -= 8.0 * floor(psi / 8.0);
+    uint d0 = min(uint(psi), 7u), d1 = (d0 + 1u) & 7u;
+    float fd = psi - float(d0);
+    float4 dA = float4(0.0), dB = float4(0.0);
+    if (d0 < 4u) dA[d0] += 1.0 - fd; else dB[d0 - 4u] += 1.0 - fd;
+    if (d1 < 4u) dA[d1] += fd; else dB[d1 - 4u] += fd;
+
+    // Pixel: short axis picks the mip level, the long one is covered by taps.
+    float cellH = 0.0990684 * scale;
+    float2 ax0 = foot.xy * r / XH.y, ax1 = foot.zw * r / XH.y;
+    if (length(ax0) > length(ax1)) { float2 t = ax0; ax0 = ax1; ax1 = t; }
+    float shortW = length(ax0) * 3.4641016, longW = length(ax1) * 3.4641016;   // rms -> full width of a box
+    uint taps = clamp(uint(ceil(longW / max(shortW, cellH))), 1u, kBoxLightTapsMax);
+    float lod = clamp(log2(max(max(shortW, longW / float(taps)) / cellH, 1.0)), 0.0, 3.0);
+    uint l0 = min(uint(lod), 2u);
+    float fl = lod - float(l0);
+
+    float val[kBoxLightTapsMax], var = 0.0, den = 0.0;
+    for (uint t = 0u; t < taps; ++t) val[t] = 0.0;
+    for (uint t = 0u; t < 2u; ++t) {
+        for (uint b = 0u; b < 2u; ++b) {
+            float w = (t == 0u ? 1.0 - incF : incF) * (b == 0u ? 1.0 - fl : fl);
+            var += w * tex.read(uint2((i0 + t) * 4u + l0 + b, 301u)).x;
+        }
+    }
+    float X = XH.x / scale;
+    for (uint lay = 0u; lay < 2u; ++lay) {
+        float x = X / kBoxLightCell + 0.5 * float(lay), fx = x - floor(x);
+        for (uint di = 0u; di < 2u; ++di) {
+            int ring = int(floor(x)) + int(di);
+            float wx = di == 0u ? 1.0 - fx : fx;
+            float xc = (float(ring) - 0.5 * float(lay)) * kBoxLightCell;
+            float2 rH = kerr_ks_box_light_row_v1(tex, 303u, xc * scale / h1.w).xy;
+            float n = max(round(2.0 * M_PI_F * rH.x / (rH.y * scale * kBoxLightCell)), 1.0);
+            float turns = tM / ((rH.x * sqrt(rH.x) + a) * 2.0 * M_PI_F);
+            uint key = uint(ring + 4096) * 2u + lay + (seed << 16u);
+            float s = turns / kBoxLightLife + 0.5 * float(lay) + disk_mri_eddy_hash01(key, 0u, 0xB0B0u);
+            float gen = floor(s), wt = sin(M_PI_F * (s - gen));
+            uint g = uint(int(gen) + 65536);
+            float y = (phi / (2.0 * M_PI_F) - turns + disk_mri_eddy_hash01(key, g, 0xB0B1u));
+            y = (y - floor(y)) * n;
+            float fy = y - floor(y);
+            for (uint dj = 0u; dj < 2u; ++dj) {
+                uint j = (uint(y) + dj) % uint(n);
+                float wy = dj == 0u ? 1.0 - fy : fy;
+                float w = pow(max(wx * wt * wt * wy, 0.0), 0.75);
+                if (!(w > 1e-4)) continue;
+                uint k = j * 4u + 0x51u;
+                uint e = min(uint(disk_mri_eddy_hash01(key ^ (g * 2654435761u), k, 1u) * float(nE)), nE - 1u);
+                float3 geo = tex.read(uint2(2u + e, 300u)).xyz;
+                float2 o = float2(disk_mri_eddy_hash01(key ^ (g * 2654435761u), k, 2u), disk_mri_eddy_hash01(key ^ (g * 2654435761u), k, 3u)) * float2(32.0, 64.0);
+                float2 q = float2(X - xc, (fy - float(dj)) * kBoxLightCell);
+                den += w * w;
+                for (uint tp = 0u; tp < taps; ++tp) {
+                    float2 c = q + ax1 * (3.4641016 * ((float(tp) + 0.5) / float(taps) - 0.5) / scale);
+                    float2 uv = c / geo.xy + o;
+                    for (uint t = 0u; t < 2u; ++t) {
+                        for (uint b = 0u; b < 2u; ++b) {
+                            float wi = (t == 0u ? 1.0 - incF : incF) * (b == 0u ? 1.0 - fl : fl);
+                            if (wi > 1e-3) val[tp] += w * wi * kerr_ks_box_light_read_v1(tex, e, i0 + t, l0 + b, uv.x, uv.y, geo.z, dA, dB);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    float norm = 1.0 / sqrt(max(den, 1e-12)), sum = 0.0;
+    for (uint t = 0u; t < taps; ++t) sum += exp(val[t] * norm - 0.5 * var);
+    return sum / float(taps);
+}
+
+// Applies the pattern to the light of one slab crossing and clears the segment.
+static inline void kerr_ks_box_light_finish_v1(thread KerrKSVolumeAccumV1& acc, constant Params& P, float a, texture2d<float, access::sample> tex) {
+    KerrKSBoxLightSegV1 s = acc.box;
+    acc.box.w = 0.0; acc.box.gT = 0.0; acc.box.place = float4(0.0); acc.box.dir = float2(0.0); acc.box.foot = float4(0.0);
+    if (s.w > 1e-6) {
+        float4 p = s.place / s.w;
+        float r = length(p.xy), tM = 2.8284271247 * P.diskFlowTime + p.z;
+        float phi = atan2(p.y, p.x), deg = asin(clamp(p.w, 0.0, 1.0)) * (180.0 / M_PI_F);
+        float4 foot = s.foot / s.w;
+        float F = kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, deg, s.dir, foot, 1.0, 1u);
+        if (P.pcdSourceB.y > 1.5) {
+            // ASSUMED: structure above the 3.3 x 6.6 H box, as strong per scale
+            // as its largest waves.  Seen straight on: the smear along the ray
+            // is short against waves this long.
+            F *= kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, 90.0, s.dir, foot, 4.0, 2u);
+            F *= kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, 90.0, s.dir, foot, 14.0, 3u);
+        }
+        float q = sqrt(sqrt(clamp(F, 0.01, 100.0))), T = s.gT / s.w;
+        float3 before = kerr_ks_volume_blackbody_xyz_v1(T), after = kerr_ks_volume_blackbody_xyz_v1(T * q);
+        float3 ratio = select(float3(1.0), after / max(before, float3(1e-30)), before > float3(1e-25));
+        acc.xyz = s.xyz0 + (acc.xyz - s.xyz0) * ratio;
+        acc.sumWT = s.sumWT0 + (acc.sumWT - s.sumWT0) * q;
+    }
+    acc.box.xyz0 = acc.xyz;
+    acc.box.sumWT0 = acc.sumWT;
+}

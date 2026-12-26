@@ -21,6 +21,7 @@ struct RenderRuntime {
     let metalFunctionConstantCovariantGRMHDRT: UInt32
     let metalFunctionConstantKerrChart: UInt32
     let metalFunctionConstantPixelFilter: UInt32
+    let metalFunctionConstantBoxLight: UInt32
     let mriPreviewEyeCompose: Bool
     let collisionTraceKernelName: String
     let linearTraceKernelName: String
@@ -269,6 +270,10 @@ enum RenderSetup {
         config.ksVolumeAspect > 0 && config.ksVolumeDetailFilter > 0 ? 1 : 0
     }
 
+    private static func boxLightSpecialization(_ config: ResolvedRenderConfig) -> UInt32 {
+        config.boxLight == nil ? 0 : 1
+    }
+
     private static func kerrChartSpecialization(_ config: ResolvedRenderConfig) -> UInt32 {
         guard !kerrChartRuntimeOverride,
               !config.ksPrimaryCandidateEnabled,
@@ -455,6 +460,7 @@ enum RenderSetup {
                 runtime.metalFunctionConstantCovariantGRMHDRT &&
             kerrChartSpecialization(config) == runtime.metalFunctionConstantKerrChart &&
             pixelFilterSpecialization(config) == runtime.metalFunctionConstantPixelFilter &&
+            boxLightSpecialization(config) == runtime.metalFunctionConstantBoxLight &&
             config.rayBundleActive == runtime.rayBundleActive &&
             mriPreviewEyeComposeContract(config) == runtime.mriPreviewEyeCompose &&
             config.diskVolumeFormatArg == runtime.diskVolumeFormat &&
@@ -680,7 +686,8 @@ enum RenderSetup {
         let mriEddyModeTable = try MriEddyModeTableV1.make(
             device: device, library: loadedLibrary.library, params: params
         )
-        let diskAtlasTex = mriEddyModeTable?.texture ?? makeFloat4Texture2D(
+        let boxLightTex = try config.boxLight?.makeTexture(device: device, config: config, params: params)
+        let diskAtlasTex = boxLightTex ?? mriEddyModeTable?.texture ?? makeFloat4Texture2D(
             device: device,
             width: Int(max(params.diskAtlasWidth, 1)),
             height: Int(max(params.diskAtlasHeight, 1)),
@@ -861,6 +868,7 @@ enum RenderSetup {
             covariantGRMHDRT: covariantGRMHDRTFC,
             kerrChart: kerrChartFC,
             pixelFilter: pixelFilterSpecialization(config),
+            boxLight: boxLightSpecialization(config),
             scientificLinearCompose: scientificLinearCompose,
             mriPreviewEyeCompose: mriPreviewEyeCompose,
             normalizedCollisionDiagnosticCompose:
@@ -894,6 +902,7 @@ enum RenderSetup {
             metalFunctionConstantCovariantGRMHDRT: covariantGRMHDRTFC,
             metalFunctionConstantKerrChart: kerrChartFC,
             metalFunctionConstantPixelFilter: pixelFilterSpecialization(config),
+            metalFunctionConstantBoxLight: boxLightSpecialization(config),
             mriPreviewEyeCompose: mriPreviewEyeCompose,
             collisionTraceKernelName: traceKernelName,
             linearTraceKernelName: linearTraceKernelName,

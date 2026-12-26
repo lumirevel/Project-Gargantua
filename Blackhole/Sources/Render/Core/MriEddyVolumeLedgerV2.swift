@@ -80,7 +80,15 @@ struct MriEddyVolumeLedgerV2: Codable {
             science.append(Entry(name: "pixelFilterRadiusInRaySpacings", value: config.ksVolumeDetailFilter,
                                  basis: "--disk-detail-filter 1: numerical, not physics; waves are averaged over the pixel before the light is computed, with the lost mean light put back (column exponent 0.7 chosen from flat-patch tests); prototype, not validated"))
         }
+        if let box = config.boxLight {
+            physical.append(Entry(name: "boxSurfaceLight", value: 1.0,
+                                  basis: "--disk-box-light \(box.sha256): light leaving one radiation-pressure shearing box (one state, one seed, not in equilibrium) by view height and direction, on rigid 3 H patches that turn with their ring and live 0.7 orbit; replaces all heating and density waves; the light below 6 deg is that at 6 deg; prototype, not validated"))
+        }
         var look: [Entry] = []
+        if config.boxLight?.mode == 2 {
+            look.append(Entry(name: "assumedLargeWaves", value: 1.0,
+                              basis: "--disk-box-large-waves 1: copies of the box pattern 4x and 14x larger, as strong as its own; no simulation supports this strength"))
+        }
 #if BH_MRI_EDDY_NO_M_ATTEN
         look.append(Entry(name: "lowAzimuthalModeAttenuation", value: 0.0,
                           basis: "attenuation OFF: measured trailing tilt 4-5 deg (literature 7-20 deg) and lambda_phi ~ r (rings); a departure from the calibration"))

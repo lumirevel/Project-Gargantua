@@ -152,6 +152,14 @@ static inline bool trace_kerr_ks_ray_core_v1(constant Params& P,
     volAcc.crossings = 0u;
     volAcc.samples = 0u;
     for (uint k = 0u; k < 37u; ++k) volAcc.tBand[k] = 1.0;
+    volAcc.box = {};
+    // --disk-box-light: the pattern texture must match this spin and accretion rate.
+    if (volumeMode && (FC_BOX_LIGHT != (P.pcdSourceB.y > 0.5) ||
+                       (FC_BOX_LIGHT && !kerr_ks_box_light_header_v1(diskAtlasTex, P)))) {
+        info.terminalStatus = RayTerminalStatusInvalidState;
+        info.noise = 37.0;
+        return false;
+    }
     // EXPERIMENTAL radiation-table medium (--disk-radiation-table): the
     // header row of the atlas texture replaces the slab; a missing or
     // malformed header fails closed (noise 30).
@@ -326,6 +334,7 @@ static inline bool trace_kerr_ks_ray_core_v1(constant Params& P,
             volAcc.crossings = 0u;
             volAcc.samples = 0u;
             for (uint k = 0u; k < 37u; ++k) volAcc.tBand[k] = 1.0;
+            volAcc.box = {};
         }
     }
 
@@ -791,6 +800,7 @@ static inline bool trace_kerr_ks_ray_core_v1(constant Params& P,
         info.noise = gate.initialKillingTensor - lMinusAE * lMinusAE;
     }
     if (volumeMode && !failed && (volAcc.sumW > 0.0 || volAcc.tFg < 1.0)) {
+        if (FC_BOX_LIGHT) kerr_ks_box_light_finish_v1(volAcc, P, a, diskAtlasTex);
         // Gas in front of a horizon/escape terminal: direct-linear volume
         // radiance; the background behind it is not composited (v1).
         trace_kerr_ks_volume_commit_v1(info, volAcc, dir, rayConstants.qT);

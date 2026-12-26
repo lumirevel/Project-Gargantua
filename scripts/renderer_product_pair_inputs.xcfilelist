@@ -21,6 +21,7 @@ $(SRCROOT)/Blackhole/Metal/Trace/Geodesics/surface_event_geometry.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/Geodesics/surface_hit_commit.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/Geodesics/thick_surface_refinement.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/Geodesics/thin_surface_refinement.metalh
+$(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_box_light.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_certified_events.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_disk_event.metalh
 $(SRCROOT)/Blackhole/Metal/Trace/KerrSchild/ks_fractional_state.metalh
@@ -106,6 +107,7 @@ $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderComposePhase.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderPhysicalCamera.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderSkyCatalogV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Compose/RenderThreadgroups.swift
+$(SRCROOT)/Blackhole/Sources/Render/Core/BoxLightV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MetalPipelines.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MriEddyModeTableV1.swift
 $(SRCROOT)/Blackhole/Sources/Render/Core/MriEddyVolumeLedgerV2.swift

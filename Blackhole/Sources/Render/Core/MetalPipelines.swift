@@ -81,7 +81,8 @@ enum MetalPipelines {
         visibleEmissionMode: UInt32,
         covariantGRMHDRT: UInt32,
         kerrChart: UInt32,
-        pixelFilter: UInt32
+        pixelFilter: UInt32,
+        boxLight: UInt32
     ) -> MTLFunctionConstantValues {
         let fc = MTLFunctionConstantValues()
         var m = metric
@@ -104,6 +105,8 @@ enum MetalPipelines {
         fc.setConstantValue(&k, type: .uint, index: 8)
         var f = pixelFilter
         fc.setConstantValue(&f, type: .uint, index: 9)
+        var b = boxLight
+        fc.setConstantValue(&b, type: .uint, index: 10)
         return fc
     }
 
@@ -139,6 +142,7 @@ enum MetalPipelines {
         covariantGRMHDRT: UInt32,
         kerrChart: UInt32 = 0,
         pixelFilter: UInt32 = 0,
+        boxLight: UInt32 = 0,
         scientificLinearCompose: Bool = false,
         mriPreviewEyeCompose: Bool = false,
         normalizedCollisionDiagnosticCompose: Bool = false,
@@ -246,7 +250,8 @@ enum MetalPipelines {
                 visibleEmissionMode: visibleEmissionMode,
                 covariantGRMHDRT: covariantGRMHDRT,
                 kerrChart: kerrChart,
-                pixelFilter: pixelFilter
+                pixelFilter: pixelFilter,
+                boxLight: boxLight
             )
             let function = try library.makeFunction(
                 name: name,

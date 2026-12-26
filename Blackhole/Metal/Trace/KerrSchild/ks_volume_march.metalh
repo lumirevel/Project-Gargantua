@@ -50,6 +50,12 @@ static inline KerrKSVolumeMediumV1 kerr_ks_volume_medium_from_params_v1(
     // --disk-cloud-relief there on this route (profile 8 never reads it).
     m.reliefSigma = (!v2 || m.porosity > 1e-4) ? 0.0 : clamp(P.pcdSourceC.x, 0.0, 2.0);
     m.detail = (m.reliefSigma > 1e-4) ? max(P.pcdSourceC.y, 0.0) : 0.0;
+    if (FC_BOX_LIGHT) {   // the pattern is laid over the smooth layer
+        m.sigmaTurb = 0.0;
+        m.porosity = 0.0;
+        m.reliefSigma = 0.0;
+        m.detail = 0.0;
+    }
     // Radiation-table medium (mriEddyPhysicsVersion 3): filled from the
     // texture header by kerr_ks_volume_table_header_v1.
     m.tableMode = 0u;
@@ -271,10 +277,20 @@ static inline bool trace_kerr_ks_volume_march_v1(
                     continue;   // retry this sub-step shorter
                 }
                 if (smp.status == KerrKSVolumeSampleInsideV1 && smp.alpha > 0.0) {
+                    if (FC_BOX_LIGHT) {
+                        float w = acc.tFg * (1.0 - exp(-dTauS));
+                        float3 n = kerr_ks_box_light_direction_v1(bl, a, ray, smp.omega, smp.qFluid);
+                        acc.box.w += w;
+                        acc.box.gT += w * smp.g * max(smp.fcol, 1.0) * smp.temperature;
+                        acc.box.place += w * float4(bl.r * cos(bl.phi), bl.r * sin(bl.phi), bl.t - observerT, abs(n.z));
+                        acc.box.dir += w * n.xy;
+                        acc.box.foot += w * kerr_ks_volume_footprint_v1(bl.r, bl.phi, st.X.yzw, vs, P);
+                    }
                     if (kerr_ks_volume_accumulate_v1(acc, smp.alpha, smp.qFluid,
                                                      absH * ds, smp.g,
                                                      smp.temperature, smp.fcol,
                                                      bl.r)) {
+                        if (FC_BOX_LIGHT) kerr_ks_box_light_finish_v1(acc, P, a, tableTex);
                         absorbed = true;
                         absorbedFraction = sMid;
                         return true;
@@ -283,6 +299,7 @@ static inline bool trace_kerr_ks_volume_march_v1(
                 s += ds;
             }
         }
+        if (FC_BOX_LIGHT && inside && e < ev.count) kerr_ks_box_light_finish_v1(acc, P, a, tableTex);
         inside = !inside;
         tPrev = tNext;
     }

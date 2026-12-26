@@ -14,6 +14,16 @@
 //   XYZ += T_fg (1 - e^-dTau) XYZ[B_lambda(g T)],   T_fg <- T_fg e^-dTau,
 // since g^3 B_nu(nu/g, T) = B_nu(nu, g T).  T_fg < 1e-4 ends the ray as
 // absorbed (recorded as DiskHit, the ray's medium terminal).
+struct KerrKSBoxLightSegV1 {   // --disk-box-light: the slab crossing being marched
+    float3 xyz0;    // accumulator before this crossing
+    float sumWT0;
+    float w;        // sum of transfer weights
+    float gT;       // sum w g fcol T
+    float4 place;   // sum w (r cos phi, r sin phi, t - t_obs, |sin of the view height|)
+    float2 dir;     // sum w (radial, prograde) direction of the light, gas frame
+    float4 foot;    // sum w footprint axes (d ln r, d phi)
+};
+
 struct KerrKSVolumeAccumV1 {
     float3 xyz;          // observed CIE XYZ radiance, SI (W m^-2 sr^-1)
     float tFg;           // foreground transmittance
@@ -27,6 +37,7 @@ struct KerrKSVolumeAccumV1 {
     // Radiation-table medium only: per-band foreground transmittance of the
     // 37 bands of kerr_ks_volume_blackbody_xyz_v1 (tFg = the largest).
     float tBand[37];
+    KerrKSBoxLightSegV1 box;
 };
 
 constant float KerrKSVolumeTauTargetV1 = 0.25;
