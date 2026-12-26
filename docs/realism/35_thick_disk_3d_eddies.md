@@ -1,0 +1,119 @@
+# 35. Small eddies that change with height (`--disk-cloud-detail`, version 3)
+
+Status: DRAFT. Prototype on `physics/thick-disk-3d-eddies`, not scored, not
+merged. Physics only; no look, exposure or tone change. No packed ABI change.
+
+## Why
+
+Doc 34's small eddies had the same pattern at every height. On a raised,
+curved surface seen at a low angle, one pattern then shows at many heights at
+once and looks like rows of beads or a comb. Doc 34 had no gate for this: its
+D4 compared horizontal slices only. In the boxes the patterns do change with
+height: density waves of 1/2 to 1 H are half decorrelated after 0.11 H (gas box) and
+0.14 to 0.18 H (radiation box), surface flux after 0.38 H.
+
+## What changes, with the option on only
+
+- Each small wave has a vertical wavenumber, uniform within +- twice its
+  horizontal one for the density and +- once for the heating.
+- Small heating waves: standard deviation 0.15 in ln F, mean preserved.
+- Relief strength follows the vertical scattering depth above the point: sd of
+  ln rho 0.90, 0.71, 0.49, 0.37, 0.36 at depth 3, 10, 30, 100, 300, instead of
+  one constant with a ramp in height.
+- The range of the small waves follows the scale height at each radius.
+- 40 small waves per layer instead of 16.
+- The limit of samples per ray is 65536 instead of 16384. It only decides when a
+  ray counts as failed; no ray that finished before changes.
+
+## What supports it, and what does not
+
+| Item | Status |
+|---|---|
+| Patterns change with height | measured in a gas box and a radiation box |
+| Vertical rates | **tuned** to gas box `s1` and radiation box `s16`; new runs must test them |
+| Relief strength by depth | measured in one radiation box, which cools and collapses after orbit 9. Not an equilibrium |
+| Small heating strength 0.15 | same box (measured 0.158) |
+| Depth above a point | assumes the smooth column, not the clumpy one |
+| Shape of the small heating waves | **known miss**: axis ratio 3.3 to 3.7, box 1.7. About twice too long |
+| Density waves of 1 to 2 H | **known miss**: they change with height 3 to 5 times too slowly |
+| Number of waves | numerical. 16 left parallel hatching near the camera; shape statistics do not depend on it |
+
+## Characterization (not scored)
+
+Height over which a pattern is half decorrelated, in H:
+
+| Wavelength | density: gas box / model | flux, heating: radiation box / model |
+|---|---|---|
+| 2 to 1 H | 0.14 / 0.49 to 0.72 | 0.64 / 0.60 to 0.99 |
+| 1 to 1/2 H | 0.11 / 0.23 to 0.28 | 0.38 / 0.42 to 0.44 |
+| 1/2 to 1/4 H | 0.06 / 0.11 to 0.13 | 0.28 / 0.18 to 0.24 |
+
+Model at r = 8, 20, 40 M. Horizontal density shape there: power ratio 0.36 to
+0.58 (box 0.42), axis 3.0 to 3.2 (box 4.1), tilt 10 to 13 degrees (box 13.4).
+
+GPU field against the float64 port at two unscored settings: density rms 2.1e-3
+and 2.3e-3, heating rms 3.3e-3 and 5.4e-3. Means and variances within 1.4 %.
+
+Renders of `scenes/thick_disk_1080p.json`, unscored views and moments:
+
+| Check | Result |
+|---|---|
+| Option off (16-wave build) | byte-identical to the merged version, image and light |
+| Sub-step halved, two views at 640x360 | mean -0.01 %, rms 1.6 and 1.5 %, p99 6.8 and 6.2 % |
+| Three frames 0.0476 apart, 2 x 2 pixels averaged | second difference 0.21 of the change; above 0.1 in 0.15 % |
+| same, single pixels | 0.24; 0.42 %, around the shadow |
+| Failed ray terminals | 0 in all eight renders |
+| Mean light, hero view | -1.0 % against off, -8.5 % against the merged version |
+| Cost, 1280x720 at 1 sample | 56 s off, about 150 s merged version, 188 s new: 3.4x off |
+
+Two renders with halved sub-step first failed on one and two rays. Raising the
+samples-per-ray limit fixed both, so that limit was the cause.
+
+Look, for Lumi to judge: the near side gains fine irregular grain without beads
+or hatching. Seen whole, the difference is small, and the right side of the disk
+looks more streaked and less clumpy than in the merged version.
+
+## Contract v1 (draft; not in force until Lumi confirms it)
+
+Parent: `12e1c2e`. Relief 1.0, L = 0.25 unless stated. No radius, view or
+radiation run scored below was used above. The gas box `s2` was already scored
+for doc 34, so its horizontal numbers are known; nothing here was tuned to it.
+Scripts are hashed before the run.
+
+- **D1 off is unchanged.** Image and linear light byte-identical to the parent
+  without the option and with 0, in the four scenes of doc 34 D1.
+- **D2 the GPU computes this model.** 20 000 random points in three settings
+  (spin 0.4, 0.6, 0.97; 0.07, 0.15, 0.04 Eddington; L = 0.4, 0.25, 0.2).
+  Density field rms <= 4e-3, p99 <= 1.6e-2. Heating field rms <= 1e-2, p99 <=
+  4e-2; it enters ln F times 0.15.
+- **D3 means and continuity.** r = 6, 14, 28, 55 M: both variances 0.9 to 1.1,
+  mean density within 3 % of 1, mean heating within 2 %. Seam at 2 pi and at a
+  band edge <= 1e-6; co-moving change <= 0.02 per 1/4000 orbit.
+- **D4 shape and height against boxes.** r = 12, 16, 25, 50 M. Gas box
+  `rel32_q1.9_s2`, orbit 10 on; new radiation box `s16b` (new seed, 16 cells
+  per H, orbits 5 to 8.5). Model over box, at every radius:
+  - horizontal density below 1 H, limits of doc 34: power ratio 0.5 to 2, axis
+    0.55 to 1.5, tilt within 5 degrees;
+  - half-decorrelation height, 1 to 1/2 H and 1/2 to 1/4 H: density 1/3 to 3,
+    heating 1/2 to 2;
+  - spread of small ln F in the new box: 0.10 to 0.22 (0.15 is used).
+
+  Control: patterns constant with height must fail the second item. Waves of 1
+  to 2 H and the heating axis ratio are reported, not gated (known misses).
+- **D5 step size.** Two new views (camera 75, 14, fov 32, spin 0.95; camera 45,
+  20, fov 42, spin 0.6), sub-step halved: mean <= 0.2 %, rms <= 2.5 %, p99 <=
+  8 %.
+- **D6 healthy rays.** No failed terminal, complete ledger, no non-finite value
+  in every render above and below.
+- **D7 motion.** Three 1080p frames 0.0476 apart: median second difference <=
+  0.3 of the median change per frame; above 0.1 in at most 0.3 % of the pixels.
+- **D8 cost.** 1080p at 4 samples: at most 4 times the option off. Doc 34 had 3
+  and measured 2.31; this version is about a quarter slower, so the limit is
+  raised here, before any scored run.
+- **D9 refusals and metadata.** The five refusals of doc 34; the metadata names
+  L, lifetime, k_phi scale, vertical rate, heating strength and relief rule.
+- **D10 one answer.** Typed option, scene file, all options typed and pipeline
+  give byte-identical output.
+
+A miss fails the version. A changed limit needs a new contract version, written
+before its run and confirmed by Lumi. Passing does not decide the look.

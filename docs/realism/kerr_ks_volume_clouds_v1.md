@@ -196,7 +196,7 @@ mri-eddy-volume-v1`).
 - **Terminals.** Absorbed (`T_fg < 1e-4`) → `DiskHit` (the ray's medium
   terminal; no new enum). A partly transparent ray ends at horizon/escape
   with `hit = 1` and its accumulated radiance. Fail-closed codes:
-  `noise 31` invalid sample / BL map / per-ray cap (16384 samples);
+  `noise 31` invalid sample / BL map / per-ray cap (16384 samples; 65536 since docs/realism/35);
   `noise 32/33/34` = adaptive-reject limit caused by uncertified slab
   events / per-step cap (512) / DP5 sub-state failure.
 - **Record (direct-linear).** `emit_{r,phi,z}` = observed CIE XYZ radiance
