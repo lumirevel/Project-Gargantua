@@ -133,11 +133,14 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
                 ang = 2.0 * np.pi * ha
                 kr = k * np.cos(ang)
                 k_phi = k_phi_scale if v2 else 1.0
-                m = np.floor((k_phi * k if v2 else k) * np.sin(ang) + 0.5)
+                m_x = (k_phi * k if v2 else k) * np.sin(ang) + 0.5
+                m = np.floor(m_x)
+                # fine: a wave within 1/32 of a rounding tie fades to nothing there
+                tie = np.minimum(32.0 * np.minimum(m_x - m, 1.0 - (m_x - m)), 1.0) if n >= mode_count else 1.0
                 m = np.where(np.abs(m) < 1.0, np.where(np.sin(ang) >= 0.0, 1.0, -1.0), m)
                 # fine: same power per octave as the 24 modes over 6 octaves
                 roll = k * k / (k * k + k_lo * k_lo) if n < mode_count else np.sqrt(span * 4.0 / np.log(2.0) / 40.0)
-                w = k ** (-1.0 / 3.0) * roll * (m * m / (m * m + m_outer ** 2))
+                w = k ** (-1.0 / 3.0) * roll * tie * (m * m / (m * m + m_outer ** 2))
                 kr_eff = kr + m * age * shear
                 damp = np.exp(-0.5 * (kr_eff ** 2 + m * m) / k_cut ** 2)
                 amp = env * w

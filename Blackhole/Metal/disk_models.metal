@@ -2011,12 +2011,36 @@ static inline float4 disk_mri_eddy_fine_mode_v1(uint gen, uint key, uint n,
     float lnk = disk_mri_eddy_hash01(gen, key, i) * lnSpan;
     float k = 128.0 * exp(lnk);
     float cosA, sinA = sincos(6.283185307179586 * disk_mri_eddy_hash01(gen, key, i + 1u), cosA);
-    float m = floor(kMriEddyFineKPhiScale * k * sinA + 0.5);
+    float mx = kMriEddyFineKPhiScale * k * sinA + 0.5;
+    float m = floor(mx);
+    // A wave within 1/32 of a rounding tie fades to nothing at the tie, so float error
+    // cannot pick another full-strength wave (docs/realism/35).
+    float tie = min(32.0 * min(mx - m, 1.0 - (mx - m)), 1.0);
     if (abs(m) < 1.0) m = (sinA >= 0.0) ? 1.0 : -1.0;
     // same power per octave as the 24 table modes over 6 octaves
     float w = 0.1984251315 * exp(-0.3333333 * lnk) * sqrt(lnSpan * (4.0 / 0.6931471806 / float(kMriEddyFineModes)))
-            * (m * m / (m * m + mOuter * mOuter));
+            * (m * m / (m * m + mOuter * mOuter)) * tie;
     return float4(k * cosA, m, w, disk_mri_eddy_hash01(gen, key, i + 2u));
+}
+
+// Lifetime pi (exp(0.9 band) + a) M of a small eddy in units of 2^-20 M, bands 0 to 12
+// (r up to 1800 M).  A float clock at t = 5000 M is off by 2e-4 M, 0.1 rad for the finest
+// waves near the hole (docs/realism/35), so their age is an exact 64-bit difference.
+constant long kMriEddyFineLifeFx[13] = {
+    3294199L, 8102421L, 19928741L, 49016792L, 120561855L,
+    296534313L, 729356719L, 1793928056L, 4412351027L, 10852632314L,
+    26693168203L, 65654599558L, 161484257334L};
+// Age (M) and generation of the small eddies at time t0M + tSlowM.
+static inline float disk_mri_eddy_fine_age_v1(int bandI, uint layer, float bandOffset, float a,
+                                              float t0M, float tSlowM, thread int& gen, thread float& tauF) {
+    long tau = kMriEddyFineLifeFx[bandI] + ((long(rint(a * 16777216.0)) * 3294199L) >> 24);
+    tauF = float(tau) * 9.5367431640625e-7;
+    long t = long(rint(t0M * 1048576.0)) + long(rint(tSlowM * 1048576.0))
+           + ((long(rint(bandOffset * 16777216.0)) * tau) >> 24) + (layer != 0u ? tau >> 1 : 0L);
+    gen = int(floor((t0M + tSlowM) / tauF + bandOffset + 0.5 * float(layer)));
+    long age = t - long(gen) * tau;
+    if (age < 0L) { age += tau; gen -= 1; } else if (age >= tau) { age -= tau; gen += 1; }
+    return float(age) * 9.5367431640625e-7;
 }
 
 // Vertical wavenumber of an eddy: uniform within +- twice its horizontal one at birth for the

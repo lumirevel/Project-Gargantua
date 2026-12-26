@@ -204,9 +204,13 @@ static inline bool disk_mri_eddy_field_v1(float rM, float phi, float tSlowM,
             // give about 4 : 1 at 12 deg (docs/realism/34).
             float tauF = kMriEddyFineLife * twoPi / max(omegaBand, 1e-6);
             float sF = tM / tauF + bandOffset + 0.5 * float(layer);
-            float envF = sin(3.14159265 * (sF - floor(sF))) * bandW;
             float ageF = (sF - floor(sF)) * tauF;
-            uint genF2 = as_type<uint>(int(floor(sF)));
+            int genI = int(floor(sF));
+            if (fine && bandI >= 0 && bandI < 13 && abs(tM) < 1.0e8)
+                ageF = disk_mri_eddy_fine_age_v1(bandI, layer, bandOffset, a, 2.8284271247 * P.diskFlowTime,
+                                                 tSlowM, genI, tauF);
+            float envF = sin(3.14159265 * ageF / tauF) * bandW;
+            uint genF2 = as_type<uint>(genI);
             // Waves only up to 2.6 times the density cut at the band centre: k_phi is at
             // most half of k, so waves along the flow survive up to twice the cut.
             // Constant over the band, so no radial seam.
