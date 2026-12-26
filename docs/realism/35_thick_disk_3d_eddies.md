@@ -1,8 +1,8 @@
 # 35. Small eddies that change with height (`--disk-cloud-detail`, version 3)
 
 Status: contract v1 failed on 2026-12-26 (D2), contract v2 the same day (D4);
-the other nine gates of v2 passed. The vertical rate was then corrected; contract v3 below is a
-**draft and waits for Lumi**. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
+the other nine gates of v2 passed. The vertical rate was then corrected; contract v3 below is
+in force, not scored yet. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
@@ -215,7 +215,7 @@ box `s1` only. The heating keeps its rate, which matched.
 No failed ray in the seven renders. The remaining rope pattern on the near side
 is gone in the hero view.
 
-## Contract v3 (draft)
+## Contract v3 (fixed 2026-12-26, Lumi, before its run)
 
 No limit changes. Every gate runs again on the new build.
 
