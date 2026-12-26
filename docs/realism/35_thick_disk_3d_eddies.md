@@ -1,7 +1,7 @@
 # 35. Small eddies that change with height (`--disk-cloud-detail`, version 3)
 
-Status: contract v1 failed on 2026-12-26 (D2). Contract v2 is a draft, not in
-force. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
+Status: contract v1 failed on 2026-12-26 (D2). Contract v2 is in force,
+not scored yet. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
@@ -145,7 +145,7 @@ Unscored after the fix: the failed setting gives density rms 0.9e-3 and heating
 rms 2.0e-3; eight harder settings (spin 0 to 0.998, 0.02 to 0.3 Eddington, L 0.1
 to 1) at most 1.4e-3 and 2.7e-3, p99 at most 5.6e-3 and 1.02e-2.
 
-## Contract v2 (draft; not in force until Lumi confirms it)
+## Contract v2 (fixed 2026-12-26, Lumi, before its run)
 
 No limit changes. The code changed, so every gate runs on the new build.
 
