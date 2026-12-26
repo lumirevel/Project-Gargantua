@@ -2043,12 +2043,13 @@ static inline float disk_mri_eddy_fine_age_v1(int bandI, uint layer, float bandO
     return float(age) * 9.5367431640625e-7;
 }
 
-// Vertical wavenumber of an eddy: uniform within +- twice its horizontal one at birth for the
-// density, half of that for the heating.  Waves of 1/2 to 1 H are then half decorrelated
-// after 0.25 H and 0.42 H (boxes: 0.11 to 0.18 H and 0.38 H; docs/realism/35).
-constant float kSmallHeatKz = 0.5;
+// Vertical wavenumber of an eddy: uniform within +- four times its horizontal one at birth
+// for the density (shear shortens the horizontal waves afterwards), once for the heating.  Waves
+// of 1/2 to 1 H are then half decorrelated after 0.16 H and 0.42 H (boxes: 0.11 to 0.18 H and
+// 0.38 H; docs/realism/35).
+constant float kSmallHeatKz = 0.25;
 static inline float disk_mri_eddy_kz_v3(uint gen, uint key, uint i, float k) {
-    return 2.0 * k * (2.0 * disk_mri_eddy_hash01(gen, key, i) - 1.0);
+    return 4.0 * k * (2.0 * disk_mri_eddy_hash01(gen, key, i) - 1.0);
 }
 
 // Per-frame mode table (texture, rgba32f, kMriEddyModeTableWidth x

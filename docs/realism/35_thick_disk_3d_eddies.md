@@ -1,7 +1,8 @@
 # 35. Small eddies that change with height (`--disk-cloud-detail`, version 3)
 
 Status: contract v1 failed on 2026-12-26 (D2), contract v2 the same day (D4);
-the other nine gates of v2 passed. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
+the other nine gates of v2 passed. The vertical rate was then corrected; contract v3 below is a
+**draft and waits for Lumi**. Prototype on `physics/thick-disk-3d-eddies`, not merged. Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
@@ -14,8 +15,9 @@ height: density waves of 1/2 to 1 H are half decorrelated after 0.11 H (gas box)
 
 ## What changes, with the option on only
 
-- Each small wave has a vertical wavenumber, uniform within +- twice its
-  horizontal one for the density and +- once for the heating.
+- Each small wave has a vertical wavenumber, uniform within +- four
+  times its horizontal one at birth for the density (twice until v2) and +- once
+  for the heating.
 - Small heating waves: standard deviation 0.15 in ln F, mean preserved.
 - Relief strength follows the vertical scattering depth above the point: sd of
   ln rho 0.90, 0.71, 0.49, 0.37, 0.36 at depth 3, 10, 30, 100, 300, instead of
@@ -35,7 +37,7 @@ height: density waves of 1/2 to 1 H are half decorrelated after 0.11 H (gas box)
 | Small heating strength 0.15 | same box (measured 0.158) |
 | Depth above a point | assumes the smooth column, not the clumpy one |
 | Shape of the small heating waves | **known miss**: axis ratio 3.3 to 3.7, box 1.7. About twice too long |
-| Density waves of 1 to 2 H | **known miss**: they change with height 3 to 5 times too slowly |
+| Density waves of 1 to 2 H | **known miss**: they change with height 2.5 to 3 times too slowly (3 to 5 until v2) |
 | Number of waves | numerical. 16 left parallel hatching near the camera; shape statistics do not depend on it |
 
 ## Characterization (not scored)
@@ -193,3 +195,46 @@ to its horizontal one at birth, and shear then shortens the horizontal waves.
 | D10 | byte-identical by four routes |
 
 The GPU restarted during nine renders; the lost tiles were computed again.
+
+## Correction after v2 (unscored)
+
+The vertical rate of the density waves goes from 2 to 4 times the horizontal
+wavenumber at birth. It was chosen from 2, 3 and 4 at r = 10 and 30 M against gas
+box `s1` only. The heating keeps its rate, which matched.
+
+| Check | Rate 2 | Rate 4 | Limit |
+|---|---|---|---|
+| Half height over box, 1 to 1/2 H, r = 10 / 30 | 2.8 / 3.6 | 1.37 / 1.51 | 3 |
+| same, 1/2 to 1/4 H | 2.2 / 2.0 | 1.05 / 1.10 | 3 |
+| Sub-step halved, two views, 2 x 2 pixels averaged: rms | 0.9, 0.8 % | 1.0, 1.0 % | 2.5 % |
+| same, p99 | 3.3, 3.1 % | 3.7, 3.9 % | 8 % |
+| Motion, 2 x 2: second difference over change; share above 0.1 | 0.21; 0.15 % | 0.21; 0.14 % | 0.3; 0.3 % |
+| GPU against port, ten settings: density / heating rms, largest | 1.4e-3 / 2.7e-3 | 1.4e-3 / 2.7e-3 | 4e-3 / 1e-2 |
+| Mean light, hero view, against off | -1.0 % | -3.7 % | none |
+
+No failed ray in the seven renders. The remaining rope pattern on the near side
+is gone in the hero view.
+
+## Contract v3 (draft)
+
+No limit changes. Every gate runs again on the new build.
+
+- **D1, D6, D8, D9, D10** as in v1; the metadata must name vertical rate 4.
+- **D2** in three new settings: spin 0.25, 0.8, 0.975; 0.05, 0.14, 0.035
+  Eddington; L = 0.25, 0.2, 0.2; new points.
+- **D3** at r = 9.5, 24, 45, 85 M.
+- **D4** at r = 14, 22, 35, 60 M, with 6 times the patches and finer height
+  steps, so that chance no longer decides it. The boxes are again `s2` and `s16b`.
+  They were seen in v2 but not used to choose the rate; no unseen gas box is left
+  (a new one takes about 7 hours).
+- **D5** in two new views: camera 85, 10, fov 28, spin 0.7; camera 38, 9, fov 45,
+  spin 0.85.
+- **D7** at disk time 2700.
+
+All scripts ran through on unscored settings with this build: the field and shape
+checks at full size, the renders at small size. Every gate passed there.
+
+Order: D2, D3 and D4 first, about 8 minutes; the renders start only if they pass.
+Hashes: `field5.py` 8e14c2530f2a7dfd, `probe3.metal` 223b10e89a4caf83,
+`vert4.py` 132a64a5fe389725, `render5.py` dab68fd16847135e, `shape.py`
+dab804ac97a344ec.

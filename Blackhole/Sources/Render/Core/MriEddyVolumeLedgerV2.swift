@@ -69,8 +69,8 @@ struct MriEddyVolumeLedgerV2: Codable {
                                   basis: "waves above k = 128 per radian; tuned with smallEddyAzimuthalScale to the tilt and axis ratio of one MRI box (docs/realism/34); the small heating waves share it and are about twice as elongated as the flux in the radiation-pressure box (docs/realism/35)"))
             physical.append(Entry(name: "smallEddyAzimuthalScale", value: 0.5,
                                   basis: "see smallEddyLifetimeOrbits"))
-            physical.append(Entry(name: "smallEddyVerticalWavenumber", value: 2.0,
-                                  basis: "kz uniform within +- twice the birth horizontal wavenumber for the density, half of that for the heating; waves of 1/2-1 H are half decorrelated after 0.25 H and 0.42 H, boxes 0.11-0.18 H (density) and 0.38 H (flux) (docs/realism/35)"))
+            physical.append(Entry(name: "smallEddyVerticalWavenumber", value: 4.0,
+                                  basis: "kz uniform within +- four times the birth horizontal wavenumber for the density, once for the heating; waves of 1/2-1 H are half decorrelated after 0.16 H and 0.42 H, boxes 0.11-0.18 H (density) and 0.38 H (flux) (docs/realism/35)"))
             physical.append(Entry(name: "smallHeatingSd", value: 0.15,
                                   basis: "sd of ln flux in the waves the photospheric filter removes and L keeps; flux at scattering depth 1 in one radiation-pressure box (docs/realism/35)"))
             physical.append(Entry(name: "reliefFollowsScatteringDepth", value: 1.0,

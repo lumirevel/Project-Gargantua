@@ -150,11 +150,11 @@ def flux_factor(rM, phi, tM, a=0.92, sigma=0.8, rInM=2.18, mdot=0.1, eta=0.0572,
                 var_r += 0.5 * amp * amp
                 if fine:
                     ad = amp * np.exp(-0.5 * (kr_eff ** 2 + m * m) / k_cut_d ** 2)
-                    pz = np.hypot(kr, m) * (2.0 * hash01(gen, key, n * 4 + 3) - 1.0) * 2.0 * z_over_r
+                    pz = np.hypot(kr, m) * (2.0 * hash01(gen, key, n * 4 + 3) - 1.0) * 4.0 * z_over_r
                     dens += ad * np.sin(phase + pz)
                     var_dens += 0.5 * ad * ad
                     ah = ad - amp * damp
-                    heat += ah * np.sin(phase + 0.5 * pz)
+                    heat += ah * np.sin(phase + 0.25 * pz)
                     var_heat += 0.5 * ah * ah
     dn = delta / np.sqrt(var_r)
     vn = var_d / var_r
