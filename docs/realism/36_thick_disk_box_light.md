@@ -56,7 +56,7 @@ assumptions stay outside the contract and off.
 | Taller 80 M box against 10 M, 6/12/22/42/90 deg | 1.54, 1.42, 1.36, 1.33, 1.24 (about 10 to 15 % statistical error); ratio to the value used 0.81, 0.82, 0.90, 1.00, 1.09 |
 | Rehearsal of D4 at equal cell size, `s8long`, 12/22/90 deg | sd 1.07, 1.00, 0.99 of the box; axis ratio 0.63, 0.78, 0.77 of the box |
 | The same against `s16`, 12/22/90 deg | axis ratio 0.82, 0.87, 1.04 of the box |
-| Skewness, 12/22/90 deg | drawn -0.17, -0.06, +0.04; `s8long` -0.14, -0.10, -0.29; `s16` -0.17, -0.12, -0.19; single snapshots scatter by about 0.2 |
+| Skewness, 12/22/90 deg | drawn -0.17, -0.06, -0.12 over 300 000 places and times (+0.04 at 90 deg from 32 small pictures); `s8long` -0.14, -0.10, -0.29; `s16` -0.17, -0.12, -0.19; single snapshots scatter by about 0.2 |
 | Cost, 1080p at 4 samples | 400 to 440 s |
 
 ## Contract v1 (proposed)
@@ -85,12 +85,12 @@ Before confirming: rehearse D2, D3, D4 and D8 on unscored settings, since doc 35
 failed first on limits that had never been rehearsed. D5 must be scored on the
 taller box only if its number has not been used to change the option.
 
-The D4 rehearsal found a real difference: seen from above, the boxes have
-longer dark tails than bright ones and the drawn pattern does not, so "skewness
-of the same sign" would probably fail at 90 deg. Likely cause, not tested:
-blending overlapping patches makes the values more symmetric. Either the
-blending changes or this limit is rewritten before the run; that is open. The
-axis ratio at 12 deg is close to its lower limit against `s8long`.
+The D4 rehearsal: blending overlapping patches keeps about 0.6 of the boxes'
+skewness (expected -0.23, -0.08, -0.13 at 12, 22, 90 deg; drawn -0.17, -0.06,
+-0.12), so the dark tails are there but weaker. The sign can only be judged from
+many places and times: 32 small pictures gave the wrong sign by chance. D4 must
+therefore state its sample size before the run. The axis ratio at 12 deg is
+close to its lower limit against `s8long`.
 
 The taller box was measured on 2026-12-28, after the D5 limit above was written
 but before this contract is in force. The option was not changed. D5 is
