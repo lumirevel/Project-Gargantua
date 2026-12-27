@@ -18,7 +18,8 @@
 //                 rows 32 (x, radial), 16, 8, 4 = mip levels, columns y / 2^l,
 //                 texel = 4 directions
 //   row 300       (magic, surfaces, ln r0, ln r1), (spin, mdot, eta, X max),
-//                 then (dx, dy, shift, 0) per surface
+//                 then (dx, dy, shift, 0) per surface, then three ring waves
+//                 of the temperature (waves per ln r, phase, size in ln T, 0)
 //   row 301       variance of ln F_eff at (inc 4 + level)
 //   row 302       (X, H) at uniform ln r;  row 303: (r, H) at uniform X,
 //                 X = int dr / H
@@ -192,6 +193,14 @@ static inline void kerr_ks_box_light_finish_v1(thread KerrKSVolumeAccumV1& acc, 
             if (P.pcdSourceB.y > 2.5) F *= kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, 90.0, s.dir, foot, 14.0, 3u, sd);
         }
         float q = sqrt(sqrt(clamp(F, 0.01, 100.0))), T = s.gT / s.w;
+        // --disk-ring-waves: disk-wide rings, keeping the mean flux.
+        float dT = 0.0, varT = 0.0;
+        for (uint k = 0u; k < 3u; ++k) {
+            float4 g = tex.read(uint2(18u + k, 300u));
+            dT += g.z * sin(g.x * log(r) + g.y);
+            varT += 0.5 * g.z * g.z;
+        }
+        if (varT > 0.0) q *= exp(dT - 2.0 * varT);
         float3 before = kerr_ks_volume_blackbody_xyz_v1(T), after = kerr_ks_volume_blackbody_xyz_v1(T * q);
         float3 ratio = select(float3(1.0), after / max(before, float3(1e-30)), before > float3(1e-25));
         acc.xyz = s.xyz0 + (acc.xyz - s.xyz0) * ratio;

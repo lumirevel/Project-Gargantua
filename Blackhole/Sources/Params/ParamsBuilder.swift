@@ -1335,6 +1335,16 @@ enum ParamsBuilder {
     // waves above the wider one.
     let boxLightPathArg = stringArg("--disk-box-light", default: "")
     let boxLargeWavesArg = intArg("--disk-box-large-waves", default: 0)
+    // EXPERIMENTAL: disk-wide rings of temperature, taken from quasar light
+    // curves (Stone & Shen, arXiv 2210.07452: +-10 %, 0.5 dex in radius).
+    let ringWavesArg = doubleArg("--disk-ring-waves", default: 0)
+    let ringSeedArg = intArg("--disk-ring-seed", default: 0)
+    if ringWavesArg != 0 && (!(0...0.3).contains(ringWavesArg) || boxLightPathArg.isEmpty) {
+        fail("--disk-ring-waves must be 0 to 0.3 and needs --disk-box-light", code: 2)
+    }
+    if ringSeedArg != 0 && (!(0...1000).contains(ringSeedArg) || ringWavesArg == 0) {
+        fail("--disk-ring-seed must be 0 to 1000 and needs --disk-ring-waves", code: 2)
+    }
     var boxLight: BoxLightV1? = nil
     if boxLargeWavesArg != 0 && (!(1...2).contains(boxLargeWavesArg) || boxLightPathArg.isEmpty) {
         fail("--disk-box-large-waves must be 0, 1 or 2 and needs --disk-box-light", code: 2)
@@ -1348,6 +1358,8 @@ enum ParamsBuilder {
         }
         do {
             boxLight = try BoxLightV1.load(path: boxLightPathArg, largeWaves: boxLargeWavesArg)
+            boxLight?.ringWaves = ringWavesArg
+            boxLight?.ringSeed = ringSeedArg
         } catch {
             fail(error.localizedDescription, code: 2)
         }

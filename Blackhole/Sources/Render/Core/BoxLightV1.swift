@@ -24,6 +24,10 @@ struct BoxLightV1 {
     /// 1 = the box pattern, 2 = with waves above 6.4 H at measured strength,
     /// 3 = also waves of 22 to 90 H, assumed as strong.
     let mode: Double
+    /// Disk-wide ring waves: size of the swing in ln T (0 = off), and which
+    /// set of random phases.
+    var ringWaves = 0.0
+    var ringSeed = 0
 
     static func load(path: String, largeWaves: Int) throws -> BoxLightV1 {
         func bad(_ why: String) -> LoadError { LoadError(errorDescription: "--disk-box-light \(path): \(why)") }
@@ -123,6 +127,19 @@ struct BoxLightV1 {
         texels[300 * n + 1] = SIMD4(params.spin, params.diskMdotEdd, params.diskRadiativeEfficiency, Float(total))
         for e in 0..<Self.surfaces {
             texels[300 * n + 2 + e] = SIMD4(geometry[3 * e], geometry[3 * e + 1], geometry[3 * e + 2], 0)
+        }
+        if ringWaves > 0 {
+            // Three waves around 0.5 dex in radius; together the sd of one
+            // sine of this size.  Phases are random numbers, no meaning.
+            for (k, dex) in [0.40, 0.50, 0.65].enumerated() {
+                var h = UInt64(3 * ringSeed + k + 1) &* 0x9E37_79B9_7F4A_7C15   // SplitMix64
+                h = (h ^ (h >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                h = (h ^ (h >> 27)) &* 0x94D0_49BB_1331_11EB
+                let u = Double((h ^ (h >> 31)) >> 11) / Double(UInt64(1) << 53)
+                texels[300 * n + 2 + Self.surfaces + k] = SIMD4(Float(2 * Double.pi / (dex * log(10))), Float(2 * Double.pi * u),
+                                                               Float(ringWaves / 3.0.squareRoot()), 0)
+            }
+            print("[swift] disk ring waves: temperature +-\(ringWaves), phases \(ringSeed)")
         }
         print("[swift] disk box light: on (\(Self.surfaces) surfaces, large waves \(mode == 1 ? "off" : mode == 2 ? "measured strength" : "measured strength, assumed above 25 H"), sha256 \(sha256.prefix(12)))")
         let bytes = texels.withUnsafeBytes { Data($0) }
