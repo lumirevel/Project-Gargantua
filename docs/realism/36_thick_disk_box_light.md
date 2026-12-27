@@ -1,0 +1,79 @@
+# 36. Surface light of a radiation box on the thick disk (`--disk-box-light`)
+
+Status: **DRAFT, not in force.** Nothing here has been scored. The limits marked
+(proposed) need Lumi's confirmation before any scored run. Prototype on
+`physics/thick-disk-box-light`, opt-in, not merged. Physics only; no look,
+exposure or tone change. No packed ABI change.
+
+## Why
+
+The surface pattern of docs 34 and 35 is a sum of waves. Its relief strength is
+an assumption, and near the camera it looks brushed: contrast 0.78 and streaks
+7 times longer than wide. The light that really leaves our radiation-pressure
+boxes along a slanted ray is far smoother, 0.05 to 0.06 at 12 degrees.
+
+## What the option does
+
+The light leaving the box (16 surfaces, 5 heights of view, 8 directions; ray
+integral through the box's own density and radiation energy) is laid over the
+smooth volume layer as rigid patches 3 H wide that turn with their ring and live
+0.7 orbit. It replaces the wave patterns and is applied once per slab crossing.
+
+| Option | Adds | Support |
+|---|---|---|
+| `--disk-box-light FILE` | pattern below 6.4 H | measured, box at 10 M, 16 cells per H |
+| `--disk-box-large-waves 1` | waves of 6.4 to 25 H, sd 0.045 (12 deg) to 0.068 (above) | strength measured in a wider, coarser box still growing at orbit 9; shape borrowed |
+| `--disk-box-large-waves 2` | also 22 to 90 H | **assumption** |
+| `--disk-box-outer-strength 1` | 1.14 (above) to 1.91 times (6 deg) stronger at 80 M | one box at 80 M with hydrogen opacity; about 10 % statistical error; shape is still that of 10 M |
+| `--disk-ring-waves A` | rings of temperature +-A, 0.5 dex wide | **assumption** from quasar light curves (arXiv 2210.07452); our one-dimensional disk with the measured turbulence makes about 0.1 %, not 10 % |
+
+Proposed scope: the first, second (value 1) and fourth options. The two
+assumptions stay outside the contract and off.
+
+## Known limits
+
+- One mass, accretion rate and viscosity; the boxes cool slowly, so they are not
+  in equilibrium.
+- At 80 M the light is steadily 19 % brighter at the joined edge of the box,
+  probably a numerical fault. Strength is read from the middle half only.
+- At 80 M the surface comes close to the lid (4 % of the columns reach it). A
+  taller box is running to test this.
+- Patches carry the brightness, not raised relief: no self-shadowing.
+- No emission or absorption lines; brightness temperature at 560 nm.
+
+## Characterization so far (not scored)
+
+| Check | Result |
+|---|---|
+| All new options off or 0 | light byte-identical to the build before each step |
+| Outer strength, rendered against set | 1.38, 1.53, 1.69, 1.82, 1.79 at about 25, 38, 53, 68, 85 M; set 1.32-1.38, 1.43-1.51, 1.56-1.68, 1.67-1.82, 1.74-1.91 |
+| Outer strength, total light | -0.02 % |
+| Large waves, near-side sd | 0.066, target 0.068 |
+| Three frames 0.5 M apart, 960x540, 1 sample | second difference 0.40 of the change; 0.73 at 1 M: real motion, no popping |
+| Cost, 1080p at 4 samples | 400 to 440 s |
+
+## Contract v1 (proposed)
+
+- **D1 off is unchanged.** Image and linear light byte-identical to the parent
+  without the options and with each at 0, in the four scenes of doc 34 D1.
+- **D2 the GPU computes this model.** Float64 port at 20 000 points in three
+  unseen settings (spin, rate, time): rms of ln F <= 5e-3, p99 <= 2e-2.
+- **D3 mean light.** Mean of F over a ring within 2 % of 1 at 6, 14, 28 and
+  55 M; total light of the hero view within 2 % of the smooth layer.
+- **D4 strength and shape against an unseen box** (`s16b`, never used for this
+  option): sd of ln F at 12, 22 and 90 degrees within a factor 0.75 to 1.33;
+  axis ratio within 0.6 to 1.6; skewness of the same sign.
+- **D5 outer strength against an unseen box** at 80 M (the taller one, another
+  seed): ratio to the 10 M box within 25 % of the value used, at 12 and 90 deg.
+- **D6 healthy rays.** No failed terminal, complete ledger, no non-finite value.
+- **D7 motion.** 1080p at 4 samples, frames 0.25 M apart: median second
+  difference <= 0.3 of the median change; above 0.1 in at most 0.3 % of pixels.
+- **D8 cost.** 1080p at 4 samples: at most 1.5 times the smooth layer.
+- **D9 refusals and metadata.** Wrong file, wrong value, missing parent option
+  and mixing with the wave patterns are refused; the metadata names the file
+  hash, every option, and marks assumptions as such.
+- **D10 one answer.** Typed options, scene file and pipeline byte-identical.
+
+Before confirming: rehearse D2, D3, D4 and D8 on unscored settings, since doc 35
+failed first on limits that had never been rehearsed. D5 must be scored on the
+taller box only if its number has not been used to change the option.

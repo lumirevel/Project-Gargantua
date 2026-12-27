@@ -2,7 +2,7 @@
 
 Status: contract v1 failed on 2026-12-26 (D2), contract v2 the same day (D4);
 the other nine gates of v2 passed. The vertical rate was then corrected, and **contract v3 passed
-all ten gates on 2026-12-26**. On `physics/thick-disk-3d-eddies`, not merged; Lumi decides the look. Physics only; no look, exposure or tone change. No packed ABI change.
+all ten gates on 2026-12-26**. Merged into `wip/2026-07-snapshot` the same day, still opt-in; Lumi decides the look. Physics only; no look, exposure or tone change. No packed ABI change.
 
 ## Why
 
