@@ -50,6 +50,7 @@ assumptions stay outside the contract and off.
 | Outer strength, total light | -0.02 % |
 | Large waves, near-side sd | 0.066, target 0.068 |
 | Three frames 0.5 M apart, 960x540, 1 sample | second difference 0.40 of the change; 0.73 at 1 M: real motion, no popping |
+| Rehearsal of D3, float64 port, 8, 20, 40, 70 M at 8, 12, 90 deg | mean of F within 0.25 % of 1, with and without the outer strength |
 | Cost, 1080p at 4 samples | 400 to 440 s |
 
 ## Contract v1 (proposed)
