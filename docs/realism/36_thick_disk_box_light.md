@@ -37,7 +37,9 @@ assumptions stay outside the contract and off.
 - At 80 M the light is steadily 19 % brighter at the joined edge of the box,
   probably a numerical fault. Strength is read from the middle half only.
 - At 80 M the surface comes close to the lid (4 % of the columns reach it). A
-  taller box is running to test this.
+  box with a 25 % higher lid and another seed (0.2 % reach it) gives 1.42
+  instead of 1.74 at 12 deg and 1.24 instead of 1.14 from above; its joined
+  edge is only 4 to 7 % brighter. The option keeps the values of the first box.
 - Patches carry the brightness, not raised relief: no self-shadowing.
 - No emission or absorption lines; brightness temperature at 560 nm.
 
@@ -51,6 +53,7 @@ assumptions stay outside the contract and off.
 | Large waves, near-side sd | 0.066, target 0.068 |
 | Three frames 0.5 M apart, 960x540, 1 sample | second difference 0.40 of the change; 0.73 at 1 M: real motion, no popping |
 | Rehearsal of D3, float64 port, 8, 20, 40, 70 M at 8, 12, 90 deg | mean of F within 0.25 % of 1, with and without the outer strength |
+| Taller 80 M box against 10 M, 6/12/22/42/90 deg | 1.54, 1.42, 1.36, 1.33, 1.24 (about 10 to 15 % statistical error); ratio to the value used 0.81, 0.82, 0.90, 1.00, 1.09 |
 | Cost, 1080p at 4 samples | 400 to 440 s |
 
 ## Contract v1 (proposed)
@@ -78,3 +81,8 @@ assumptions stay outside the contract and off.
 Before confirming: rehearse D2, D3, D4 and D8 on unscored settings, since doc 35
 failed first on limits that had never been rehearsed. D5 must be scored on the
 taller box only if its number has not been used to change the option.
+
+The taller box was measured on 2026-12-28, after the D5 limit above was written
+but before this contract is in force. The option was not changed. D5 is
+therefore a known result (0.82 and 1.09), not a blind test, and must be
+reported as such.
