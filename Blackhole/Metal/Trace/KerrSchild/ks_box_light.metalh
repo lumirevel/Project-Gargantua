@@ -80,8 +80,10 @@ static inline float kerr_ks_box_light_read_v1(texture2d<float, access::sample> t
 }
 
 // Mean over the pixel of F_eff at (r, phi, t), patches scaled by `scale`.
+// sdWaves > 0: only the waves the box itself cannot hold (coarsest mip, about
+// 0.8 scale H), brought to this sd of ln F_eff.
 static inline float kerr_ks_box_light_factor_v1(texture2d<float, access::sample> tex, float r, float phi, float tM, float a,
-                                                float elevation, float2 dir, float4 foot, float scale, uint seed) {
+                                                float elevation, float2 dir, float4 foot, float scale, uint seed, float sdWaves) {
     float4 h0 = tex.read(uint2(0u, 300u)), h1 = tex.read(uint2(1u, 300u));
     uint nE = uint(h0.y);
     float2 XH = kerr_ks_box_light_row_v1(tex, 302u, (log(r) - h0.z) / (h0.w - h0.z)).xy;
@@ -106,6 +108,7 @@ static inline float kerr_ks_box_light_factor_v1(texture2d<float, access::sample>
     float shortW = length(ax0) * 3.4641016, longW = length(ax1) * 3.4641016;   // rms -> full width of a box
     uint taps = clamp(uint(ceil(longW / max(shortW, cellH))), 1u, kBoxLightTapsMax);
     float lod = clamp(log2(max(max(shortW, longW / float(taps)) / cellH, 1.0)), 0.0, 3.0);
+    if (sdWaves > 0.0) lod = 3.0;
     uint l0 = min(uint(lod), 2u);
     float fl = lod - float(l0);
 
@@ -159,6 +162,11 @@ static inline float kerr_ks_box_light_factor_v1(texture2d<float, access::sample>
         }
     }
     float norm = 1.0 / sqrt(max(den, 1e-12)), sum = 0.0;
+    if (sdWaves > 0.0) {
+        // Interpolating the coarsest mip keeps 0.7432 of its sd.
+        norm *= sdWaves / (0.7432 * sqrt(max(var, 1e-12)));
+        var = sdWaves * sdWaves;
+    }
     for (uint t = 0u; t < taps; ++t) sum += exp(val[t] * norm - 0.5 * var);
     return sum / float(taps);
 }
@@ -172,13 +180,16 @@ static inline void kerr_ks_box_light_finish_v1(thread KerrKSVolumeAccumV1& acc, 
         float r = length(p.xy), tM = 2.8284271247 * P.diskFlowTime + p.z;
         float phi = atan2(p.y, p.x), deg = asin(clamp(p.w, 0.0, 1.0)) * (180.0 / M_PI_F);
         float4 foot = s.foot / s.w;
-        float F = kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, deg, s.dir, foot, 1.0, 1u);
+        float F = kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, deg, s.dir, foot, 1.0, 1u, 0.0);
         if (P.pcdSourceB.y > 1.5) {
-            // ASSUMED: structure above the 3.3 x 6.6 H box, as strong per scale
-            // as its largest waves.  Seen straight on: the smear along the ray
-            // is short against waves this long.
-            F *= kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, 90.0, s.dir, foot, 4.0, 2u);
-            F *= kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, 90.0, s.dir, foot, 14.0, 3u);
+            // Waves above 6.4 H.  Their strength is measured in a 12.7 x 25 H box
+            // (orbits 5 to 9, steady rings left out because the grid makes them):
+            // sd of ln F_eff 0.045 at 12 deg and 0.068 from above, taken linear in
+            // ln(angle).  Their shape is borrowed from the small box, enlarged 4x.
+            float sd = 0.045 + 0.0114 * log(clamp(deg, 6.0, 90.0) / 12.0);
+            F *= kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, 90.0, s.dir, foot, 4.0, 2u, sd);
+            // ASSUMED (mode 3): waves of 22 to 90 H, as strong as those.  Not measured.
+            if (P.pcdSourceB.y > 2.5) F *= kerr_ks_box_light_factor_v1(tex, r, phi, tM, a, 90.0, s.dir, foot, 14.0, 3u, sd);
         }
         float q = sqrt(sqrt(clamp(F, 0.01, 100.0))), T = s.gT / s.w;
         float3 before = kerr_ks_volume_blackbody_xyz_v1(T), after = kerr_ks_volume_blackbody_xyz_v1(T * q);

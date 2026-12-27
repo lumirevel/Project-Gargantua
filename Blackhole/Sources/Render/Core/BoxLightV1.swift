@@ -21,10 +21,11 @@ struct BoxLightV1 {
     let geometry: [Float]
     let light: [Float]
     let sha256: String
-    /// 1 = the box pattern, 2 = with assumed large waves.
+    /// 1 = the box pattern, 2 = with waves above 6.4 H at measured strength,
+    /// 3 = also waves of 22 to 90 H, assumed as strong.
     let mode: Double
 
-    static func load(path: String, largeWaves: Bool) throws -> BoxLightV1 {
+    static func load(path: String, largeWaves: Int) throws -> BoxLightV1 {
         func bad(_ why: String) -> LoadError { LoadError(errorDescription: "--disk-box-light \(path): \(why)") }
         guard let data = FileManager.default.contents(atPath: (path as NSString).expandingTildeInPath) else {
             throw bad("cannot read the file")
@@ -43,7 +44,7 @@ struct BoxLightV1 {
         for e in 0..<surfaces where !(geometry[3 * e] > 0 && geometry[3 * e + 1] > 0) { throw bad("bad cell size") }
         return BoxLightV1(geometry: geometry, light: Array(values[nGeo...]),
                           sha256: SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
-                          mode: largeWaves ? 2 : 1)
+                          mode: Double(1 + largeWaves))
     }
 
     /// Mip levels, their variances, and the radius <-> distance-in-H tables.
@@ -123,7 +124,7 @@ struct BoxLightV1 {
         for e in 0..<Self.surfaces {
             texels[300 * n + 2 + e] = SIMD4(geometry[3 * e], geometry[3 * e + 1], geometry[3 * e + 2], 0)
         }
-        print("[swift] disk box light: on (\(Self.surfaces) surfaces, large waves \(mode == 2 ? "assumed" : "off"), sha256 \(sha256.prefix(12)))")
+        print("[swift] disk box light: on (\(Self.surfaces) surfaces, large waves \(mode == 1 ? "off" : mode == 2 ? "measured strength" : "measured strength, assumed above 25 H"), sha256 \(sha256.prefix(12)))")
         let bytes = texels.withUnsafeBytes { Data($0) }
         return makeFloat4Texture2D(device: device, width: Self.width, height: Self.height, data: bytes, label: "diskBoxLight")
     }

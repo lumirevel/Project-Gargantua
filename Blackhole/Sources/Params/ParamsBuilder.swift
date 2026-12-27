@@ -1330,13 +1330,14 @@ enum ParamsBuilder {
     }
     // EXPERIMENTAL: --disk-box-light FILE lays the surface light of a
     // radiation-pressure shearing box over the smooth layer, instead of the
-    // wave patterns.  --disk-box-large-waves 1 adds ASSUMED structure above
-    // the size of that box.
+    // wave patterns.  --disk-box-large-waves 1 adds waves above the size
+    // of that box at the strength measured in a wider one, 2 also ASSUMED
+    // waves above the wider one.
     let boxLightPathArg = stringArg("--disk-box-light", default: "")
     let boxLargeWavesArg = intArg("--disk-box-large-waves", default: 0)
     var boxLight: BoxLightV1? = nil
-    if boxLargeWavesArg != 0 && (boxLargeWavesArg != 1 || boxLightPathArg.isEmpty) {
-        fail("--disk-box-large-waves must be 0 or 1 and needs --disk-box-light", code: 2)
+    if boxLargeWavesArg != 0 && (!(1...2).contains(boxLargeWavesArg) || boxLightPathArg.isEmpty) {
+        fail("--disk-box-large-waves must be 0, 1 or 2 and needs --disk-box-light", code: 2)
     }
     if !boxLightPathArg.isEmpty {
         if !ksVolumeEnabled || mriEddyPhysicsVersion != 2 {
@@ -1346,7 +1347,7 @@ enum ParamsBuilder {
             fail("--disk-box-light replaces the wave patterns; set --disk-cloud-detail 0 and --disk-cloud-porosity 0", code: 2)
         }
         do {
-            boxLight = try BoxLightV1.load(path: boxLightPathArg, largeWaves: boxLargeWavesArg == 1)
+            boxLight = try BoxLightV1.load(path: boxLightPathArg, largeWaves: boxLargeWavesArg)
         } catch {
             fail(error.localizedDescription, code: 2)
         }
