@@ -1345,6 +1345,11 @@ enum ParamsBuilder {
     if ringSeedArg != 0 && (!(0...1000).contains(ringSeedArg) || ringWavesArg == 0) {
         fail("--disk-ring-seed must be 0 to 1000 and needs --disk-ring-waves", code: 2)
     }
+    // EXPERIMENTAL: strength of the pattern measured in a second box at 80 M.
+    let boxOuterStrengthArg = intArg("--disk-box-outer-strength", default: 0)
+    if boxOuterStrengthArg != 0 && (boxOuterStrengthArg != 1 || boxLightPathArg.isEmpty) {
+        fail("--disk-box-outer-strength must be 0 or 1 and needs --disk-box-light", code: 2)
+    }
     var boxLight: BoxLightV1? = nil
     if boxLargeWavesArg != 0 && (!(1...2).contains(boxLargeWavesArg) || boxLightPathArg.isEmpty) {
         fail("--disk-box-large-waves must be 0, 1 or 2 and needs --disk-box-light", code: 2)
@@ -1360,6 +1365,7 @@ enum ParamsBuilder {
             boxLight = try BoxLightV1.load(path: boxLightPathArg, largeWaves: boxLargeWavesArg)
             boxLight?.ringWaves = ringWavesArg
             boxLight?.ringSeed = ringSeedArg
+            boxLight?.outerStrength = boxOuterStrengthArg == 1
         } catch {
             fail(error.localizedDescription, code: 2)
         }

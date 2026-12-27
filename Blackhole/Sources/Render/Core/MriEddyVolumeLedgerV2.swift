@@ -89,6 +89,10 @@ struct MriEddyVolumeLedgerV2: Codable {
             science.append(Entry(name: "largeWaveLight", value: 0.045,
                                  basis: "--disk-box-large-waves: waves above 6.4 H, sd of ln light 0.045 at 12 deg and 0.068 from above, from one 12.7 x 25 H radiation box (orbits 5 to 9, still growing slowly, steady rings left out as a grid artefact); shape borrowed from the small box enlarged 4x; prototype, not validated"))
         }
+        if let box = config.boxLight, box.outerStrength {
+            look.append(Entry(name: "diskBoxOuterStrength", value: 1,
+                              basis: "--disk-box-outer-strength: pattern 1.14 (from above) to 1.91 times (6 deg) stronger at 80 M than at 10 M, from a radiation box at 80 M with hydrogen opacity; one box size and resolution, statistical error about 10 %; the shape is still that of the 10 M box"))
+        }
         if let box = config.boxLight, box.ringWaves > 0 {
             look.append(Entry(name: "diskRingWaves", value: box.ringWaves,
                               basis: "--disk-ring-waves: rings of temperature about 0.5 dex wide in radius, size and width from light curves of 100 quasars (arXiv 2210.07452) with far lighter black holes and a method that assumes rings; places are arbitrary (seed \(box.ringSeed)); an assumption for this disk, not a result; no motion yet"))

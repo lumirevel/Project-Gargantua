@@ -28,6 +28,10 @@ struct BoxLightV1 {
     /// set of random phases.
     var ringWaves = 0.0
     var ringSeed = 0
+    /// Strength of the pattern at 80 M over that at 10 M, by height of view:
+    /// boxes o8hf (orbits 7.5-10) and s8long (5-8.5), middle half of the box.
+    static let outerGain: [Double] = [1.91, 1.74, 1.51, 1.33, 1.14]
+    var outerStrength = false
 
     static func load(path: String, largeWaves: Int) throws -> BoxLightV1 {
         func bad(_ why: String) -> LoadError { LoadError(errorDescription: "--disk-box-light \(path): \(why)") }
@@ -140,6 +144,10 @@ struct BoxLightV1 {
                                                                Float(ringWaves / 3.0.squareRoot()), 0)
             }
             print("[swift] disk ring waves: temperature +-\(ringWaves), phases \(ringSeed)")
+        }
+        if outerStrength {
+            for (k, g) in Self.outerGain.enumerated() { texels[300 * n + 5 + Self.surfaces + k].x = Float(log(g)) }
+            print("[swift] disk box light: strength grows from 10 M to 80 M")
         }
         print("[swift] disk box light: on (\(Self.surfaces) surfaces, large waves \(mode == 1 ? "off" : mode == 2 ? "measured strength" : "measured strength, assumed above 25 H"), sha256 \(sha256.prefix(12)))")
         let bytes = texels.withUnsafeBytes { Data($0) }
