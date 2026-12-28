@@ -90,7 +90,7 @@ export class RunsService implements OnModuleInit, OnModuleDestroy {
     if (previous && (previous.status !== 'running' || previous.revision >= snapshot.revision)) return { accepted: false };
     const { name, cwd, command, status, startedAt, finishedAt, exitCode, signal, error, artifacts, stages, progress, logs, revision } = snapshot;
     const record: RunRecord = {
-      id, name, cwd, command, status, kind: snapshot.kind ?? previous?.kind, startedAt, finishedAt, exitCode, signal, error,
+      id, name, cwd, command, status, kind: snapshot.kind ?? previous?.kind, timing: snapshot.timing ?? false, startedAt, finishedAt, exitCode, signal, error,
       artifacts, stages, progress, events: snapshot.events ?? null, logs,
       job: snapshot.job ?? null, render: snapshot.render ?? null, reported: snapshot.reported ?? null, gpu: snapshot.gpu ?? null, revision, receivedAt: Date.now(),
     };

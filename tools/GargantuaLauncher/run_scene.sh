@@ -11,7 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
-# Shows this render in the render monitor when that is running (BH_RENDER_MONITOR=0: never).
+# Shows this render in the render monitor when that is running (BH_RENDER_MONITOR=0: never, =timing: without progress).
 if [[ -r "$ROOT/tools/render-monitor/attach.sh" ]]; then
   source "$ROOT/tools/render-monitor/attach.sh"
   render_monitor_attach "${BASH_SOURCE[0]}" "$@"

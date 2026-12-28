@@ -20,6 +20,7 @@ export function isRunSnapshot(value: unknown): value is RunSnapshot {
   return Number.isSafeInteger(run.revision) && (run.revision as number) >= 1 &&
     oneOf(run.status, 'running', 'completed', 'failed') &&
     (run.kind == null || oneOf(run.kind, 'render', 'mock')) &&
+    (run.timing == null || typeof run.timing === 'boolean') &&
     isText(run.name) && isText(run.cwd) &&
     isText(run.startedAt) && Number.isFinite(Date.parse(run.startedAt)) &&
     Array.isArray(run.command) && run.command.length > 0 && run.command.every(isText) &&

@@ -34,6 +34,7 @@ export function formatFrameTime(ms) {
 export function runFacts(run, job) {
   const facts = [];
   if (run.status !== 'running' && run.finishedAt) facts.push(formatDuration(Date.parse(run.finishedAt) - Date.parse(run.startedAt)));
+  if (run.timing && facts.length) facts.push('속도 측정');
   if (!job || !isShown(job)) return facts;
   const frames = job.runs.find(item => item.id === run.id)?.frames;
   if (frames) facts.push(`${frames.done} / ${frames.total} 프레임`);

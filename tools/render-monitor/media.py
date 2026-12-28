@@ -219,7 +219,7 @@ def main():
             target = Path(folder) / "frame.jpg"
             make_picture(picture, target)
             send(port, meta["id"], "frame", target)
-        if video:
+        if video and not meta.get("timing"):  # the next timed render may already run
             target = Path(folder) / "video.mp4"
             make_video(video[0], target, **video[1])
             send(port, meta["id"], "video", target)

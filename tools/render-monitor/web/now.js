@@ -50,8 +50,9 @@ class RunPanel {
     const active = steps.findLast(step => step.status === 'running');
     const percent = active?.progress?.percent;
     const measured = Number.isFinite(percent);
-    set(this.percent, measured ? formatPercent(percent / 100) : active?.label ?? '준비 중');
-    set(this.step, measured ? active.label : '');
+    set(this.percent, run.timing ? '속도 측정 중' : measured ? formatPercent(percent / 100) : active?.label ?? '준비 중');
+    set(this.step, run.timing ? '측정에 영향을 주지 않도록 진행률은 받지 않습니다' : measured ? active.label : '');
+    this.steps.hidden = !steps.length;
     this.meter.hidden = !measured;
     if (measured) {
       this.meter.value = percent;

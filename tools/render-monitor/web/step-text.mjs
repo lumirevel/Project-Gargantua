@@ -5,6 +5,7 @@ const stepOf = { trace: 'trace', refine: 'refine', light: 'compose', compose: 'c
 
 /** A sweep passes the phases once per batch or frame; the steps show the pass it is in. */
 export function stepsFor(run) {
+  if (run.timing && run.status === 'running') return [];  // it reports none until it ends
   const phases = (run.stages ?? []).flatMap(stage => stage.phases ?? []).filter(phase => phase.group in stepOf);
   // What the renderer reports is newer than what the log shows.
   const last = run.phase ? {

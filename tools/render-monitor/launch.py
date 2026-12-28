@@ -32,6 +32,7 @@ from report import check_artifact, signatures, timestamp, verdict
 
 DEFAULT_STATE = Path.home() / "Library/Application Support/Blackhole Render Monitor"
 EVENT_FD = "BH_RENDER_EVENT_FD"
+QUIET = {"BH_RENDER_MONITOR": "0"}  # a timed render: no events, and the script does not attach again
 F_SETNOSIGPIPE = 73  # macOS <sys/fcntl.h>; not in Python's fcntl
 JOB_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 MAX_JOB_FRAMES = 1_000_000
@@ -181,7 +182,7 @@ def run_command(args, directory, event_writer, collector, requested_signal):
             process = subprocess.Popen(
                 args.command, cwd=args.cwd, stdin=subprocess.DEVNULL, stdout=stderr if together else out,
                 stderr=stderr, pass_fds=(event_writer,),
-                env={**os.environ, EVENT_FD: str(event_writer)}, start_new_session=True)
+                env={**os.environ, **(QUIET if args.timing else {EVENT_FD: str(event_writer)})}, start_new_session=True)
     finally:
         if slave is not None:
             os.close(slave)
@@ -242,6 +243,7 @@ def parse_args(argv):
     args = parser.parse_args(argv[:split])
     args.command = argv[split + 1:]
     args.attached = False
+    args.timing = False
     args.cwd = args.cwd.expanduser().resolve()
     if not args.cwd.is_dir() or not 1 <= args.port <= 65535:
         parser.error("--cwd must be a directory and --port must be in 1–65535")
@@ -280,7 +282,7 @@ def open_run(args):
         (directory / f"{stream}.log").touch()
     record(directory / "run.json", {
         "id": run_id, "name": args.name, "kind": args.kind, "cwd": str(args.cwd), "command": args.command,
-        "startedAt": timestamp(), "port": args.port, "launcherPid": os.getpid(),
+        "timing": args.timing, "startedAt": timestamp(), "port": args.port, "launcherPid": os.getpid(),
         "artifacts": paths, "before": before,
         "job": {"id": args.job or run_id, "name": args.job_name or args.job or args.name,
                 "frames": args.job_frames},
@@ -310,7 +312,7 @@ def attach(command):
     args = SimpleNamespace(
         command=command, cwd=cwd, artifact=artifacts, name=name, kind="render", job=None, job_name=None,
         job_frames=None, port=int(os.environ.get("BH_RENDER_MONITOR_PORT") or DEFAULT_PORT),
-        eta_tty=os.isatty(2), attached=True)
+        eta_tty=os.isatty(2), attached=True, timing=os.environ.get("BH_RENDER_MONITOR") == "timing")
     run = open_run(args)
     print(f"info: shown in the render monitor · http://127.0.0.1:{args.port}/", file=sys.stderr, flush=True)
     code = run_command(args, run.directory, run.event_writer, run.collector, requested_signal)
