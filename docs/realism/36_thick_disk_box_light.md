@@ -1,7 +1,6 @@
 # 36. Surface light of a radiation box on the thick disk (`--disk-box-light`)
 
-Status: **DRAFT, not in force.** Nothing here has been scored. The limits marked
-(proposed) need Lumi's confirmation before any scored run. Prototype on
+Status: **contract v1 in force** (Lumi, 2026-12-28, before its run). On
 `physics/thick-disk-box-light`, opt-in, not merged. Physics only; no look,
 exposure or tone change. No packed ABI change.
 
@@ -27,7 +26,7 @@ smooth volume layer as rigid patches 3 H wide that turn with their ring and live
 | `--disk-box-outer-strength 1` | 1.14 (above) to 1.91 times (6 deg) stronger at 80 M | one box at 80 M with hydrogen opacity; about 10 % statistical error; shape is still that of 10 M |
 | `--disk-ring-waves A` | rings of temperature +-A, 0.5 dex wide | **assumption** from quasar light curves (arXiv 2210.07452); our one-dimensional disk with the measured turbulence makes about 0.1 %, not 10 % |
 
-Proposed scope: the first, second (value 1) and fourth options. The two
+Scope: the first, second (value 1) and fourth options. The two
 assumptions stay outside the contract and off.
 
 ## Known limits
@@ -63,7 +62,7 @@ assumptions stay outside the contract and off.
 | Total light of the hero view against the smooth layer | 0.998 |
 | Cost, 1080p at 4 samples | 400 to 440 s |
 
-## Contract v1 (proposed)
+## Contract v1 (fixed 2026-12-28, Lumi, before its run)
 
 - **D1 off is unchanged.** Image and linear light byte-identical to the parent
   without the options and with each at 0, in the four scenes of doc 34 D1.
@@ -86,10 +85,29 @@ assumptions stay outside the contract and off.
   hash, every option, and marks assumptions as such.
 - **D10 one answer.** Typed options, scene file and pipeline byte-identical.
 
-D2, D3, D4, D7 and D8 have been rehearsed on unscored settings, since doc 35
-failed first on limits that had never been rehearsed; all were inside the
-proposed limits. D2 with the outer strength on still needs a new debug build. D5 must be scored on the
-taller box only if its number has not been used to change the option.
+Settings of the scored run, chosen before it and never used until then:
+
+- D1: the four scenes at 1280x720; "each at 0" also covers `--disk-ring-waves`
+  and `--disk-detail-filter`, which this branch adds.
+- D2: spin 0.3, 0.6, 0.95; 0.15, 0.05, 0.08 Eddington; time 1300, 3100, 4400;
+  with the large waves and the outer strength.
+- D3: heights 9, 30, 90 deg; the hero view at disk time 3300.
+- D4: `s16b`, orbits 5 to 8.5, cells of 0.198 H, against the pattern at 12 and
+  18 M without large waves and outer strength, which that box cannot hold.
+- D5: scored already, see below.
+- D7: from disk time 3300, light averaged to the final pixels as in doc 35.
+- D9: ten refusals.
+
+A frame whose lost GPU tiles were computed again counts. No limit changes after
+a result; a miss needs a new contract version. Order: D2, D3, D4; the renders
+start only if they pass. Every gate ran through on unscored settings first.
+
+Hashes: `field36.py` 4cfd3ad395ff8147, `render36.py` b51b872f965a2a87, `shape_reh.py`
+66fc720de1d7377c, light file f4fef491a6cd7d9e, renderer dd299d77d913266d.
+
+Not covered even if it passes: the two assumptions, the shape of the pattern far
+from 10 M, other masses, rates and viscosities for the boxes, adaptive SSAA, the
+preview server, long videos, and whether the picture looks right.
 
 The D4 rehearsal: blending overlapping patches keeps about 0.6 of the boxes'
 skewness (expected -0.23, -0.08, -0.13 at 12, 22, 90 deg; drawn -0.17, -0.06,
@@ -99,6 +117,6 @@ states its sample size. The axis ratio at 12 deg is
 close to its lower limit against `s8long`.
 
 The taller box was measured on 2026-12-28, after the D5 limit above was written
-but before this contract is in force. The option was not changed. D5 is
+but before this contract was in force. The option was not changed. D5 is
 therefore a known result (0.82 and 1.09), not a blind test, and must be
 reported as such.
