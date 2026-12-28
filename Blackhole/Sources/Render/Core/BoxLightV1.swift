@@ -9,7 +9,9 @@ import Metal
 /// in H, shear shift in cells), Float32 [surface][height][y][x][direction].
 /// The texture layout is in Metal/Trace/KerrSchild/ks_box_light.metalh.
 struct BoxLightV1 {
-    static let width = 2048, height = 304
+    static let width = 2048, height = 334
+    /// Rows of each radius table (width nodes per row).
+    static let tableRows = 16
     static let magic: Float = 20_261_227
     static let surfaces = 16, heights = 5, directions = 8, ny = 64, nx = 32
     static let heightDegrees: [Float] = [6, 12, 22, 42, 90]
@@ -110,7 +112,7 @@ struct BoxLightV1 {
             let ratio = rel > 0 && vert > 0 ? rel * om * om / (r * r * r * vert) : 0
             return r * min(max(hScale * f / r * ratio, 0.005), 0.3)
         }
-        let n = Self.width, fine = 16 * (n - 1) + 1
+        let n = Self.width, nodes = n * Self.tableRows, sub = 4, fine = sub * (nodes - 1) + 1
         let ln0 = log(rIn * 1.0005), ln1 = log(2000.0)
         let radii = (0..<fine).map { exp(ln0 + (ln1 - ln0) * Double($0) / Double(fine - 1)) }
         let hs = radii.map(scaleHeight)
@@ -120,12 +122,12 @@ struct BoxLightV1 {
             throw LoadError(errorDescription: "--disk-box-light: no scale height for this disk")
         }
         var j = 0
-        for i in 0..<n {
-            texels[302 * n + i] = SIMD4(Float(dist[16 * i]), Float(hs[16 * i]), 0, 0)
-            let want = total * Double(i) / Double(n - 1)
+        for i in 0..<nodes {
+            texels[302 * n + i] = SIMD4(Float(dist[sub * i]), Float(hs[sub * i]), 0, 0)
+            let want = total * Double(i) / Double(nodes - 1)
             while j < fine - 2 && dist[j + 1] < want { j += 1 }
             let f = min(max((want - dist[j]) / (dist[j + 1] - dist[j]), 0), 1)
-            texels[303 * n + i] = SIMD4(Float(radii[j] + f * (radii[j + 1] - radii[j])), Float(hs[j] + f * (hs[j + 1] - hs[j])), 0, 0)
+            texels[(302 + Self.tableRows) * n + i] = SIMD4(Float(radii[j] + f * (radii[j + 1] - radii[j])), Float(hs[j] + f * (hs[j + 1] - hs[j])), 0, 0)
         }
         texels[300 * n] = SIMD4(Self.magic, Float(Self.surfaces), Float(ln0), Float(ln1))
         texels[300 * n + 1] = SIMD4(params.spin, params.diskMdotEdd, params.diskRadiativeEfficiency, Float(total))

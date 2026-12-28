@@ -22,10 +22,12 @@
 //                 of the temperature (waves per ln r, phase, size in ln T, 0),
 //                 then ln(strength at 80 M / at 10 M) at the 5 heights of view
 //   row 301       variance of ln F_eff at (inc 4 + level)
-//   row 302       (X, H) at uniform ln r;  row 303: (r, H) at uniform X,
-//                 X = int dr / H
+//   rows 302..317 (X, H) at 32768 uniform ln r, X = int dr / H
+//   rows 318..333 (r, H) at 32768 uniform X.  2048 were too few: close to the
+//                 hole the rings then turned at a slightly wrong speed.
 constant uint kBoxLightWidth = 2048u;
-constant uint kBoxLightHeight = 304u;
+constant uint kBoxLightHeight = 334u;
+constant uint kBoxLightTableRows = 16u;
 constant float kBoxLightMagic = 20261227.0;
 constant float kBoxLightCell = 3.0;    // patch width in H
 constant float kBoxLightLife = 0.7;    // orbits
@@ -51,10 +53,12 @@ static inline float3 kerr_ks_box_light_direction_v1(KerrState s, float a, KerrRa
     return n / max(length(n), 1e-6);
 }
 
-static inline float4 kerr_ks_box_light_row_v1(texture2d<float, access::sample> tex, uint row, float f) {
-    float x = clamp(f, 0.0, 1.0) * float(kBoxLightWidth - 1u);
-    uint i = min(uint(x), kBoxLightWidth - 2u);
-    return mix(tex.read(uint2(i, row)), tex.read(uint2(i + 1u, row)), x - float(i));
+static inline float4 kerr_ks_box_light_table_v1(texture2d<float, access::sample> tex, uint row, float f) {
+    const uint n = kBoxLightWidth * kBoxLightTableRows;
+    float x = clamp(f, 0.0, 1.0) * float(n - 1u);
+    uint i = min(uint(x), n - 2u), j = i + 1u;
+    return mix(tex.read(uint2(i % kBoxLightWidth, row + i / kBoxLightWidth)),
+               tex.read(uint2(j % kBoxLightWidth, row + j / kBoxLightWidth)), x - float(i));
 }
 
 // ln F_eff of surface e at (u, v) level-0 cells, bilinear, periodic in v and
@@ -88,7 +92,7 @@ static inline float kerr_ks_box_light_factor_v1(texture2d<float, access::sample>
                                                 float elevation, float2 dir, float4 foot, float scale, uint seed, float sdWaves) {
     float4 h0 = tex.read(uint2(0u, 300u)), h1 = tex.read(uint2(1u, 300u));
     uint nE = uint(h0.y);
-    float2 XH = kerr_ks_box_light_row_v1(tex, 302u, (log(r) - h0.z) / (h0.w - h0.z)).xy;
+    float2 XH = kerr_ks_box_light_table_v1(tex, 302u, (log(r) - h0.z) / (h0.w - h0.z)).xy;
     // Height of view: linear in ln(angle) between 6, 12, 22, 42 and 90 deg.
     const float inc[5] = {6.0, 12.0, 22.0, 42.0, 90.0};
     float deg = clamp(elevation, 6.0, 90.0), incF = 0.0;
@@ -129,7 +133,7 @@ static inline float kerr_ks_box_light_factor_v1(texture2d<float, access::sample>
             int ring = int(floor(x)) + int(di);
             float wx = di == 0u ? 1.0 - fx : fx;
             float xc = (float(ring) - 0.5 * float(lay)) * kBoxLightCell;
-            float2 rH = kerr_ks_box_light_row_v1(tex, 303u, xc * scale / h1.w).xy;
+            float2 rH = kerr_ks_box_light_table_v1(tex, 318u, xc * scale / h1.w).xy;
             float n = max(round(2.0 * M_PI_F * rH.x / (rH.y * scale * kBoxLightCell)), 1.0);
             float turns = tM / ((rH.x * sqrt(rH.x) + a) * 2.0 * M_PI_F);
             uint key = uint(ring + 4096) * 2u + lay + (seed << 16u);
