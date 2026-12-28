@@ -1,7 +1,7 @@
 # 36. Surface light of a radiation box on the thick disk (`--disk-box-light`)
 
-Status: **contract v1 failed on D2**, the cause is fixed; contract v2 below is a
-**draft, not in force**, until Lumi confirms it. On
+Status: **contract v1 failed on D2**, the cause is fixed; **contract v2 is in
+force** (Lumi, 2026-12-28, before its run). On
 `physics/thick-disk-box-light`, opt-in, not merged. Physics only; no look,
 exposure or tone change. No packed ABI change.
 
@@ -141,7 +141,7 @@ Fix: 32768 nodes. The port's own integration is finer too (160001 nodes, was
 spin 0.98, 0.07 Eddington, time 5000: rms 0.0015, p99 0.0046. The hero view
 changes by at most 0.01 % in total light and 0.1 % of the pixels by over 1 %.
 
-## Contract v2 (DRAFT, needs Lumi's confirmation before its run)
+## Contract v2 (fixed 2026-12-28, Lumi, before its run)
 
 No limit changes. Every gate runs on the fixed build.
 
