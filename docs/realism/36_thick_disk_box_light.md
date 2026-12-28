@@ -1,6 +1,7 @@
 # 36. Surface light of a radiation box on the thick disk (`--disk-box-light`)
 
-Status: **contract v1 in force** (Lumi, 2026-12-28, before its run). On
+Status: **contract v1 failed on D2**, the cause is fixed; contract v2 below is a
+**draft, not in force**, until Lumi confirms it. On
 `physics/thick-disk-box-light`, opt-in, not merged. Physics only; no look,
 exposure or tone change. No packed ABI change.
 
@@ -120,3 +121,37 @@ The taller box was measured on 2026-12-28, after the D5 limit above was written
 but before this contract was in force. The option was not changed. D5 is
 therefore a known result (0.82 and 1.09), not a blind test, and must be
 reported as such.
+
+## Result of v1 (2026-12-28): not passed, stopped after the first three gates
+
+| Gate | Result |
+|---|---|
+| D2 | **FAIL**: rms 0.0021, 0.0042, **0.0077** (limit 0.005); p99 0.0085, 0.0154, 0.0096 |
+| D3 | mean of F within 0.46 % of 1; the light of the hero view was not run |
+| D4 | sd 1.04, 0.98, 0.93 of the box; axis ratio 0.82, 0.94, 0.88; skewness drawn -0.17, -0.05, -0.11, box -0.30, -0.15, -0.14 |
+| D1, D6 to D10 | not run |
+
+Cause of D2: the GPU read distance and thickness from tables of 2048 nodes, too
+few close to the hole. Rings then turned at a slightly wrong speed, and the
+error grew with time: up to 7 patches after 12000 M inside 6 M at spin 0.95, 0.6
+patches at spin 0.6. With the GPU's own tables in the port the error was 0.0012.
+
+Fix: 32768 nodes. The port's own integration is finer too (160001 nodes, was
+20001). On the same three settings, now known: rms 0.00003, 0.0004, 0.0005. At
+spin 0.98, 0.07 Eddington, time 5000: rms 0.0015, p99 0.0046. The hero view
+changes by at most 0.01 % in total light and 0.1 % of the pixels by over 1 %.
+
+## Contract v2 (DRAFT, needs Lumi's confirmation before its run)
+
+No limit changes. Every gate runs on the fixed build.
+
+- **D2** in three new settings: spin 0.4, 0.75, 0.97; 0.12, 0.06, 0.10
+  Eddington; time 2200, 3700, 4900.
+- **D3** at 7, 11, 18, 70 M and 10, 35, 90 deg.
+- **D4** again against `s16b`. It was seen in v1; nothing was chosen from it, but
+  it is no longer a blind test and no unseen box is left.
+- **D7** and the hero light of D3 from disk time 3600.
+- **D1, D5, D6, D8, D9, D10** as in v1.
+
+All gates ran through on unscored settings with this build. Hashes: `field36.py`
+df5d0d69431b8328, `render36.py` b51b872f965a2a87, renderer 10c8eb1327a55c80; the others as in v1.
