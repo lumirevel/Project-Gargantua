@@ -57,6 +57,10 @@ assumptions stay outside the contract and off.
 | Rehearsal of D4 at equal cell size, `s8long`, 12/22/90 deg | sd 1.07, 1.00, 0.99 of the box; axis ratio 0.63, 0.78, 0.77 of the box |
 | The same against `s16`, 12/22/90 deg | axis ratio 0.82, 0.87, 1.04 of the box |
 | Skewness, 12/22/90 deg | drawn -0.17, -0.06, -0.12 over 300 000 places and times (+0.04 at 90 deg from 32 small pictures); `s8long` -0.14, -0.10, -0.29; `s16` -0.17, -0.12, -0.19; single snapshots scatter by about 0.2 |
+| Rehearsal of D2, spin 0.7, rate 0.05, time 900, 20 000 points | rms of ln F 0.0013, p99 0.0033; with the GPU's own tables 0.0002 and 0.0001. Pattern only: the debug build is older than the outer strength |
+| Rehearsal of D7, 1080p at 4 samples, 0.25 M apart, one triple | second difference 0.24 of the change; above 0.1 in 0.15 % of the pixels |
+| Rehearsal of D8 | 397 to 409 s against 376 s for the smooth layer: 1.06 to 1.09 times |
+| Total light of the hero view against the smooth layer | 0.998 |
 | Cost, 1080p at 4 samples | 400 to 440 s |
 
 ## Contract v1 (proposed)
@@ -69,7 +73,8 @@ assumptions stay outside the contract and off.
   55 M; total light of the hero view within 2 % of the smooth layer.
 - **D4 strength and shape against an unseen box** (`s16b`, never used for this
   option): sd of ln F at 12, 22 and 90 degrees within a factor 0.75 to 1.33;
-  axis ratio within 0.6 to 1.6; skewness of the same sign.
+  axis ratio within 0.6 to 1.6; skewness of the same sign, the drawn side taken
+  from at least 300 000 places and times.
 - **D5 outer strength against an unseen box** at 80 M (the taller one, another
   seed): ratio to the 10 M box within 25 % of the value used, at 12 and 90 deg.
 - **D6 healthy rays.** No failed terminal, complete ledger, no non-finite value.
@@ -81,15 +86,16 @@ assumptions stay outside the contract and off.
   hash, every option, and marks assumptions as such.
 - **D10 one answer.** Typed options, scene file and pipeline byte-identical.
 
-Before confirming: rehearse D2, D3, D4 and D8 on unscored settings, since doc 35
-failed first on limits that had never been rehearsed. D5 must be scored on the
+D2, D3, D4, D7 and D8 have been rehearsed on unscored settings, since doc 35
+failed first on limits that had never been rehearsed; all were inside the
+proposed limits. D2 with the outer strength on still needs a new debug build. D5 must be scored on the
 taller box only if its number has not been used to change the option.
 
 The D4 rehearsal: blending overlapping patches keeps about 0.6 of the boxes'
 skewness (expected -0.23, -0.08, -0.13 at 12, 22, 90 deg; drawn -0.17, -0.06,
 -0.12), so the dark tails are there but weaker. The sign can only be judged from
-many places and times: 32 small pictures gave the wrong sign by chance. D4 must
-therefore state its sample size before the run. The axis ratio at 12 deg is
+many places and times: 32 small pictures gave the wrong sign by chance. D4 now
+states its sample size. The axis ratio at 12 deg is
 close to its lower limit against `s8long`.
 
 The taller box was measured on 2026-12-28, after the D5 limit above was written
