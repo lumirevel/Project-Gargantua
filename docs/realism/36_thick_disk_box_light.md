@@ -1,7 +1,7 @@
 # 36. Surface light of a radiation box on the thick disk (`--disk-box-light`)
 
-Status: **contract v1 failed on D2**, the cause is fixed; **contract v2 is in
-force** (Lumi, 2026-12-28, before its run). On
+Status: **contract v2 passed, all ten gates** (2026-12-28; D5 was a known
+result, D4 used a box already seen in v1). v1 failed on D2, since fixed. On
 `physics/thick-disk-box-light`, opt-in, not merged. Physics only; no look,
 exposure or tone change. No packed ABI change.
 
@@ -155,3 +155,29 @@ No limit changes. Every gate runs on the fixed build.
 
 All gates ran through on unscored settings with this build. Hashes: `field36.py`
 2cf27ad3f189762b, `render36.py` 4337a8f098f1089d, renderer 10c8eb1327a55c80; the others as in v1.
+
+## Result of v2 (2026-12-28): all ten gates pass
+
+| Gate | Result |
+|---|---|
+| D1 | byte-identical in all four scenes, options off and at 0 |
+| D2 | rms 0.00004, 0.0010, 0.0019; p99 0.0002, 0.0003, 0.0069; worst single point 0.12 |
+| D3 | mean of F within 0.42 % of 1; hero view 0.94 % darker than the smooth layer |
+| D4 | sd 1.01, 0.96, 0.94 of the box at 12, 22, 90 deg; axis ratio 0.78, 0.89, 0.90; skewness drawn -0.17, -0.05, -0.11, box -0.30, -0.15, -0.14 |
+| D5 | known before: 0.82 (12 deg) and 1.09 (90 deg) of the value used |
+| D6 | no failed ray, complete ledger, no non-finite value |
+| D7 | second difference 0.24 of the change; above 0.1 in 0.13 % |
+| D8 | 1.09 times the smooth layer (399 s against 366 s) |
+| D9 | ten refusals; the file hash, the three options and both assumptions are in the metadata |
+| D10 | byte-identical by four routes |
+
+macOS threw away two tiles in two renders; they were computed again.
+
+What remains uncertain:
+
+- D4 and D5 are weaker than blind tests, as said above.
+- Seen at 12 deg the outer strength may be about a fifth too strong.
+- The dark patches are weaker than in the boxes, because patches are blended.
+- One disk (4e10 solar masses, 0.1 Eddington) and local boxes not in
+  equilibrium; the shape of the pattern at 80 M is that of 10 M.
+- The option's own metadata text still says "prototype, not validated".
