@@ -154,4 +154,4 @@ No limit changes. Every gate runs on the fixed build.
 - **D1, D5, D6, D8, D9, D10** as in v1.
 
 All gates ran through on unscored settings with this build. Hashes: `field36.py`
-df5d0d69431b8328, `render36.py` b51b872f965a2a87, renderer 10c8eb1327a55c80; the others as in v1.
+2cf27ad3f189762b, `render36.py` 4337a8f098f1089d, renderer 10c8eb1327a55c80; the others as in v1.
