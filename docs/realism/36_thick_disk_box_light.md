@@ -1,8 +1,8 @@
 # 36. Surface light of a radiation box on the thick disk (`--disk-box-light`)
 
 Status: **contract v2 passed, all ten gates** (2026-12-28; D5 was a known
-result, D4 used a box already seen in v1). v1 failed on D2, since fixed. On
-`physics/thick-disk-box-light`, opt-in, not merged. Physics only; no look,
+result, D4 used a box already seen in v1). v1 failed on D2, since fixed.
+Merged into `wip/2026-07-snapshot` on 2026-12-28, opt-in, off by default. Physics only; no look,
 exposure or tone change. No packed ABI change.
 
 ## Why
@@ -180,4 +180,9 @@ What remains uncertain:
 - The dark patches are weaker than in the boxes, because patches are blended.
 - One disk (4e10 solar masses, 0.1 Eddington) and local boxes not in
   equilibrium; the shape of the pattern at 80 M is that of 10 M.
-- The option's own metadata text still says "prototype, not validated".
+- Merged with it, off by default and **not validated**: `--disk-ring-waves` (an
+  assumption), `--disk-box-large-waves 2` (assumed waves, no simulation) and
+  `--disk-detail-filter` (a numerical prototype).
+
+After the run only two metadata texts of the option changed, from "prototype,
+not validated" to a pointer to this contract.

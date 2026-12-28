@@ -82,12 +82,12 @@ struct MriEddyVolumeLedgerV2: Codable {
         }
         if let box = config.boxLight {
             physical.append(Entry(name: "boxSurfaceLight", value: 1.0,
-                                  basis: "--disk-box-light \(box.sha256): light leaving one radiation-pressure shearing box (one state, one seed, not in equilibrium) by view height and direction, on rigid 3 H patches that turn with their ring and live 0.7 orbit; replaces all heating and density waves; the light below 6 deg is that at 6 deg; prototype, not validated"))
+                                  basis: "--disk-box-light \(box.sha256): light leaving one radiation-pressure shearing box (one state, one seed, not in equilibrium) by view height and direction, on rigid 3 H patches that turn with their ring and live 0.7 orbit; replaces all heating and density waves; the light below 6 deg is that at 6 deg; validated in docs/realism/36 together with --disk-box-large-waves 1 and --disk-box-outer-strength 1, for one disk (4e10 solar masses, 0.1 Eddington)"))
         }
         var look: [Entry] = []
         if let mode = config.boxLight?.mode, mode >= 2 {
             science.append(Entry(name: "largeWaveLight", value: 0.045,
-                                 basis: "--disk-box-large-waves: waves above 6.4 H, sd of ln light 0.045 at 12 deg and 0.068 from above, from one 12.7 x 25 H radiation box (orbits 5 to 9, still growing slowly, steady rings left out as a grid artefact); shape borrowed from the small box enlarged 4x; prototype, not validated"))
+                                 basis: "--disk-box-large-waves: waves above 6.4 H, sd of ln light 0.045 at 12 deg and 0.068 from above, from one 12.7 x 25 H radiation box (orbits 5 to 9, still growing slowly, steady rings left out as a grid artefact); shape borrowed from the small box enlarged 4x; validated in docs/realism/36 with --disk-box-outer-strength 1"))
         }
         if let box = config.boxLight, box.outerStrength {
             look.append(Entry(name: "diskBoxOuterStrength", value: 1,
