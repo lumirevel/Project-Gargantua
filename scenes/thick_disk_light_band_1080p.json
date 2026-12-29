@@ -1,0 +1,25 @@
+{
+  "scene": "thick-disk-light-band-1080p",
+  "contract": "docs/realism/36_thick_disk_box_light.md",
+  "notes": "Thin band of light: the thick disk almost edge-on, 2.5 degrees above its plane, from 140 Schwarzschild radii, 1.5 stops below the metered exposure. 1080p still, 4 samples per pixel, about 8 minutes on an M1 Pro. Below 6 degrees the pattern strength is that of 6 degrees. A video needs --disk-time-speed and a fixed --exposure.",
+  "extends": "presets/thick-disk-box-light.json",
+  "observer": {
+    "camX": 140,
+    "camY": 0,
+    "camZ": 6,
+    "fov": 16,
+    "roll": -28,
+    "disk-time": 500
+  },
+  "interpreter": {
+    "presentation-mode": "cinema",
+    "look": "cinema-film",
+    "exposure-ev": -1.5
+  },
+  "output": {
+    "width": 3840,
+    "height": 2160,
+    "downsample": 2,
+    "tile-size": 64
+  }
+}

@@ -107,3 +107,22 @@ tools/GargantuaLauncher/run_scene.sh -- --scene scenes/thick_disk_1080p.json \
 - Risks: the look is validated (doc 32, hero1), the disk is not certified.
   At 4e10 Msun a video at real speed shows no motion; the time-lapse factor
   (`--disk-time-speed`) is a decision per video and is not in the preset.
+
+## Thin band of light (2026-12-29)
+
+```bash
+tools/GargantuaLauncher/run_scene.sh -- --scene scenes/thick_disk_light_band_1080p.json \
+  --output /tmp/band.bin --image-out /tmp/band.png
+```
+
+- What: `scenes/presets/thick-disk-box-light.json` (the thick disk with the
+  validated surface light of doc 36) and `scenes/thick_disk_light_band_1080p.json`
+  (camera, `cinema-film` look, 1.5 stops below the metered exposure).
+- Why: the framing Lumi chose from six that differ only in camera and exposure.
+- Validation: expands to the same flag/value pairs as the finished 1080p render;
+  at 640 x 360 (one sample per pixel) the scene and the typed command give
+  byte-identical light and PNG. The launcher keeps the added flags, because it
+  carries over every flag that is neither a field nor in its disk preset.
+- Risks: the data file is outside the repo, at
+  `~/bh_toolchain/radbox/box_light_v1.bin`; without it the scene is refused.
+  Seen from 2.5 degrees the pattern strength is that of 6 degrees.

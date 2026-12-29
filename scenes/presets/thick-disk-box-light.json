@@ -1,0 +1,9 @@
+{
+  "notes": "The thick disk with the surface light of a radiation-pressure shearing box in place of the wave patterns (docs/realism/36_thick_disk_box_light.md, contract v2). The data file is not in the repo: sha256 f4fef491a6cd7d9e5e3de012888f9d788dc35d4c1dad18486f6941aeefffdf69. Validated for this mass, accretion rate and spin range only.",
+  "extends": "ks-thick-disk.json",
+  "physics": {
+    "disk-box-light": "${HOME}/bh_toolchain/radbox/box_light_v1.bin",
+    "disk-box-large-waves": 1,
+    "disk-box-outer-strength": 1
+  }
+}
