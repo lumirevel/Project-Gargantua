@@ -397,7 +397,17 @@ let input = try Data(contentsOf: URL(fileURLWithPath: args[2]))
 guard input.count == count * __IN__ else { die("input stride") }
 guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { die("no Metal device") }
 let library = try device.makeLibrary(URL: URL(fileURLWithPath: args[1]))
-guard let fn = library.makeFunction(name: "__KERNEL__") else { die("kernel missing") }
+guard let generic = library.makeFunction(name: "__KERNEL__") else { die("kernel missing") }
+// Render options off, at the indices of MetalPipelines.makeFunctionConstants:
+// 9 = pixel filter, 10 = box light.  Metal does not report a required constant
+// that is left unset, so refuse a kernel that needs any other one.
+let offIndices = [9, 10]
+let unset = generic.functionConstantsDictionary.values.filter { $0.required && !offIndices.contains($0.index) }
+guard unset.isEmpty else { die("unset function constants: \(unset.map { $0.name })") }
+let constants = MTLFunctionConstantValues()
+var off: UInt32 = 0
+for index in offIndices { constants.setConstantValue(&off, type: .uint, index: index) }
+let fn = try library.makeFunction(name: "__KERNEL__", constantValues: constants)
 let pso = try device.makeComputePipelineState(function: fn)
 let inBuf = input.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: input.count, options: .storageModeShared)! }
 let outBuf = device.makeBuffer(length: count * __OUT__, options: .storageModeShared)!
