@@ -170,6 +170,7 @@ static inline bool trace_kerr_ks_volume_march_v1(
                     fma(fma(3.0 * cz.w, s, 2.0 * cz.z), s, cz.y));
                 float rS = 0.0, r2S = 0.0, discS = 0.0;
                 float hS = 0.0;
+                bool above = false;   // over the physical layer, inside the wider support
                 if (medium.tableMode != 0u) {
                     // Table medium: at most half a radial table cell per
                     // sub-step (hS = 2 cells, ds <= hS / 4).
@@ -187,14 +188,37 @@ static inline bool trace_kerr_ks_volume_march_v1(
                                  * max(1.0 - sqrt(medium.slab.rInH / rS), 0.0) / rS;
                         float ratioS = max(disk_mri_eddy_h_ratio_v2(
                             rS, medium.slab.rInH, medium.slab.a), 0.0);
-                        hS = min(hS, rS * clamp(qS * ratioS, medium.slab.hFloor,
-                                                 medium.slab.hCap));
+                        float hP = rS * clamp(qS * ratioS, medium.slab.hFloor,
+                                              medium.slab.hCap);
+                        above = abs(xs.z) > 4.0 * hP;
+                        hS = min(hS, hP);
                     }
                 }
                 if (medium.detail > 0.0) hS *= min(2.0 * medium.detail, 1.0);
                 float ds = kerr_ks_volume_substep_v1(
                     sEnd - s, dsTry, hS, length(vs), floorDs);
                 float sMid = s + 0.5 * ds;
+                if (above) {
+                    // One thickness bounds the support at all radii, so most of it is empty.
+                    // Where the surrogate midpoint lies clearly over 4 H of its own radius the
+                    // sample would return "outside": take the same step without evaluating it.
+                    float3 xm = float3(trace_kerr_ks_hermite_value_v1(cx, sMid),
+                                       trace_kerr_ks_hermite_value_v1(cy, sMid),
+                                       trace_kerr_ks_hermite_value_v1(cz, sMid));
+                    float rM = 0.0, r2M = 0.0, discM = 0.0;
+                    if (kerr_ks_cartesian_radius(xm, medium.slab.a, rM, r2M, discM) &&
+                        rM >= medium.slab.rFloor) {
+                        float qM = medium.slab.hScale * max(1.0 - sqrt(medium.slab.rInH / rM), 0.0) / rM
+                                 * disk_mri_eddy_h_ratio_v2(rM, medium.slab.rInH, medium.slab.a);
+                        if (abs(xm.z) > 4.04 * rM * clamp(qM, medium.slab.hFloor, medium.slab.hCap)) {
+                            acc.samples += 1u;
+                            stepSamples += 1u;
+                            kerr_ks_volume_control_v1(0.0, ds, floorDs, dsTry);
+                            s += ds;
+                            continue;
+                        }
+                    }
+                }
                 KerrKSCartState st;
                 if (!trace_kerr_ks_direct_state_v1(
                         parent, parentStep, sMid, integrationSpin, mass, gate,
