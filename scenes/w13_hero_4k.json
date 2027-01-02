@@ -1,7 +1,7 @@
 {
   "scene": "w13-hero-4k",
   "contract": "docs/realism/mri_wide_disk_scene_w13_v1.md",
-  "notes": "4K still (8K internal). Bloom radius doubles so the halo matches the 1080p look.",
+  "notes": "4K still (8K internal). Bloom radius doubles so the halo matches the 1080p look. Adaptive SSAA (doc 28): one ray per pixel, four where the picture changes; 2.3x faster than four everywhere. With --downsample 1, or for four rays in every pixel, pass --adaptive-ssaa 0.",
   "extends": "presets/w13-2.5deg-hero.json",
   "interpreter": {
     "camera-bloom-radius": 64
@@ -10,6 +10,7 @@
     "width": 7680,
     "height": 4320,
     "downsample": 2,
+    "adaptive-ssaa": 0.03,
     "tile-size": 64,
     "linear32-intermediate": true
   }
